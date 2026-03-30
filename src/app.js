@@ -30,7 +30,7 @@ import { PrismaDocumentRepository } from "./repository/prisma/PrismaDocumentRepo
 import { PrismaVersionRepository } from "./repository/prisma/PrismaVersionRepository.js";
 import { PrismaSignatureRepository } from "./repository/prisma/PrismaSignatureRepository.js";
 import { PrismaDashboardRepository } from "./repository/prisma/PrismaDashboardRepository.js";
-import SupabaseAuthRepository from "./repository/supabase/SupabaseAuthRepository.js";
+import PrismaAuthRepository from "./repository/prisma/PrismaAuthRepository.js";
 import SupabaseFileStorage from "./repository/supabase/SupabaseFileStorage.js";
 
 import { PrismaGroupRepository } from "./repository/prisma/PrismaGroupRepository.js";
@@ -231,7 +231,7 @@ app.use(trafficLogger);
 /**
  * Dependency Injection (Repositories + Services + Controllers)
  */
-const authRepository = new SupabaseAuthRepository(supabase, prisma);
+const authRepository = new PrismaAuthRepository(prisma);
 const adminRepository = new PrismaAdminRepository(prisma);
 const userRepository = new PrismaUserRepository(prisma);
 const documentRepository = new PrismaDocumentRepository(prisma);

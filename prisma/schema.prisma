@@ -70,6 +70,7 @@ model User {
   id                 String                @id @db.Uuid
   phoneNumber        String?               @map("phone_number")
   email              String                @unique
+  password           String?               // [BARU] Ditambahkan untuk Migrasi dari Supabase Auth
   name               String
   title              String?
   company            String?

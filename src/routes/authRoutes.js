@@ -22,6 +22,7 @@ export default (authController) => {
    * Rute Autentikasi Privat (Memerlukan Token)
    * Alur: Cek Token -> Controller
    */
+  router.get("/me", authMiddleware, authController.me);
   router.post("/logout", authMiddleware, authController.logout);
 
   /**
