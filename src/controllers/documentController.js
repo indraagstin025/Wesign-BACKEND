@@ -30,12 +30,16 @@ export const createDocumentController = (documentService, signatureRepository, f
     getAllDocuments: asyncHandler(async (req, res, next) => {
       const userId = req.user?.id;
       const search = req.query.search || "";
+      const page = parseInt(req.query.page, 10) || 1;
+      const limit = parseInt(req.query.limit, 10) || 10;
+      const status = req.query.status || "";
 
-      const documents = await documentService.getAllDocuments(userId, search);
+      const result = await documentService.getAllDocuments(userId, search, page, limit, status);
 
       return res.status(200).json({
         status: "success",
-        data: documents,
+        data: result.data,
+        meta: result.meta,
       });
     }),
 
@@ -125,7 +129,7 @@ export const createDocumentController = (documentService, signatureRepository, f
       const userId = req.user?.id;
 
       if (!documentId || !versionId) {
-        // [FIXED] Empty block logic
+        throw CommonError.BadRequest("Dokumen ID dan Versi ID wajib diisi.");
       }
 
       const updatedDocument = await documentService.useOldVersion(documentId, versionId, userId);

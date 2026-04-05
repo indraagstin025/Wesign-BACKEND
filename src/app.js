@@ -17,7 +17,7 @@ import swaggerJsdoc from "swagger-jsdoc";
 import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger } from "./middleware/trafficLogger.js";
 import logger from "./utils/logger.js";
-import { supabase, supabaseBucket } from "./config/supabaseClient.js";
+import { supabaseBucket } from "./config/supabaseAdmin.js";
 import FileStorage from "./repository/interface/FileStorage.js";
 import errorHandler from "./middleware/errorHandler.js";
 import AuthError from "./errors/AuthError.js";
@@ -84,6 +84,8 @@ import createPaymentRoutes from "./routes/paymentRoutes.js";
 // Cron Jobs
 import { initAllCronJobs } from "./cron/index.js";
 
+import { securityMiddleware, requestFingerprint } from "./middleware/securityMiddleware.js";
+
 /**
  * Inisialisasi aplikasi dan Prisma Client
  */
@@ -91,6 +93,9 @@ const app = express();
 
 // [PENTING] Trust Proxy ditaruh paling atas agar mendeteksi HTTPS dari Railway/Cloudflare
 app.set("trust proxy", 1);
+
+app.use(securityMiddleware);
+app.use(requestFingerprint);
 
 const httpServer = createServer(app);
 const prisma = new PrismaClient();
@@ -103,7 +108,7 @@ const allowedOrigins = [
   "https://moodvis.my.id",
   "http://localhost:5173",
   "http://localhost:5174",
-  "http://localhost:5175",
+  "http://localhost:4173",
   "http://localhost:3000",
   "http://127.0.0.1:3000",
 ];
@@ -277,7 +282,7 @@ const groupService = new GroupService(
   userService
 );
 
-const packageService = new PackageService(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService);
+const packageService = new PackageService(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService, fileStorage);
 
 const paymentService = new PaymentService();
 

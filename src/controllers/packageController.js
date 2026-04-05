@@ -3,7 +3,7 @@ import CommonError from "../errors/CommonError.js";
 
 /**
  * Membuat instance PackageController dengan dependency injection.
- * @param {import('../services/PackageService.js').PackageService} packageService - Instance logika bisnis untuk paket dokumen.
+ * @param {import('../services/packageService.js').PackageService} packageService - Instance logika bisnis untuk paket dokumen.
  * @returns {object} Kumpulan method controller untuk manajemen paket tanda tangan.
  */
 export const createPackageController = (packageService) => {
@@ -37,6 +37,28 @@ export const createPackageController = (packageService) => {
         status: "success",
         message: "Paket berhasil dibuat.",
         data: newPackage,
+      });
+    }),
+
+    /**
+     * @description Mengupload banyak file PDF sekaligus untuk membuat Paket baru.
+     * @route   POST /api/packages/upload
+     */
+    uploadPackage: asyncHandler(async (req, res, next) => {
+      const userId = req.user?.id;
+      const { title, label } = req.body;
+      const files = req.files; // Array of files dari multer
+
+      if (!files || files.length === 0) {
+         throw CommonError.BadRequest("Tidak ada file yang diunggah.");
+      }
+
+      const newPackage = await packageService.createPackageMultiUpload(userId, title, label, files);
+
+      return res.status(201).json({
+         status: "success",
+         message: `${files.length} dokumen berhasil diunggah dalam paket baru.`,
+         data: newPackage
       });
     }),
 
@@ -120,6 +142,40 @@ export const createPackageController = (packageService) => {
             status: "success",
             message: "Paket berhasil ditandatangani.",
             data: result,
+        });
+    }),
+
+    /**
+     * @description Update Paket (title, label)
+     * @route   PUT /api/packages/:packageId
+     */
+    updatePackage: asyncHandler(async (req, res, next) => {
+        const userId = req.user?.id;
+        const { packageId } = req.params;
+        const { title, label } = req.body;
+
+        const updatedPackage = await packageService.updatePackage(packageId, userId, { title, label });
+
+        return res.status(200).json({
+            status: "success",
+            message: "Paket berhasil diperbarui.",
+            data: updatedPackage,
+        });
+    }),
+
+    /**
+     * @description Hapus Paket
+     * @route   DELETE /api/packages/:packageId
+     */
+    deletePackage: asyncHandler(async (req, res, next) => {
+        const userId = req.user?.id;
+        const { packageId } = req.params;
+
+        await packageService.deletePackage(packageId, userId);
+
+        return res.status(200).json({
+            status: "success",
+            message: "Paket berhasil dihapus.",
         });
     }),
   };

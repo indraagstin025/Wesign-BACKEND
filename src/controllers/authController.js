@@ -21,22 +21,51 @@ export const createAuthController = (authService) => {
 
     login: asyncHandler(async (req, res) => {
       const { email, password } = req.body;
+      const fingerprint = {
+        ip: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
+        userAgent: req.headers['user-agent']
+      };
 
-      const { session, user } = await authService.loginUser(email, password);
+      const { session, user } = await authService.loginUser(email, password, fingerprint);
 
       res.status(200).json({
         success: true,
         message: "Login berhasil",
         data: { 
           user, 
-          token: session.access_token, // Kirim token ke client untuk disimpan di localStorage
-          refresh_token: session.refresh_token 
+          token: session.access_token,
+          refresh_token: session.refresh_token,
+          expires_in: session.expires_in
         },
       });
     }),
 
+    refreshToken: asyncHandler(async (req, res) => {
+      const { refresh_token } = req.body;
+      const fingerprint = {
+        ip: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
+        userAgent: req.headers['user-agent']
+      };
+
+      const { session, user } = await authService.refreshToken(refresh_token, fingerprint);
+
+      res.status(200).json({
+        success: true,
+        data: {
+          token: session.access_token,
+          refresh_token: session.refresh_token,
+          user
+        }
+      });
+    }),
+
     logout: asyncHandler(async (req, res) => {
-      await authService.logoutUser();
+      // req.user terisi dari authMiddleware jika token valid
+      // req.body.refresh_token bisa dikirim dari frontend jika ingin mencabut refresh token juga
+      const userId = req.user?.id;
+      const refreshToken = req.body.refresh_token;
+
+      await authService.logoutUser(userId, refreshToken);
 
       res.status(200).json({
         success: true,
@@ -45,11 +74,16 @@ export const createAuthController = (authService) => {
     }),
 
     forgotPassword: asyncHandler(async (req, res) => {
-      res.status(501).json({ success: false, message: "Fitur lupa password sedang dinonaktifkan sementara metode autentikasi baru digunakan." });
+      const { email } = req.body;
+      const result = await authService.forgotPassword(email);
+      res.status(200).json({ success: true, message: result.message });
     }),
 
     resetPassword: asyncHandler(async (req, res) => {
-      res.status(501).json({ success: false, message: "Fitur reset password sedang dinonaktifkan." });
+      // Kami mengharapkan token dikirim melalui body
+      const { token, newPassword } = req.body;
+      const result = await authService.resetPassword(token, newPassword);
+      res.status(200).json({ success: true, message: result.message });
     }),
 
     googleCallback: asyncHandler(async (req, res) => {
