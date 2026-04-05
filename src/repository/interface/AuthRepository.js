@@ -29,35 +29,25 @@ class AuthRepository {
   }
 
   /**
+   * Menukarkan refresh token lama dengan pasangan token baru (Access & Refresh).
+   * @abstract
+   * @param {string} token - Refresh token lama.
+   * @param {object} fingerprint - Objek sidik jari perangkat {ip, userAgent}.
+   * @returns {Promise<object>} Pasangan token baru dan data pengguna.
+   */
+  async refreshToken(token, fingerprint) {
+    throw new Error("Metode refreshToken belum diimplementasikan.");
+  }
+
+  /**
    * Melakukan logout pengguna.
    * @abstract
+   * @param {string} userId - ID Pengguna.
+   * @param {string} [refreshToken] - Token refresh yang ingin dicabut.
    * @returns {Promise<void>} Konfirmasi logout berhasil.
-   * @throws {Error} Jika metode belum diimplementasikan.
    */
-  async logoutUser() {
+  async logoutUser(userId, refreshToken) {
     throw new Error("Metode logoutUser belum diimplementasikan.");
-  }
-
-  /**
-   * Mengirimkan email reset password ke pengguna.
-   * @abstract
-   * @param {string} email - Email pengguna.
-   * @returns {Promise<void>} Konfirmasi bahwa email reset terkirim.
-   * @throws {Error} Jika metode belum diimplementasikan.
-   */
-  async forgotPassword(email) {
-    throw new Error("Metode forgotPassword belum diimplementasikan.");
-  }
-
-  /**
-   * Menukarkan kode verifikasi dari email dengan sesi pengguna yang valid.
-   * @abstract
-   * @param {string} code - Kode verifikasi dari URL reset password.
-   * @returns {Promise<object>} Objek berisi sesi dan data pengguna.
-   * @throws {Error} Jika metode belum diimplementasikan.
-   */
-  async exchangeCodeForSession(code) {
-    throw new Error("Metode exchangeCodeForSession belum diimplementasikan.");
   }
 }
 
