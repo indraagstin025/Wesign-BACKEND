@@ -1,18 +1,15 @@
 import crypto from "crypto";
 import CommonError from "../errors/CommonError.js";
 import DocumentError from "../errors/DocumentError.js";
-
 import PaymentError from "../errors/PaymentError.js";
+import { isPdfEncrypted, isPdfImageOnly } from "../utils/pdfValidator.js";
 
 /**
- * Service untuk seluruh lifecycle Signing Package (batch).
+ * Service untuk Tanda-tangan package.
  */
 export class PackageService {
-  /**
-   * [UPDATED] Menambahkan userService di constructor
-   */
-  constructor(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService) {
-    if (!packageRepository || !documentRepository || !versionRepository || !pdfService || !auditService || !userService) {
+  constructor(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService, fileStorage) {
+    if (!packageRepository || !documentRepository || !versionRepository || !pdfService || !auditService || !userService || !fileStorage) {
       throw CommonError.InternalServerError("PackageService: Repository, Services, dan UserService wajib diberikan.");
     }
     this.packageRepository = packageRepository;
@@ -21,21 +18,44 @@ export class PackageService {
     this.pdfService = pdfService;
     this.auditService = auditService;
     this.userService = userService;
+    this.fileStorage = fileStorage;
+  }
+
+  /**
+   * Internal helper untuk validasi file PDF (Anti-Password & Anti-Scan)
+   */
+  async _validateFile(file) {
+    if (!file || !file.buffer || file.size === 0) {
+      throw CommonError.BadRequest("File dokumen tidak valid atau kosong (0 bytes).");
+    }
+
+    if (file.mimetype !== "application/pdf") {
+      throw CommonError.BadRequest("Hanya file dalam format PDF yang diperbolehkan.");
+    }
+
+    try {
+      if (await isPdfEncrypted(file.buffer)) {
+        throw DocumentError.EncryptedFileNotAllowed("File PDF terproteksi password. Silakan hapus proteksi sebelum mengunggah.");
+      }
+
+      if (await isPdfImageOnly(file.buffer)) {
+        throw CommonError.BadRequest("Dokumen terdeteksi sebagai PDF hasil scan (hanya gambar). Sistem membutuhkan PDF dengan lapisan teks (Digital PDF) untuk pengenalan elemen otomatis.");
+      }
+    } catch (error) {
+      if (error instanceof DocumentError || error.status) throw error;
+      throw CommonError.BadRequest(error.message || "Gagal memvalidasi konten PDF.");
+    }
   }
 
   /**
    * Membuat package beserta kumpulan dokumen versi aktif.
-   * [UPDATED] Menambahkan Pengecekan Limit Premium (3 vs 20).
    */
   async createPackage(userId, title, documentIds) {
     const isPremium = await this.userService.isUserPremium(userId);
 
-    const LIMIT_FREE = 3;
-    const LIMIT_PREMIUM = 20;
-    const limit = isPremium ? LIMIT_PREMIUM : LIMIT_FREE;
-
+    const limit = 5;
     if (documentIds.length > limit) {
-      throw PaymentError.PremiumRequired(`Maksimal ${limit} dokumen per paket. ${!isPremium ? "Upgrade ke Premium untuk kapasitas lebih besar (hingga 20 dokumen)." : ""}`);
+      throw PaymentError.PremiumRequired(`Maksimal ${limit} dokumen per paket.`);
     }
 
     const docVersionIds = [];
@@ -57,6 +77,46 @@ export class PackageService {
     if (docVersionIds.length === 0) throw CommonError.BadRequest("Tidak ada dokumen valid untuk diproses.");
 
     return await this.packageRepository.createPackageWithDocuments(userId, title, docVersionIds);
+  }
+
+  /**
+   * Membuat package langsung dari multi-upload files
+   */
+  async createPackageMultiUpload(userId, title, label, files) {
+    const isPremium = await this.userService.isUserPremium(userId);
+
+    const limit = 5;
+    if (files.length > limit) {
+      throw PaymentError.PremiumRequired(`Maksimal ${limit} dokumen per paket.`);
+    }
+
+    // [NEW] Cek Duplikasi Internal dalam Array Files
+    const seenFiles = new Set();
+    for (const f of files) {
+      const key = `${f.originalname}_${f.size}`;
+      if (seenFiles.has(key)) {
+        throw CommonError.BadRequest(`Terdapat file duplikat dalam paket: ${f.originalname}`);
+      }
+      seenFiles.add(key);
+    }
+
+    const crypto = await import("crypto");
+    const docVersionIds = [];
+
+    const filePromises = files.map(async (file) => {
+      // Validasi setiap file sebelum proses lanjut (Hashing/Storage/DB)
+      await this._validateFile(file);
+      
+      const hash = crypto.createHash("sha256").update(file.buffer).digest("hex");
+      const filePath = await this.fileStorage.uploadDocument(file, userId);
+      const document = await this.documentRepository.createWithFirstVersion(userId, file.originalname, filePath, hash, "PackageItem");
+      return document.currentVersionId;
+    });
+
+    const results = await Promise.all(filePromises);
+    docVersionIds.push(...results);
+
+    return await this.packageRepository.createPackageWithDocuments(userId, title || "Paket Baru", label || "General", docVersionIds);
   }
 
   async getPackageDetails(packageId, userId) {
@@ -83,8 +143,8 @@ export class PackageService {
     }
 
     const results = { success: [], failed: [] };
-
-    for (const packageDoc of pkg.documents) {
+    const versionLimit = 20; // Ditetapkan 20 untuk semua pengguna
+    const processPromises = pkg.documents.map(async (packageDoc) => {
       const originalDocId = packageDoc.docVersion.document.id;
       const originalVersionId = packageDoc.docVersion.id;
       const docTitle = packageDoc.docVersion.document.title;
@@ -93,18 +153,15 @@ export class PackageService {
       let signedFileBuffer = null;
 
       try {
-        console.log(`[PackageService] 🔄 Processing: ${docTitle}...`);
+        console.log(`[PackageService] Parallel Processing; ${docTitle}...`);
 
-        const isPremium = await this.userService.isUserPremium(userId);
-        const versionLimit = isPremium ? 20 : 5;
         const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
-
         if (currentVersionCount >= versionLimit) {
-          throw CommonError.Forbidden(`Dokumen "${docTitle}" sudah mencapai batas revisi (${versionLimit} versi). ${!isPremium ? "Upgrade ke Premium untuk batas 20 versi." : ""}`);
+          throw CommonError.Forbidden(`Batas revisi "${docTitle}" tercapai (${versionLimit}).`);
         }
 
         const signaturesForThisDoc = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
-        if (signaturesForThisDoc.length === 0) throw new Error("Tidak ada konfigurasi tanda tangan untuk dokumen ini.");
+        if (signaturesForThisDoc.length === 0) throw new Error("Konfigurasi ttd kosong.");
 
         const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
           packageDocumentId: packageDoc.id,
@@ -119,7 +176,7 @@ export class PackageService {
         }));
 
         const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
-        if (!createdSignatures?.length) throw new Error("Database gagal menyimpan tanda tangan.");
+        if (!createdSignatures?.length) throw new Error("Gagal simpan ttd.");
 
         createdSignatureIds = createdSignatures.map((s) => s.id);
         const firstSignatureId = createdSignatures[0].id;
@@ -131,8 +188,8 @@ export class PackageService {
         const signaturesForPdf = signaturesForThisDoc.map((sig, index) => ({
           ...sig,
           id: createdSignatureIds[index],
-          signerName: signerName,
-          signerEmail: signerEmail,
+          signerName,
+          signerEmail,
           ipAddress: userIpAddress,
           signedAt: new Date(),
         }));
@@ -164,17 +221,15 @@ export class PackageService {
           signedFileUrl: publicUrl,
         });
 
-        console.log(`[PackageService] ✅ Success: ${docTitle}`);
         results.success.push(originalDocId);
       } catch (error) {
-        console.error(`[PackageService] ❌ Failed doc ${originalDocId}:`, error.message);
-
+        console.error(`[PackageService] ❌ Failed paralel: ${docTitle}:`, error.message);
         if (createdSignatureIds.length > 0) await this.packageRepository.deleteSignaturesByIds(createdSignatureIds);
         results.failed.push({ documentId: originalDocId, error: error.message });
-      } finally {
-        signedFileBuffer = null;
       }
-    }
+    });
+
+    await Promise.all(processPromises);
 
     const status = results.failed.length === 0 ? "completed" : "partial_failure";
     await this.packageRepository.updatePackageStatus(packageId, status);
@@ -192,15 +247,13 @@ export class PackageService {
    */
   async getAllPackages(userId) {
     const packages = await this.packageRepository.findAllPackages(userId);
-
-    // Optional: Format the data for the frontend
     return packages.map(pkg => ({
       id: pkg.id,
       title: pkg.title,
+      label: pkg.label,
       status: pkg.status,
       createdAt: pkg.createdAt,
-      documentCount: pkg._count.documents, // Use the count from Prisma
-      // Get the title of the first document as a preview, or fallback to the package title
+      documentCount: pkg._count.documents,
       previewDoc: pkg.documents[0]?.docVersion?.document?.title || pkg.title || "Untitled Package"
     }));
   }
@@ -349,5 +402,37 @@ export class PackageService {
       type: "PACKAGE",
       isLocked: false,
     };
+  }
+
+  /**
+   * Update Package (Title & Label)
+   */
+  async updatePackage(packageId, userId, data) {
+    await this.getPackageDetails(packageId, userId);
+    return await this.packageRepository.updatePackage(packageId, data);
+  }
+
+  /**
+   * Delete Package and its associated documents
+   */
+  async deletePackage(packageId, userId) {
+    const pkg = await this.getPackageDetails(packageId, userId);
+    for (const packageDoc of pkg.documents) {
+      const docId = packageDoc.docVersion?.document?.id;
+      if (docId) {
+        try {
+          await this.documentRepository.deleteById(docId);
+        } catch (e) {
+          console.error(`Gagal menghapus physical document ${docId} saat hapus paket:`, e);
+        }
+      }
+    }
+
+    await this.packageRepository.deletePackage(packageId);
+
+    if (this.auditService) {
+      await this.auditService.log("DELETE_PACKAGE", userId, packageId, `User menghapus paket dokumen beserta isinya.`);
+    }
+    return true;
   }
 }

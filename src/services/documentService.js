@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import DocumentError from "../errors/DocumentError.js";
 import CommonError from "../errors/CommonError.js";
-import { isPdfEncrypted } from "../utils/pdfValidator.js";
+import { isPdfEncrypted, isPdfImageOnly } from "../utils/pdfValidator.js";
 import userRepository from "../repository/interface/UserRepository.js";
 
 export class DocumentService {
@@ -46,15 +46,47 @@ export class DocumentService {
    * @returns {Promise<void>}
    */
   async _validateFile(file) {
-    if (file.mimetype !== "application/pdf") return;
+    if (!file || !file.buffer || file.size === 0) {
+      throw CommonError.BadRequest("File dokumen tidak valid atau kosong (0 bytes).");
+    }
+
+    if (file.mimetype !== "application/pdf") {
+      throw CommonError.BadRequest("Hanya file dalam format PDF yang diperbolehkan.");
+    }
 
     try {
       const isEncrypted = await isPdfEncrypted(file.buffer);
-      if (isEncrypted) throw DocumentError.EncryptedFileNotAllowed();
+      if (isEncrypted) {
+        throw DocumentError.EncryptedFileNotAllowed("File PDF terproteksi password. Silakan hapus proteksi sebelum mengunggah.");
+      }
+
+      const isImageOnly = await isPdfImageOnly(file.buffer);
+      if (isImageOnly) {
+        throw CommonError.BadRequest("Dokumen terdeteksi sebagai PDF hasil scan (hanya gambar). Sistem membutuhkan PDF dengan lapisan teks (Digital PDF) untuk pengenalan elemen otomatis.");
+      }
+
     } catch (error) {
-      if (error instanceof DocumentError) throw error;
-      throw CommonError.BadRequest(error.message);
+      if (error instanceof DocumentError || error.status) throw error;
+      throw CommonError.BadRequest(error.message || "Gagal memvalidasi konten PDF.");
     }
+  }
+
+  /**
+   * Helper internal untuk memvalidasi apakah user adalah pemilik dokumen atau admin grup.
+   * @param {object} document 
+   * @param {string} userId 
+   * @param {string} errorMessage 
+   * @returns {Promise<void>}
+   */
+  async _verifyOwnershipOrAdmin(document, userId, errorMessage) {
+    if (String(document.userId) === String(userId)) return;
+
+    if (document.groupId) {
+      const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
+      if (member && member.role === "admin_group") return;
+    }
+
+    throw DocumentError.Forbidden(errorMessage);
   }
 
   /**
@@ -75,12 +107,10 @@ export class DocumentService {
   async createDocument(userId, file, title, manualType) {
     if (!file) throw new Error("File dokumen wajib diunggah.");
     await this._validateFile(file);
-    const isPremium = await this.userService.isUserPremium(userId);
-    const maxSize = isPremium ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
+    const maxSize = 10 * 1024 * 1024; // Ditetapkan 10MB untuk semua pengguna
 
     if (file.size > maxSize) {
-      const limitLabel = isPremium ? "50MB" : "10MB";
-      throw CommonError.BadRequest(`Ukuran file melebihi batas paket Anda (${limitLabel}). ${!isPremium ? "Upgrade ke Premium untuk upload hingga 50MB." : ""}`);
+      throw CommonError.BadRequest(`Ukuran file melebihi batas (10MB).`);
     }
 
     const hash = crypto.createHash("sha256").update(file.buffer).digest("hex");
@@ -90,12 +120,11 @@ export class DocumentService {
       throw DocumentError.AlreadyExists();
     }
 
-    // [NEW] Cek Duplikasi Judul (Personal Document)
     const existingTitleDoc = await this.documentRepository.findFirst({
       where: {
         userId: userId,
         title: title,
-        groupId: null, // Pastikan hanya cek dokumen pribadi
+        groupId: null,
       },
     });
 
@@ -107,19 +136,6 @@ export class DocumentService {
 
     console.log(`📂 Uploading Document: "${title}" | Type: "${finalType}" | Premium: ${isPremium}`);
     const filePath = await this.fileStorage.uploadDocument(file, userId);
-    // The hash calculation was moved here from above in the provided snippet.
-    // Keeping the original hash calculation position for consistency with existing logic
-    // unless the intent was to reorder it. Assuming the intent is to add group logic.
-    // If the hash calculation was meant to be moved, please specify.
-
-    // The provided snippet seems to be for a createGroupDocument method or a modified createDocument
-    // that accepts groupId and signerUserIds. Since the instruction is to add deduplication logic
-    // and the snippet includes group-specific checks, I will assume this logic is intended for
-    // a new method or a modified existing method that handles group documents.
-    // As the current createDocument does not accept groupId or signerUserIds,
-    // I will add the provided logic as a new method `createGroupDocument`
-    // and adjust its parameters and internal references accordingly.
-
     return this.documentRepository.createWithFirstVersion(userId, title, filePath, hash, finalType);
   }
 
@@ -152,16 +168,12 @@ export class DocumentService {
       throw CommonError.BadRequest(`Ukuran file melebihi batas paket Anda (${limitLabel}). ${!isPremium ? "Upgrade ke Premium untuk upload hingga 50MB." : ""}`);
     }
 
-    const finalType = "Group"; // Group documents typically have a fixed type or derived from group context
+    const finalType = "Group";
 
     console.log(`📂 Uploading Document: "${title}" | Type: "${finalType}" | Premium: ${isPremium}`);
     const filePath = await this.fileStorage.uploadDocument(file, userId);
     const hash = crypto.createHash("sha256").update(file.buffer).digest("hex");
-
-    // [NEW] Cek Duplikasi File di dalam Grup (Same Hash + Same Group)
-    // Menggunakan prisma instance dari repository jika tersedia
-    // Assuming documentRepository has access to prisma or a method to query versions across documents in a group
-    const existingFileInGroup = await this.versionRepository.findFirst({ // Changed to versionRepository as it holds hash
+    const existingFileInGroup = await this.versionRepository.findFirst({  
       where: {
         hash: hash,
         document: { groupId: groupId },
@@ -173,7 +185,6 @@ export class DocumentService {
       throw DocumentError.AlreadyExists();
     }
 
-    // [NEW] Cek Duplikasi Judul di dalam Grup
     const existingTitleInGroup = await this.documentRepository.findFirst({
       where: {
         groupId: groupId,
@@ -186,7 +197,7 @@ export class DocumentService {
     }
 
     const newDoc = await this.documentRepository.createGroupDocument(userId, groupId, title, filePath, hash, signerUserIds);
-    return newDoc; // Return the newly created document
+    return newDoc;  
   }
 
   /**
@@ -195,25 +206,27 @@ export class DocumentService {
    * Free: Max 5 Versi, Premium: Max 20 Versi.
    */
   async checkVersionLimitOrLock(documentId, userId) {
-    const isPremium = await this.userService.isUserPremium(userId);
-    const limit = isPremium ? 20 : 5;
+    const limit = 20; // Ditetapkan 20 untuk semua pengguna
     const currentCount = await this.versionRepository.countByDocumentId(documentId);
 
     if (currentCount >= limit) {
       await this.documentRepository.update(documentId, { status: "completed" });
-      throw CommonError.Forbidden(`Batas revisi dokumen tercapai (${limit} versi). Dokumen otomatis dikunci menjadi 'Completed'. ${!isPremium ? "Upgrade ke Premium untuk batas 20 versi." : ""}`);
+      throw CommonError.Forbidden(`Batas revisi dokumen tercapai (${limit} versi). Dokumen otomatis dikunci menjadi 'Completed'.`);
     }
   }
 
   /**
    * Mengambil semua dokumen milik user.
    * @param {string} userId
-   * @returns {Promise<object[]>}
+   * @param {string} search
+   * @param {number} page
+   * @param {number} limit
+   * @returns {Promise<{data: object[], meta: object}>}
    */
-  async getAllDocuments(userId, search = "") {
+  async getAllDocuments(userId, search = "", page = 1, limit = 10, status = "") {
     if (!userId) throw new Error("ID user tidak ditemukan.");
 
-    return this.documentRepository.findAllByUserId(userId, search);
+    return this.documentRepository.findAllByUserId(userId, search, page, limit, status);
   }
 
   /**
@@ -303,24 +316,13 @@ export class DocumentService {
       throw DocumentError.NotFound("Dokumen tidak ditemukan.");
     }
 
-    let canDelete = false;
+    await this._verifyOwnershipOrAdmin(
+      document,
+      userId,
+      "Anda tidak memiliki izin untuk menghapus dokumen ini. Hanya pemilik dokumen atau admin grup aktif yang dapat menghapusnya."
+    );
 
-    if (document.userId === userId) {
-      canDelete = true;
-    }
-
-    if (!canDelete && document.groupId) {
-      const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
-      if (member && member.role === "admin_group") {
-        canDelete = true;
-      }
-    }
-
-    if (!canDelete) {
-      throw DocumentError.Forbidden("Anda tidak memiliki izin untuk menghapus dokumen ini. Hanya pemilik dokumen atau admin grup aktif yang dapat menghapusnya.");
-    }
-
-    const allVersions = await this.versionRepository.findAllByDocumentId(document.id);
+    const allVersions = await this.versionRepository.findUrlsByDocumentId(document.id);
     for (const version of allVersions) {
       if (version.url) {
         try {
@@ -348,13 +350,9 @@ export class DocumentService {
   }
 
   /**
-   * Mengembalikan dokumen ke versi tertentu.
-   * Alur Kerja:
-   * 1. Cek akses dokumen.
-   * 2. Validasi versi apakah milik dokumen yang sama.
-   * 3. Periksa apakah versi sudah memiliki tanda tangan.
-   * 4. Jika sudah ditandatangani → status completed, signedFileUrl ikut dipasang.
-   * 5. Jika belum → status draft.
+   * Mengembalikan dokumen ke versi awal (Rollback).
+   * Pada arsitektur 2-Versi (Original vs Final), metode ini akan MENGHAPUS secara
+   * permanen versi final (V2) dari database dan storage, mereset dokumen kembali bersih.
    * @returns {Promise<object>}
    */
   async useOldVersion(documentId, versionId, userId) {
@@ -363,85 +361,73 @@ export class DocumentService {
 
     const requestUserId = String(userId);
     const docOwnerId = String(document.userId);
-    const isUploader = requestUserId === docOwnerId;
 
-    if (document.groupId) {
-      if (!isUploader) {
-        const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
-        if (!member || member.role !== "admin_group") {
-          throw DocumentError.Forbidden("Akses Ditolak: Hanya Admin Grup yang dapat mengembalikan versi dokumen. Signer hanya diizinkan menandatangani.");
-        }
-      }
+    await this._verifyOwnershipOrAdmin(
+      document,
+      userId,
+      document.groupId
+        ? "Akses Ditolak: Hanya Admin Grup yang dapat membatalkan dokumen."
+        : "Anda tidak memiliki akses untuk membatalkan dokumen ini."
+    );
 
-      // [VALIDATION] Cegah rollback jika sudah ada yang menandatangani versi saat ini
-      if (document.currentVersionId && this.groupSignatureRepository) {
-        const existingSignatures = await this.groupSignatureRepository.findAllByVersionId(document.currentVersionId);
-        // Cek jika ada signature yang statusnya bukan draft (misal 'signed' atau valid)
-        // Adjust logic based on signature status if needed, but usually existence implies action.
-        // Assuming findAllByVersionId returns all signatures including drafts?
-        // Helper findAllByVersionId usually returns all.
-        // We should strictly block only if 'valid' signatures exist, or maybe any?
-        // User said: "ada user yang sudah tanda tangan".
-        // Let's filter for non-draft if possible, or just count > 0 if implementation treats them as signed.
-        // Looking at PrismaGroupSignatureRepo, create sets status='draft' by default, update sets to 'final'.
-        // So we should probably check for status != 'draft' or just any signature depending on flow.
-        // But usually 'signed' means committed.
-        // Let's check status 'final' or 'signed' to be safe.
-        // Based on repo, status is dynamic. Let's assume we block if any signature record exists that is NOT a draft.
-        // However, PrismaGroupSignatureRepository.js creates with 'draft'.
-        // Let's filter for status !== 'draft'.
+    // [VALIDATION] Cegah rollback untuk grup jika ada signature yang belum final (opsional sesuai flow grup)
+    if (document.groupId && document.currentVersionId && this.groupSignatureRepository) {
+      const existingSignatures = await this.groupSignatureRepository.findAllByVersionId(document.currentVersionId);
+      const hasValidSignatures = existingSignatures.some(sig => sig.status !== 'draft');
 
-        const hasValidSignatures = existingSignatures.some(sig => sig.status !== 'draft');
-
-        if (hasValidSignatures) {
-          throw CommonError.BadRequest("Dokumen tidak dapat di-rollback karena sudah ada anggota yang menandatangani versi ini.");
-        }
-      }
-    } else {
-      if (!isUploader) {
-        throw DocumentError.Forbidden("Anda tidak memiliki akses untuk mengubah dokumen ini.");
+      if (hasValidSignatures) {
+        throw CommonError.BadRequest("Dokumen tidak dapat di-rollback karena sudah ada anggota yang menandatangani versi ini.");
       }
     }
 
-    const version = await this.versionRepository.findById(versionId);
-    if (!version || version.documentId !== documentId) {
-      throw DocumentError.InvalidVersion(versionId, documentId);
-    }
-
+    // Identifikasi semua versi dan versi pertama (V1)
     const allVersions = await this.versionRepository.findAllByDocumentId(documentId);
     allVersions.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
-    const isFirstVersion = allVersions.length > 0 && allVersions[0].id === versionId;
+    if (allVersions.length === 0) throw DocumentError.NotFound("Tidak ada versi ditemukan untuk dokumen ini.");
 
-    let newStatus = "pending";
-    let newSignedFileUrl = null;
+    const v1 = allVersions[0];
 
-    if (isFirstVersion) {
-      console.log(`🔄 [ROLLBACK] Kembali ke Versi Awal (V1). Cleaning Signatures...`);
-      newStatus = "pending";
+    // Validasi apakah user memilih V1
+    if (v1.id !== versionId) {
+      throw CommonError.BadRequest("Hanya dapat melakukan rollback murni ke versi Asli (V1).");
+    }
 
-      if (this.signatureRepository) await this.signatureRepository.deleteBySignerAndVersion(null, versionId);
-      if (this.groupSignatureRepository) await this.groupSignatureRepository.deleteBySignerAndVersion(null, versionId);
+    console.log(`🔄 [ROLLBACK] Kembali ke Versi Awal (V1). Membersihkan V2...`);
 
-      if (document.groupId && this.groupDocumentSignerRepository) {
-        if (typeof this.groupDocumentSignerRepository.resetSigners === "function") {
-          await this.groupDocumentSignerRepository.resetSigners(documentId);
+    // Hapus semua versi selain V1 (yaitu V2) beserta file fisiknya
+    for (let i = 1; i < allVersions.length; i++) {
+      const versionToDelete = allVersions[i];
+
+      // 1. Hapus file fisik di storage
+      if (versionToDelete.url) {
+        try {
+          await this.fileStorage.deleteFile(versionToDelete.url);
+        } catch (err) {
+          console.warn(`[Warning] Gagal menghapus file fisik V2 (${versionToDelete.url}):`, err.message);
         }
       }
-    } else {
-      const isBurnedFinal = !!version.signedFileHash || !!version.url;
-      if (isBurnedFinal) {
-        newStatus = "completed";
-        newSignedFileUrl = version.url;
-      } else {
-        newStatus = "pending";
+
+      // 2. Hapus dari Database (Signature cascade otomatis terhapus)
+      try {
+        await this.versionRepository.deleteById(versionToDelete.id);
+      } catch (dbErr) {
+        console.error(`[Error] Gagal menghapus data V2:`, dbErr.message);
       }
     }
 
+    // Khusus Group: Reset status signers
+    if (document.groupId && this.groupDocumentSignerRepository) {
+      if (typeof this.groupDocumentSignerRepository.resetSigners === "function") {
+        await this.groupDocumentSignerRepository.resetSigners(documentId);
+      }
+    }
+
+    // Set document status kembali ke pending & attach ke V1
     return this.documentRepository.update(documentId, {
-      currentVersionId: versionId,
-      status: newStatus,
-      signedFileUrl: newSignedFileUrl,
+      currentVersionId: v1.id,
+      status: "pending",
+      signedFileUrl: null, // Bersihkan cache URL
     });
   }
 
@@ -538,22 +524,11 @@ export class DocumentService {
       throw DocumentError.NotFound("Dokumen tidak ditemukan.");
     }
 
-    let canDelete = false;
-
-    if (document.userId === userId) {
-      canDelete = true;
-    }
-
-    if (!canDelete && document.groupId) {
-      const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
-      if (member && member.role === "admin_group") {
-        canDelete = true;
-      }
-    }
-
-    if (!canDelete) {
-      throw DocumentError.Forbidden("Anda tidak memiliki izin untuk menghapus versi dokumen ini.");
-    }
+    await this._verifyOwnershipOrAdmin(
+      document,
+      userId,
+      "Anda tidak memiliki izin untuk menghapus versi dokumen ini."
+    );
 
     let versionToDelete;
     try {

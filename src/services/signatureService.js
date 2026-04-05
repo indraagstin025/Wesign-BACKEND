@@ -12,21 +12,7 @@ export class SignatureService {
     this.userService = userService;
   }
 
-  /**
-   * [LIMIT CHECK] Validasi limit versi sebelum membuat versi baru.
-   * Free: Max 5 versi, Premium: Max 20 versi.
-   */
-  async _checkVersionLimit(documentId, userId) {
-    if (!this.userService) return;
-
-    const isPremium = await this.userService.isUserPremium(userId);
-    const limit = isPremium ? 20 : 5;
-    const currentCount = await this.versionRepository.countByDocumentId(documentId);
-
-    if (currentCount >= limit) {
-      throw CommonError.Forbidden(`Batas revisi dokumen tercapai (${limit} versi). ${!isPremium ? "Upgrade ke Premium untuk batas 20 versi." : ""}`);
-    }
-  }
+  // _checkVersionLimit dihapus karena menggunakan arsitektur V1 (Original) dan V2 (Final)
 
   /**
    * [PERSONAL - FINAL]
@@ -46,7 +32,7 @@ export class SignatureService {
     if (!document) throw CommonError.NotFound(`Dokumen tidak ditemukan atau akses ditolak.`);
     if (document.status === "completed") throw CommonError.BadRequest("Dokumen sudah selesai (Completed).");
 
-    await this._checkVersionLimit(originalVersion.documentId, userId);
+    // Version limit dicabut, user bebas sign karena V2 lama akan dirollback/timpa
 
     let signerName = "User";
     let signerEmail = "user@email.com";
@@ -69,10 +55,10 @@ export class SignatureService {
       newVersionId = newVersion.id;
 
       const payloadArray = Array.isArray(signaturesData) ? signaturesData : [signaturesData];
-      const savedSignatures = [];
-
-      for (const sigData of payloadArray) {
-        const savedSig = await this.signatureRepository.create({
+      
+      // [OPTIMASI] Gunakan Promise.all untuk membuat semua signature di DB secara paralel
+      const signaturePromises = payloadArray.map(sigData => 
+        this.signatureRepository.create({
           userId: userId,
           documentVersionId: newVersion.id,
           method: sigData.method || "canvas",
@@ -84,9 +70,10 @@ export class SignatureService {
           height: sigData.height,
           status: "final",
           ...auditData,
-        });
-        savedSignatures.push(savedSig);
-      }
+        })
+      );
+      
+      const savedSignatures = await Promise.all(signaturePromises);
 
       const firstSignatureId = savedSignatures[0]?.id;
       const BASE_VERIFY_URL = process.env.VERIFICATION_URL || "http://localhost:5173";
@@ -94,10 +81,9 @@ export class SignatureService {
 
       const signaturesForPdf = payloadArray.map((sig, index) => ({
         ...sig,
-
         id: savedSignatures[index].id,
-        signerName: signerName,
-        signerEmail: signerEmail,
+        signerName,
+        signerEmail,
         ipAddress: auditData.ipAddress,
         signedAt: new Date(),
       }));
