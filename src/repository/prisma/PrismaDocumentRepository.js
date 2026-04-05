@@ -16,11 +16,14 @@ export class PrismaDocumentRepository {
    */
   async createWithFirstVersion(userId, title, url, hash, type = "General") {
     return this.prisma.$transaction(async (tx) => {
+      const initialStatus = type === "General" ? "pending" : "draft";
+
       const document = await tx.document.create({
         data: {
           userId,
           title,
           type: type,
+          status: initialStatus,
         },
       });
 
@@ -46,50 +49,67 @@ export class PrismaDocumentRepository {
   }
 
   /**
-   * @description Mengambil semua dokumen milik user, beserta detail versi terkininya DAN tanda tangannya.
+   * @description Mengambil semua dokumen milik user, beserta detail versi terkininya DAN tanda tangannya (dengan paginasi).
    */
-  async findAllByUserId(userId, search = "") {
+  async findAllByUserId(userId, search = "", page = 1, limit = 10, status = "") {
+    const skip = (page - 1) * limit;
+
     const searchFilter = search
         ? {
           OR: [{ title: { contains: search, mode: "insensitive" } }, { type: { contains: search, mode: "insensitive" } }],
         }
         : {};
 
-    return this.prisma.document.findMany({
-      where: {
-        AND: [
-          {
-            OR: [{ userId: userId }, { group: { members: { some: { userId: userId } } } }],
-          },
-          searchFilter,
-        ],
-      },
-      include: {
-        signerRequests: {
-          where: { userId: userId },
-          select: { status: true },
+    const statusFilter = status ? { status: status } : {};
+
+    const whereClause = {
+      AND: [
+        {
+          OR: [{ userId: userId }, { group: { members: { some: { userId: userId } } } }],
         },
-        currentVersion: {
-          include: {
-            signaturesPersonal: { where: { signatureImageUrl: { not: "" } } },
-            signaturesGroup: { where: { signatureImageUrl: { not: "" } }, orderBy: { signedAt: "asc" } },
-            packages: { include: { signatures: true, package: true } },
+        { type: { not: "PackageItem" } },
+        searchFilter,
+        statusFilter,
+      ],
+    };
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.document.findMany({
+        where: whereClause,
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          type: true,
+          createdAt: true,
+          userId: true,
+          signerRequests: {
+            where: { userId: userId },
+            select: { status: true },
           },
-        },
-        group: {
-          select: {
-            id: true,
-            name: true,
-            adminId: true, // <--- PENTING: Untuk cek admin
-            members: {     // <--- PENTING: Untuk cek role member user ini
-              where: { userId: userId },
-              select: { role: true }
+          group: {
+            select: {
+              id: true,
+              name: true,
             }
-          }
+          },
         },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      }),
+      this.prisma.document.count({ where: whereClause })
+    ]);
+
+    return {
+      data,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit)
+      }
+    };
   }
 
   async findById(documentId, userId) {
@@ -127,7 +147,7 @@ export class PrismaDocumentRepository {
     if (!doc) return null;
 
     const isMember = doc.group && doc.group.members.length > 0;
-    if (doc.userId === userId) return doc;
+    if (String(doc.userId) === String(userId)) return doc;
     if (isMember) return doc;
 
     return null;
@@ -135,11 +155,7 @@ export class PrismaDocumentRepository {
 
   /**
    * @description Membuat Dokumen Grup + Versi + Daftar Penanda Tangan (Transaction).
-   * Ini adalah inti inisialisasi Group Signing.
-   */
-  /**
-   * @description Membuat Dokumen Grup + Versi + Daftar Penanda Tangan (Transaction).
-   * [FIXED] Status otomatis jadi PENDING jika ada signer.
+   * Ini adalah inti inisialisasi Group Signing. Status otomatis jadi PENDING jika ada signer.
    */
   async createGroupDocument(userId, groupId, title, url, hash, signerUserIds) {
     return this.prisma.$transaction(async (tx) => {
@@ -186,7 +202,6 @@ export class PrismaDocumentRepository {
 
   /**
    * @description Memperbarui data pada tabel Dokumen (misal: title atau currentVersionId).
-   * [PERBAIKAN]: Fungsi ini sekarang menangani pembaruan relasi 'currentVersion'.
    */
   async update(documentId, dataToUpdate) {
     const { currentVersionId, ...otherData } = dataToUpdate;

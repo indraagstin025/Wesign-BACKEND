@@ -103,6 +103,23 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
+  /**
+   * Mengambil HANYA field URL dari semua versi dokumen.
+   * Sangat optimal untuk keperluan penghapusan massal file fisik.
+   * @param {string} documentId 
+   * @returns {Promise<Array<{url: string}>>}
+   */
+  async findUrlsByDocumentId(documentId) {
+    try {
+      return await this.prisma.documentVersion.findMany({
+        where: { documentId },
+        select: { url: true },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil URL versi dokumen: ${err.message}`);
+    }
+  }
+
   async update(versionId, data) {
     try {
       return await this.prisma.documentVersion.update({
