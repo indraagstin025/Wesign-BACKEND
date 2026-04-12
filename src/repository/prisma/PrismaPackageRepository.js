@@ -52,7 +52,21 @@ export class PrismaPackageRepository extends PackageRepository {
   async findPackageById(packageId, userId) {
     try {
       const pkg = await this.prisma.signingPackage.findFirst({
-        where: {id: packageId, userId: userId},
+        where: {
+          id: packageId,
+          OR: [
+            { userId: userId },
+            { 
+              documents: {
+                some: {
+                  signatures: {
+                    some: { signerId: userId }
+                  }
+                }
+              }
+            }
+          ]
+        },
         include: {
           documents: {
             orderBy: {order: "asc"},

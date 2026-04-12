@@ -1,0 +1,269 @@
+import crypto from "crypto";
+import CommonError from "../errors/CommonError.js";
+
+/**
+ * @file verificationService.js
+ * @description Layanan terpusat untuk verifikasi QR Code, PIN Lock, dan File Hashing.
+ * Menghilangkan duplikasi logika di SignatureService, GroupSignatureService, dan PackageService.
+ */
+export class VerificationService {
+    /**
+     * @param {Object} repositories - Map berisi repository untuk tiap tipe signature.
+     * { PERSONAL: signatureRepository, GROUP: groupSignatureRepository, PACKAGE: packageRepository }
+     */
+    constructor(repositories) {
+        if (!repositories || !repositories.PERSONAL || !repositories.GROUP || !repositories.PACKAGE) {
+            throw CommonError.InternalServerError("VerificationService: Repositories wajib lengkap (PERSONAL, GROUP, PACKAGE).");
+        }
+        this.repositories = repositories;
+    }
+
+    /**
+     * Internal helper untuk mendapatkan repo berdasarkan tipe.
+     * @private
+     */
+    _getRepository(type) {
+        const repo = this.repositories[type];
+        if (!repo) throw CommonError.BadRequest(`Tipe verifikasi '${type}' tidak dikenal.`);
+        return repo;
+    }
+
+    /**
+     * Mendapatkan detail verifikasi untuk tampilan QR Gatekeeper.
+     * Mendukung pencarian otomatis jika tipe tidak diketahui (Discovery Mode).
+     */
+    async getVerificationDetails(signatureId, type = null) {
+        if (!type) return await this.searchVerificationDetails(signatureId);
+
+        const repo = this._getRepository(type);
+        const sig = type === 'PACKAGE' 
+            ? await repo.findPackageSignatureById(signatureId)
+            : await repo.findById(signatureId);
+
+        if (!sig) return null;
+
+        // 1. Cek Proteksi PIN (Gatekeeper)
+        if (sig.accessCode) {
+            const isTimeLocked = sig.lockedUntil && new Date() < new Date(sig.lockedUntil);
+            
+            return {
+                isLocked: true,
+                signatureId: sig.id,
+                documentTitle: this._extractDocumentTitle(sig, type) || "Dokumen Terkunci",
+                type: type,
+                message: isTimeLocked 
+                    ? "Akses dibekukan sementara karena terlalu banyak percobaan gagal." 
+                    : "Dokumen dilindungi kode akses (PIN). Silakan masukkan PIN yang tertera di dokumen.",
+                lockedUntil: sig.lockedUntil
+            };
+        }
+
+        // 2. Jika tidak terkunci PIN, kembalikan metadata lengkap
+        return this._formatVerificationMetadata(sig, type);
+    }
+
+    /**
+     * Membuka kunci verifikasi dengan PIN dan menangani Rate Limiting.
+     */
+    async unlockVerification(signatureId, type, inputCode) {
+        const repo = this._getRepository(type);
+        const sig = type === 'PACKAGE' 
+            ? await repo.findPackageSignatureById(signatureId)
+            : await repo.findById(signatureId);
+
+        if (!sig) return null;
+
+        // Cek apakah masih dalam masa hukuman (Time Lock)
+        if (sig.lockedUntil && new Date() < new Date(sig.lockedUntil)) {
+            const waitTime = Math.ceil((new Date(sig.lockedUntil) - new Date()) / 60000);
+            throw CommonError.Forbidden(`Dokumen terkunci sementara. Coba lagi dalam ${waitTime} menit.`);
+        }
+
+        // Validasi PIN
+        if (!sig.accessCode || sig.accessCode !== inputCode) {
+            const newRetryCount = (sig.retryCount || 0) + 1;
+            const MAX_ATTEMPTS = 3;
+
+            if (newRetryCount >= MAX_ATTEMPTS) {
+                const lockTime = new Date(Date.now() + 30 * 60 * 1000); // 30 Menit
+                await this._updateSignature(repo, type, sig.id, { retryCount: newRetryCount, lockedUntil: lockTime });
+                throw CommonError.Forbidden("Terlalu banyak percobaan salah. Dokumen dikunci selama 30 menit.");
+            } else {
+                await this._updateSignature(repo, type, sig.id, { retryCount: newRetryCount });
+                const sisa = MAX_ATTEMPTS - newRetryCount;
+                throw CommonError.BadRequest(`PIN Salah. Sisa percobaan: ${sisa} kali.`);
+            }
+        }
+
+        // Jika berhasil, reset retry count
+        if (sig.retryCount > 0 || sig.lockedUntil) {
+            await this._updateSignature(repo, type, sig.id, { retryCount: 0, lockedUntil: null });
+        }
+
+        return {
+            ...this._formatVerificationMetadata(sig, type, true), // true means masking mode
+            isLocked: false,
+            requireUpload: true
+        };
+    }
+
+    /**
+     * Verifikasi integritas file yang diunggah dengan membandingkan hash.
+     */
+    async verifyUploadedFile(signatureId, type, uploadedFileBuffer, inputAccessCode = null) {
+        const repo = this._getRepository(type);
+        const sig = type === 'PACKAGE' 
+            ? await repo.findPackageSignatureById(signatureId)
+            : await repo.findById(signatureId);
+
+        if (!sig) return null;
+
+        // Double check PIN jika ada
+        if (sig.accessCode && (!inputAccessCode || sig.accessCode !== inputAccessCode)) {
+            return { isLocked: true, signatureId: sig.id, type: type, message: "PIN diperlukan." };
+        }
+
+        const storedHash = this._extractStoredHash(sig, type);
+        if (!storedHash) throw CommonError.InternalServerError("Data hash asli tidak ditemukan.");
+
+        const recalculateHash = crypto.createHash("sha256").update(uploadedFileBuffer).digest("hex");
+        const isHashMatch = recalculateHash === storedHash;
+
+        const metadata = this._formatVerificationMetadata(sig, type);
+        
+        return {
+            ...metadata,
+            recalculatedFileHash: recalculateHash,
+            verificationStatus: isHashMatch ? "VALID" : "INVALID",
+            isHashMatch: isHashMatch,
+            isLocked: false
+        };
+    }
+
+    /**
+     * Public Search: Mencari signature di semua repository (Discovery).
+     */
+    async searchVerificationDetails(signatureId) {
+        for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
+            try {
+                const details = await this.getVerificationDetails(signatureId, type);
+                if (details) return details;
+            } catch (e) {}
+        }
+        return null;
+    }
+
+    /**
+     * Public Unlock: Mencari dan membuka kunci di semua repository.
+     */
+    async searchUnlock(signatureId, inputCode) {
+        for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
+            try {
+                const result = await this.unlockVerification(signatureId, type, inputCode);
+                if (result) return result;
+            } catch (e) {
+                // FAIL FAST: Jika PIN salah (400) atau Terkunci (403), stop pencarian
+                if (e.statusCode === 400 || e.statusCode === 403) throw e;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Public Verify File: Mencari dan memverifikasi file di semua repository.
+     */
+    async searchVerifyFile(signatureId, fileBuffer, accessCode = null) {
+        for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
+            try {
+                const result = await this.verifyUploadedFile(signatureId, type, fileBuffer, accessCode);
+                if (result) return result;
+            } catch (e) {
+                // Khusus Group: Handle error khusus jika belum finalized
+                if (type === 'GROUP' && e.message && e.message.includes("belum difinalisasi")) {
+                   throw e;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Helper internal untuk memformat metadata berdasarkan tipe dokumen.
+     * @private
+     */
+    _formatVerificationMetadata(sig, type, isMasked = false) {
+        const docVersion = type === 'PACKAGE' ? sig.packageDocument?.docVersion : (type === 'GROUP' ? sig.documentVersion : sig.documentVersion);
+        const signer = sig.signer;
+        const storedHash = this._extractStoredHash(sig, type);
+
+        if (isMasked) {
+            return {
+                signerName: null,
+                signerEmail: null,
+                signerIpAddress: null,
+                signedAt: null,
+                documentTitle: docVersion?.document?.title || "Judul Tersembunyi",
+                storedFileHash: storedHash,
+                verificationStatus: "REGISTERED",
+                type: type
+            };
+        }
+
+        // Logic khusus untuk Group (menampilkan daftar penanda tangan)
+        let groupSigners = null;
+        if (type === 'GROUP' && sig._allSigners) {
+             groupSigners = sig._allSigners.map(s => ({
+                name: s.signer.name,
+                email: s.signer.email,
+                signedAt: s.signedAt || s.createdAt,
+                ipAddress: s.ipAddress || "-"
+             }));
+        }
+
+        // Main Signer Info (Owner for Group, Signer for Personal/Package)
+        const mainSigner = (type === 'GROUP' && docVersion?.document?.owner) ? docVersion.document.owner : signer;
+
+        return {
+            signerName: mainSigner?.name || "Unknown",
+            signerEmail: mainSigner?.email || "-",
+            signerIpAddress: sig.ipAddress || "-",
+            documentTitle: docVersion?.document?.title || "Untitled",
+            signedAt: (type === 'GROUP') ? docVersion?.document?.createdAt : (sig.signedAt || sig.createdAt),
+            storedFileHash: storedHash,
+            verificationStatus: (storedHash) ? "REGISTERED" : "PENDING",
+            verificationMessage: (storedHash) ? "Tanda tangan terdaftar dan valid." : "Menunggu proses finalisasi.",
+            originalDocumentUrl: docVersion?.url,
+            type: type,
+            ...(groupSigners && { groupSigners })
+        };
+    }
+
+    /**
+     * Helper untuk mengekstrak hash tersimpan dari model yang berbeda strukturnya.
+     * @private
+     */
+    _extractStoredHash(sig, type) {
+        const docVersion = type === 'PACKAGE' ? sig.packageDocument?.docVersion : (type === 'GROUP' ? sig.documentVersion : sig.documentVersion);
+        return docVersion?.signedFileHash || docVersion?.hash;
+    }
+
+    /**
+     * Helper untuk mengekstrak judul dokumen.
+     * @private
+     */
+    _extractDocumentTitle(sig, type) {
+        const docVersion = type === 'PACKAGE' ? sig.packageDocument?.docVersion : sig.documentVersion;
+        return docVersion?.document?.title;
+    }
+
+    /**
+     * Helper untuk update signature metadata (PIN attempts).
+     * @private
+     */
+    async _updateSignature(repo, type, id, data) {
+        if (type === 'PACKAGE') {
+            return await repo.updateSignature(id, data);
+        }
+        return await repo.update(id, data);
+    }
+}

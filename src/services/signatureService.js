@@ -2,7 +2,19 @@ import crypto from "crypto";
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
 
+/**
+ * @file signatureService.js
+ * @description Service untuk membubuhkan tanda tangan ke PDF (Personal Signing).
+ */
 export class SignatureService {
+  /**
+   * @param {Object} signatureRepository
+   * @param {Object} documentRepository
+   * @param {Object} versionRepository
+   * @param {Object} pdfService
+   * @param {Object} auditService
+   * @param {Object} userService
+   */
   constructor(signatureRepository, documentRepository, versionRepository, pdfService, auditService, userService) {
     this.signatureRepository = signatureRepository;
     this.documentRepository = documentRepository;
@@ -12,266 +24,96 @@ export class SignatureService {
     this.userService = userService;
   }
 
-  // _checkVersionLimit dihapus karena menggunakan arsitektur V1 (Original) dan V2 (Final)
-
   /**
-   * [PERSONAL - FINAL]
-   * Menambahkan Tanda Tangan Personal Mandiri.
+   * Tanda tangani dokumen (Personal / Mandiri).
    */
-  async addPersonalSignature(userId, originalVersionId, signaturesData, auditData, options = { displayQrCode: true }, req = null) {
-    let originalVersion;
-    try {
-      originalVersion = await this.versionRepository.findById(originalVersionId);
-    } catch (dbError) {
-      throw CommonError.DatabaseError(`Gagal mengambil data versi: ${dbError.message}`);
+  async addPersonalSignature(userId, documentVersionId, signatures, auditData, options, req = null) {
+    const user = await this.userService.findById(userId);
+    if (!user) {
+      throw CommonError.NotFound("User tidak ditemukan.");
     }
 
-    if (!originalVersion) throw CommonError.NotFound(`Versi dokumen ${originalVersionId} tidak ditemukan.`);
-
-    const document = await this.documentRepository.findById(originalVersion.documentId, userId);
-    if (!document) throw CommonError.NotFound(`Dokumen tidak ditemukan atau akses ditolak.`);
-    if (document.status === "completed") throw CommonError.BadRequest("Dokumen sudah selesai (Completed).");
-
-    // Version limit dicabut, user bebas sign karena V2 lama akan dirollback/timpa
-
-    let signerName = "User";
-    let signerEmail = "user@email.com";
-    if (this.signatureRepository.prisma) {
-      const user = await this.signatureRepository.prisma.user.findUnique({ where: { id: userId } });
-      if (user) {
-        signerName = user.name;
-        signerEmail = user.email;
-      }
+    const versionLimit = 20;
+    const documentVersion = await this.versionRepository.findById(documentVersionId);
+    if (!documentVersion) {
+      throw SignatureError.NotFound("Versi dokumen tidak ditemukan.");
     }
 
-    let newVersionId = null;
+    // ✅ Security: Verifikasi kepemilikan dokumen
+    const document = documentVersion.document;
+    if (!document || String(document.userId) !== String(userId)) {
+      throw CommonError.Forbidden("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
+    }
 
-    try {
-      const newVersion = await this.versionRepository.create({
-        documentId: originalVersion.documentId,
-        userId: userId,
-        url: "",
-      });
-      newVersionId = newVersion.id;
+    const currentVersionCount = await this.versionRepository.countByDocumentId(documentVersion.documentId);
+    if (currentVersionCount >= versionLimit) {
+      throw SignatureError.BadRequest(`Batas revisi dokumen tercapai (${versionLimit}).`);
+    }
 
-      const payloadArray = Array.isArray(signaturesData) ? signaturesData : [signaturesData];
-      
-      // [OPTIMASI] Gunakan Promise.all untuk membuat semua signature di DB secara paralel
-      const signaturePromises = payloadArray.map(sigData => 
-        this.signatureRepository.create({
-          userId: userId,
-          documentVersionId: newVersion.id,
-          method: sigData.method || "canvas",
-          signatureImageUrl: sigData.signatureImageUrl,
-          positionX: sigData.positionX,
-          positionY: sigData.positionY,
-          pageNumber: sigData.pageNumber,
-          width: sigData.width,
-          height: sigData.height,
-          status: "final",
-          ...auditData,
-        })
-      );
-      
-      const savedSignatures = await Promise.all(signaturePromises);
-
-      const firstSignatureId = savedSignatures[0]?.id;
-      const BASE_VERIFY_URL = process.env.VERIFICATION_URL || "http://localhost:5173";
-      const verificationUrl = `${BASE_VERIFY_URL.replace(/\/$/, "")}/verify/${firstSignatureId}`;
-
-      const signaturesForPdf = payloadArray.map((sig, index) => ({
-        ...sig,
-        id: savedSignatures[index].id,
-        signerName,
-        signerEmail,
+    const signaturePromises = signatures.map((sig) =>
+      this.signatureRepository.create({
+        documentVersionId,
+        userId,
+        signatureImageUrl: sig.signatureImageUrl,
+        pageNumber: sig.pageNumber,
+        positionX: sig.positionX,
+        positionY: sig.positionY,
+        width: sig.width,
+        height: sig.height,
+        method: sig.method || 'canvas',
         ipAddress: auditData.ipAddress,
-        signedAt: new Date(),
-      }));
+        userAgent: auditData.userAgent,
+      })
+    );
 
-      const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(originalVersionId, signaturesForPdf, { displayQrCode: options.displayQrCode, verificationUrl });
+    const createdSignatures = await Promise.all(signaturePromises);
+    const firstSignatureId = createdSignatures[0].id;
 
-      if (accessCode && firstSignatureId) {
-        await this.signatureRepository.update(firstSignatureId, { accessCode });
-      }
+    const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
+    const verificationUrl = `${base}/verify/${firstSignatureId}`;
 
-      const signedHash = crypto.createHash("sha256").update(signedFileBuffer).digest("hex");
+    const signaturesForPdf = signatures.map((sig, index) => ({
+      ...sig,
+      id: createdSignatures[index].id,
+      signerName: user.name,
+      signerEmail: user.email,
+      ipAddress: auditData.ipAddress,
+      signedAt: new Date(),
+    }));
 
-      await this.versionRepository.update(newVersion.id, {
-        url: publicUrl,
-        signedFileHash: signedHash,
-      });
+    const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(documentVersionId, signaturesForPdf, {
+      displayQrCode: options.displayQrCode,
+      verificationUrl,
+    });
 
-      const result = await this.documentRepository.update(originalVersion.documentId, {
-        currentVersionId: newVersion.id,
-        status: "completed",
-        signedFileUrl: publicUrl,
-      });
-
-      if (this.auditService) {
-        await this.auditService.log("SIGN_DOCUMENT_PERSONAL", userId, originalVersion.documentId, `User menandatangani dokumen personal.`, req);
-      }
-
-      return result;
-    } catch (processError) {
-      console.error("[SignatureService] Gagal memproses tanda tangan:", processError);
-      if (newVersionId) {
-        await this.versionRepository.deleteById(newVersionId).catch(() => {});
-      }
-      throw CommonError.InternalServerError(`Proses penandatanganan gagal: ${processError.message}`);
-    }
-  }
-
-  /**
-   * [PUBLIC] Mengambil detail untuk Scan QR Code
-   * [UPDATED] Mengembalikan status locked jika ada accessCode.
-   */
-  async getVerificationDetails(signatureId) {
-    const signature = await this.signatureRepository.findById(signatureId);
-
-    if (!signature) {
-      throw SignatureError.NotFound(signatureId);
+    if (accessCode) {
+      await this.signatureRepository.update(firstSignatureId, { accessCode });
     }
 
-    if (signature.accessCode) {
-      let isTimeLocked = false;
-      if (signature.lockedUntil && new Date() < new Date(signature.lockedUntil)) {
-        isTimeLocked = true;
-      }
+    const signedFileHash = crypto.createHash("sha256").update(signedFileBuffer).digest("hex");
 
-      return {
-        isLocked: true,
-        signatureId: signature.id,
-        documentTitle: signature.documentVersion?.document?.title || "Dokumen Terkunci",
-        type: "PERSONAL",
+    const newVersion = await this.versionRepository.create({
+      documentId: documentVersion.documentId,
+      userId,
+      url: publicUrl,
+      hash: signedFileHash,
+      signedFileHash,
+    });
 
-        message: isTimeLocked ? "Akses dibekukan sementara karena terlalu banyak percobaan gagal." : "Dokumen dilindungi kode akses (PIN). Silakan masukkan PIN yang tertera di dokumen.",
+    await this.documentRepository.update(documentVersion.documentId, {
+      currentVersionId: newVersion.id,
+      status: "completed",
+      signedFileUrl: publicUrl,
+    });
 
-        lockedUntil: signature.lockedUntil,
-      };
-    }
-
-    if (!signature.documentVersion || !signature.signer) {
-      throw CommonError.InternalServerError("Data integritas tidak lengkap (Relasi hilang).");
+    if (this.auditService) {
+      await this.auditService.log("SIGN_DOCUMENT_PERSONAL", userId, documentVersion.documentId, "Membubuhkan tanda tangan mandiri.", req);
     }
 
     return {
-      signerName: signature.signer.name,
-      signerEmail: signature.signer.email,
-      signerIpAddress: signature.ipAddress || "-",
-      documentTitle: signature.documentVersion.document.title,
-      signedAt: signature.signedAt,
-      storedFileHash: signature.documentVersion.signedFileHash,
-      verificationStatus: "REGISTERED",
-      verificationMessage: "Tanda tangan terdaftar dan valid.",
-      originalDocumentUrl: signature.documentVersion.url,
-      type: "PERSONAL",
-    };
-  }
-
-  /**
-   * [BARU] Membuka Kunci Dokumen dengan PIN + Rate Limiting
-   */
-  async unlockVerification(signatureId, inputCode) {
-    const signature = await this.signatureRepository.findById(signatureId);
-    if (!signature) return null;
-
-    if (signature.lockedUntil && new Date() < new Date(signature.lockedUntil)) {
-      const waitTime = Math.ceil((new Date(signature.lockedUntil) - new Date()) / 60000);
-      throw CommonError.Forbidden(`Dokumen terkunci sementara. Coba lagi dalam ${waitTime} menit.`);
-    }
-
-    if (!signature.accessCode || signature.accessCode !== inputCode) {
-      const newRetryCount = (signature.retryCount || 0) + 1;
-      const MAX_ATTEMPTS = 3;
-
-      if (newRetryCount >= MAX_ATTEMPTS) {
-        const lockTime = new Date(Date.now() + 30 * 60 * 1000);
-
-        await this.signatureRepository.update(signature.id, {
-          retryCount: newRetryCount,
-          lockedUntil: lockTime,
-        });
-
-        throw CommonError.Forbidden("Terlalu banyak percobaan salah. Dokumen dikunci selama 30 menit.");
-      } else {
-        await this.signatureRepository.update(signature.id, {
-          retryCount: newRetryCount,
-        });
-
-        const sisa = MAX_ATTEMPTS - newRetryCount;
-        throw CommonError.BadRequest(`PIN Salah. Sisa percobaan: ${sisa} kali.`);
-      }
-    }
-
-    if (signature.retryCount > 0 || signature.lockedUntil) {
-      await this.signatureRepository.update(signature.id, {
-        retryCount: 0,
-        lockedUntil: null,
-      });
-    }
-
-    return {
-      signerName: null,
-      signerEmail: null,
-
-      signerIpAddress: null,
-      ipAddress: null,
-      signedAt: null,
-
-      documentTitle: signature.documentVersion.document.title,
-      storedFileHash: signature.documentVersion.signedFileHash,
-
-      verificationStatus: "REGISTERED",
-      verificationMessage: "PIN Diterima. Unggah file untuk membuka seluruh metadata.",
-      type: "PERSONAL",
-
-      isLocked: false,
-      requireUpload: true,
-    };
-  }
-
-  /**
-   * [PUBLIC] Verifikasi Manual Upload PDF
-   */
-
-  async verifyUploadedFile(signatureId, uploadedFileBuffer, inputAccessCode = null) {
-    const signature = await this.signatureRepository.findById(signatureId);
-
-    if (!signature) throw SignatureError.NotFound(signatureId);
-
-    if (signature.accessCode) {
-      if (!inputAccessCode || signature.accessCode !== inputAccessCode) {
-        return {
-          isLocked: true,
-          signatureId: signature.id,
-          documentTitle: "Dokumen Terkunci",
-          message: "Dokumen dilindungi kode akses (PIN). Silakan masukkan PIN.",
-          type: "PERSONAL",
-        };
-      }
-    }
-
-    const storedHash = signature.documentVersion.signedFileHash;
-    if (!storedHash) throw CommonError.InternalServerError("Data Hash dokumen asli tidak ditemukan.");
-
-    const recalculateHash = crypto.createHash("sha256").update(uploadedFileBuffer).digest("hex");
-    const isHashMatch = recalculateHash === storedHash;
-
-    return {
-      signerName: signature.signer.name,
-      signerEmail: signature.signer.email,
-      ipAddress: signature.ipAddress || "-",
-
-      documentTitle: signature.documentVersion.document.title,
-      signedAt: signature.signedAt,
-
-      storedFileHash: storedHash,
-      recalculatedFileHash: recalculateHash,
-
-      verificationStatus: isHashMatch ? "VALID" : "INVALID",
-      isHashMatch: isHashMatch,
-      type: "PERSONAL",
-      isLocked: false,
+      versionId: newVersion.id,
+      url: publicUrl,
+      accessCode,
     };
   }
 }

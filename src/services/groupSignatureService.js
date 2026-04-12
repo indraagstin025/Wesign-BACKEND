@@ -1,45 +1,53 @@
 import CommonError from "../errors/CommonError.js";
-import crypto from "crypto";
 
+/**
+ * @file groupSignatureService.js
+ * @description Service untuk manajemen tanda tangan dalam grup (Kolaborasi).
+ */
 export class GroupSignatureService {
+    /**
+     * @param {Object} groupSignatureRepository
+     * @param {Object} groupDocumentSignerRepository
+     * @param {Object} documentRepository
+     * @param {Object} versionRepository
+     * @param {Object} groupMemberRepository
+     * @param {Object} auditService
+     * @param {Object} io
+     * @param {Object} notificationService
+     */
     constructor(
         groupSignatureRepository,
         groupDocumentSignerRepository,
         documentRepository,
         versionRepository,
         groupMemberRepository,
-        pdfService,
-        auditService
+        auditService,
+        io,
+        notificationService
     ) {
         this.groupSignatureRepository = groupSignatureRepository;
         this.groupDocumentSignerRepository = groupDocumentSignerRepository;
         this.documentRepository = documentRepository;
         this.versionRepository = versionRepository;
         this.groupMemberRepository = groupMemberRepository;
-        this.pdfService = pdfService;
         this.auditService = auditService;
+        this.io = io;
+        this.notificationService = notificationService;
     }
 
     /**
      * [DRAFT] Menyimpan Draft Tanda Tangan Group (Auto-save Drag & Drop).
-     * [IMPROVED] Mencegah duplikat draft jika Frontend generate ID baru secara tidak sengaja.
      */
     async saveDraft(userId, documentId, signatureData) {
-        // [FIX TIPE DATA] Pastikan userId adalah String agar konsisten dengan Frontend
         const safeUserId = String(userId);
 
-        const document = await this.documentRepository.findById(documentId, safeUserId);
-        if (!document) throw CommonError.NotFound(documentId);
+        const document = await this.documentRepository.findByIdSimple(documentId);
+        if (!document) throw CommonError.NotFound("Dokumen tidak ditemukan.");
 
-        // Cek apakah user sudah memiliki draft di versi dokumen ini?
-        // Ini langkah pengamanan: Jika frontend refresh dan generate UUID baru,
-        // Backend harus cukup pintar untuk tahu "Oh, ini orang lama, update aja yg lama".
         let targetId = signatureData.id;
-
         const existingDraft = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, document.currentVersionId);
 
         if (existingDraft && existingDraft.status === 'draft') {
-            console.log(`[GroupService] Draft lama ditemukan (${existingDraft.id}). Mengabaikan ID baru dari frontend (${signatureData.id}) dan mengupdate yang lama.`);
             targetId = existingDraft.id;
         }
 
@@ -57,298 +65,134 @@ export class GroupSignatureService {
             height: signatureData.height || 0,
         };
 
-        console.log("[GroupService] Saving Draft:", payload.id);
+        const result = existingDraft ? await this.groupSignatureRepository.update(targetId, payload) : await this.groupSignatureRepository.create(payload);
 
-        // Cek existing berdasarkan ID yang sudah diputuskan (targetId)
-        const checkId = await this.groupSignatureRepository.findById(targetId);
+        this._emitToGroup(document.groupId, "group_document_update", {
+            action: "draft_saved",
+            documentId,
+            userId: safeUserId,
+        });
 
-        if (checkId) {
-            return await this.groupSignatureRepository.update(checkId.id, payload);
-        } else {
-            return await this.groupSignatureRepository.create(payload);
-        }
+        return result;
     }
 
     /**
      * [UPDATE POSITION] Update posisi draft group (Drag/Resize).
      */
-    async updateDraftPosition(signatureId, positionData) {
-        const updatePayload = {
+    async updateDraftPosition(userId, signatureId, positionData) {
+        // ✅ Security: Verifikasi kepemilikan draft
+        const existing = await this.groupSignatureRepository.findById(signatureId);
+        if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
+        if (String(existing.signerId) !== String(userId)) {
+            throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
+        }
+
+        const updated = await this.groupSignatureRepository.update(signatureId, {
             positionX: positionData.positionX,
             positionY: positionData.positionY,
             width: positionData.width,
             height: positionData.height,
             pageNumber: positionData.pageNumber,
-        };
-
-        const updated = await this.groupSignatureRepository.update(signatureId, updatePayload);
+        });
         return updated;
     }
 
     /**
      * [DELETE] Hapus Draft Group.
      */
-    async deleteDraft(signatureId) {
+    async deleteDraft(userId, signatureId) {
+        // ✅ Security: Verifikasi kepemilikan draft
+        const existing = await this.groupSignatureRepository.findById(signatureId);
+        if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
+        if (String(existing.signerId) !== String(userId)) {
+            throw CommonError.Forbidden("Anda tidak memiliki izin menghapus tanda tangan ini.");
+        }
+
         const result = await this.groupSignatureRepository.delete(signatureId);
         return result && result.count > 0;
     }
 
     /**
-     * [USER ACTION] Menandatangani Dokumen (Finalisasi).
+     * [USER ACTION] Menandatangani Dokumen (Finalisasi Tanda Tangan Individu).
      */
     async signDocument(userId, documentId, signatureData, auditData, req = null) {
-        // [FIX TIPE DATA]
         const safeUserId = String(userId);
 
-        // 1. Cek Hak Akses (Apakah user terdaftar sebagai signer di dokumen ini?)
-        // Ini gatekeeper utama. Jika findPending mengembalikan null karena beda tipe data ID, user gagal save.
+        // 1. Cek Hak Akses
         const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
+        if (!signerRequest) throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
 
-        if (!signerRequest) {
-            console.error(`[GroupService] Access Denied. User: ${safeUserId}, Doc: ${documentId}`);
-            throw CommonError.BadRequest("Anda tidak memiliki akses atau sudah tanda tangan.");
-        }
+        const document = await this.documentRepository.findByIdSimple(documentId);
+        if (!document) throw CommonError.NotFound();
 
-        const document = await this.documentRepository.findById(documentId, safeUserId);
-        const currentVersion = document.currentVersion;
+        const currentVersionId = document.currentVersionId;
 
-        // 2. Cek Draft Existing
-        const existingSignature = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, currentVersion.id);
-        let finalSignature;
-
+        // 2. Simpan Tanda Tangan
+        const existingSignature = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, currentVersionId);
+        
         const payload = {
             ...signatureData,
             userId: safeUserId,
-            documentVersionId: currentVersion.id,
-            status: "final", // FINAL
+            documentVersionId: currentVersionId,
+            status: "final",
             ipAddress: auditData.ipAddress,
             userAgent: auditData.userAgent,
-            signedAt: new Date(), // ✅ Record exact time of signing
+            signedAt: new Date(),
         };
 
-        if (existingSignature) {
-            finalSignature = await this.groupSignatureRepository.update(existingSignature.id, payload);
-        } else {
-            finalSignature = await this.groupSignatureRepository.create(payload);
-        }
+        const finalSignature = existingSignature 
+            ? await this.groupSignatureRepository.update(existingSignature.id, payload)
+            : await this.groupSignatureRepository.create(payload);
 
-        // 3. Update Status Checklist
+        // 3. Update Status Signer
         await this.groupDocumentSignerRepository.updateStatusToSigned(documentId, safeUserId, finalSignature.id);
 
-        // 4. Audit Log
         if (this.auditService) {
-            await this.auditService.log("SIGN_DOCUMENT_GROUP", safeUserId, documentId, `User menandatangani dokumen grup: ${document.title}`, req);
+            await this.auditService.log("SIGN_DOCUMENT_GROUP", safeUserId, documentId, `User menandatangani dokumen: ${document.title}`, req);
         }
 
-        // 5. Cek Sisa Signer
+        // 4. Cek Sisa Signer
         const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
+        const isReadyToFinalize = pendingCount === 0;
+
+        // 5. Emit Real-time & Notify
+        this._emitToGroup(document.groupId, "group_document_update", {
+            action: "signature_added",
+            documentId,
+            actorId: safeUserId,
+            isReadyToFinalize,
+            remainingSigners: pendingCount,
+            message: `Satu tanda tangan ditambahkan. ${isReadyToFinalize ? "Dokumen siap difinalisasi!" : ""}`,
+        });
+
+        // 6. Notifikasi via WhatsApp jika sudah siap finalisasi
+        if (isReadyToFinalize && this.notificationService) {
+            const adminData = await this.groupMemberRepository.findAdminByGroupId(document.groupId);
+            if (adminData?.userId) {
+                await this.notificationService.notifyAdminReadyToFinalize(
+                    adminData.userId, 
+                    document.title, 
+                    adminData.group?.name || "Grup"
+                );
+            }
+        }
 
         return {
             ...finalSignature,
-            message: pendingCount === 0 ? "Tanda tangan berhasil. Menunggu finalisasi Admin." : "Tanda tangan disimpan.",
             isComplete: false,
-            readyToFinalize: pendingCount === 0,
+            readyToFinalize: isReadyToFinalize,
             remainingSigners: pendingCount,
+            message: isReadyToFinalize ? "Seluruh penanda tangan selesai. Menunggu finalisasi Admin." : "Tanda tangan disimpan.",
         };
     }
 
-    // --- (Metode GET Verification & Unlock tidak perlu diubah, sudah aman) ---
-
-    async getVerificationDetails(signatureId) {
-        const sig = await this.groupSignatureRepository.findById(signatureId);
-        if (!sig) return null;
-
-        if (sig.accessCode) {
-            // Cek Time Lock
-            let isTimeLocked = false;
-            if (sig.lockedUntil && new Date() < new Date(sig.lockedUntil)) {
-                isTimeLocked = true;
-            }
-
-            return {
-                isLocked: true,
-                signatureId: sig.id,
-                documentTitle: sig.documentVersion?.document?.title || "Dokumen Terkunci",
-                type: "GROUP",
-                message: isTimeLocked
-                    ? "Akses dibekukan sementara karena terlalu banyak percobaan gagal."
-                    : "Dokumen dilindungi kode akses (PIN). Silakan masukkan PIN yang tertera di dokumen.",
-
-                // [PENTING] Kirim data waktu kunci
-                lockedUntil: sig.lockedUntil
-            };
-        }
-
-        const docVersion = sig.documentVersion;
-        const signer = sig.signer;
-        const storedHash = docVersion.signedFileHash;
-
-        if (!storedHash && docVersion.document?.status !== 'completed') {
-            return {
-                documentTitle: docVersion.document.title,
-                verificationStatus: "PENDING_FINALIZATION",
-                verificationMessage: "Dokumen belum difinalisasi oleh Admin Grup.",
-                requireUpload: false
-            };
-        }
-
-        // ✅ Fetch all signers for group collaboration display
-        const allSignatures = await this.groupSignatureRepository.findAllByVersionId(docVersion.id);
-        const groupSigners = allSignatures
-            .filter(s => s.status === 'final')
-            .map(s => ({
-                name: s.signer.name,
-                email: s.signer.email,
-                signedAt: s.signedAt || s.createdAt,
-                ipAddress: s.ipAddress || "-"
-            }));
-
-        // ✅ Get document owner (uploader) info for main display
-        const documentOwner = docVersion.document.owner;
-
-        return {
-            // ✅ Display document owner as main info
-            signerName: documentOwner.name,
-            signerEmail: documentOwner.email,
-            signerIpAddress: "-", // Owner might not have signed yet
-            documentTitle: docVersion.document.title,
-            signedAt: docVersion.document.createdAt, // Document upload time
-            storedFileHash: storedHash || "PENDING",
-            verificationStatus: "REGISTERED",
-            verificationMessage: "Tanda tangan grup terdaftar.",
-            originalDocumentUrl: docVersion.url,
-            type: "GROUP",
-            groupSigners: groupSigners, // ✅ Array of signer objects
-            isLocked: false
-        };
-    }
-
-    async unlockVerification(signatureId, inputCode) {
-        const sig = await this.groupSignatureRepository.findById(signatureId);
-        if (!sig) return null;
-
-        if (sig.lockedUntil && new Date() < new Date(sig.lockedUntil)) {
-            const waitTime = Math.ceil((new Date(sig.lockedUntil) - new Date()) / 60000);
-            throw CommonError.Forbidden(`Dokumen terkunci sementara. Coba lagi dalam ${waitTime} menit.`);
-        }
-
-        if (!sig.accessCode || sig.accessCode !== inputCode) {
-            const newRetryCount = (sig.retryCount || 0) + 1;
-            const MAX_ATTEMPTS = 3;
-
-            if (newRetryCount >= MAX_ATTEMPTS) {
-                const lockTime = new Date(Date.now() + 30 * 60 * 1000);
-                await this.groupSignatureRepository.update(sig.id, {
-                    retryCount: newRetryCount,
-                    lockedUntil: lockTime
-                });
-                throw CommonError.Forbidden("Terlalu banyak percobaan salah. Dokumen dikunci selama 30 menit.");
-            } else {
-                await this.groupSignatureRepository.update(sig.id, { retryCount: newRetryCount });
-                const sisa = MAX_ATTEMPTS - newRetryCount;
-                throw CommonError.BadRequest(`PIN Salah. Sisa percobaan: ${sisa} kali.`);
-            }
-        }
-
-        if (sig.retryCount > 0 || sig.lockedUntil) {
-            await this.groupSignatureRepository.update(sig.id, { retryCount: 0, lockedUntil: null });
-        }
-
-        const docVersion = sig.documentVersion;
-        const storedHash = docVersion.signedFileHash;
-
-        return {
-            // === DATA SENSITIF (DISEMBUNYIKAN) ===
-            signerName: null,
-            signerEmail: null,
-
-            // [UPDATE] Sembunyikan juga Tanggal & IP
-            signerIpAddress: null,
-            ipAddress: null,
-            signedAt: null,
-
-            // === DATA PUBLIK ===
-            documentTitle: sig.documentVersion.document.title, // Judul boleh tampil
-            storedFileHash: sig.documentVersion.signedFileHash,
-
-            // === STATUS ===
-            verificationStatus: "REGISTERED",
-            verificationMessage: "PIN Diterima. Unggah file untuk membuka seluruh metadata.",
-            type: "GROUP",
-
-            isLocked: false,     // Gembok terbuka
-            requireUpload: true, // Trigger Masking di Frontend
-        };
-    }
-
-    async verifyUploadedFile(signatureId, uploadedFileBuffer, inputAccessCode = null) {
-        const sig = await this.groupSignatureRepository.findById(signatureId);
-        if (!sig) return null;
-
-        // [LOGIC BARU] Cek PIN
-        if (sig.accessCode) {
-            if (!inputAccessCode || sig.accessCode !== inputAccessCode) {
-                return {
-                    isLocked: true,
-                    signatureId: sig.id,
-                    documentTitle: "Dokumen Terkunci",
-                    message: "Dokumen dilindungi kode akses (PIN).",
-                    type: "GROUP"
-                };
-            }
-        }
-
-        const documentId = sig.documentVersion.documentId;
-        const document = await this.documentRepository.findByIdSimple(documentId);
-
-        if (document.status !== 'completed') {
-            throw new Error("Dokumen grup ini belum difinalisasi oleh Admin.");
-        }
-
-        try {
-            const finalVersion = await this.versionRepository.findById(document.currentVersionId);
-            const storedHash = finalVersion.signedFileHash;
-
-            if (!storedHash) throw CommonError.InternalServerError("Data Hash dokumen final tidak ditemukan.");
-
-            const recalculateHash = crypto.createHash("sha256").update(uploadedFileBuffer).digest("hex");
-            const isHashMatch = recalculateHash === storedHash;
-            const allSignatures = await this.groupSignatureRepository.findAllByVersionId(sig.documentVersionId);
-
-            // ✅ Send groupSigners as array of objects with complete details
-            const groupSigners = allSignatures
-                .filter(s => s.status === 'final')
-                .map(s => ({
-                    name: s.signer.name,
-                    email: s.signer.email,
-                    signedAt: s.signedAt || s.createdAt,
-                    ipAddress: s.ipAddress || "-"
-                }));
-
-            // ✅ Use owner already loaded from findById signature query
-            const documentOwner = sig.documentVersion.document.owner;
-
-            if (!documentOwner) {
-                throw new Error("Document owner information missing");
-            }
-
-            return {
-                // ✅ Display document owner as main info
-                signerName: documentOwner.name,
-                signerEmail: documentOwner.email,
-                ipAddress: "-", // Owner info, not specific to signing
-                groupSigners: groupSigners, // ✅ Array of signer detail objects
-                documentTitle: document.title,
-                signedAt: sig.documentVersion.document.createdAt, // Document upload time
-                storedFileHash: storedHash,
-                recalculatedFileHash: recalculateHash,
-                verificationStatus: isHashMatch ? "VALID" : "INVALID",
-                isHashMatch: isHashMatch,
-                type: "GROUP",
-                isLocked: false
-            };
-        } catch (error) {
-            throw error;
+    /**
+     * Helper internal untuk emisi Socket.IO.
+     * @private
+     */
+    _emitToGroup(groupId, event, data) {
+        if (this.io && groupId) {
+            this.io.to(`group_${groupId}`).emit(event, data);
         }
     }
 }
