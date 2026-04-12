@@ -32,10 +32,12 @@ const documentFileFilter = (req, file, cb) => {
 };
 
 const imageFileFilter = (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
+    const allowedMimeTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+
+    if (allowedMimeTypes.includes(file.mimetype)) {
         cb(null, true);
     } else {
-        const err = new Error('Format file salah. Harap unggah file Gambar (JPG/PNG).');
+        const err = new Error('Format file tidak didukung. Harap unggah file Gambar (JPG, PNG, atau WEBP).');
         err.code = 'INVALID_FILE_TYPE';
         cb(err, false);
     }

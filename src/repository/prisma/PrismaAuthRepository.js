@@ -5,8 +5,12 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 
-const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET || "super-secret-key-123";
-const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET || "super-secret-refresh-key-456";
+const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
+const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET;
+
+if (!ACCESS_TOKEN_SECRET || !REFRESH_TOKEN_SECRET) {
+  throw new Error("ACCESS_TOKEN_SECRET dan REFRESH_TOKEN_SECRET harus didefinisikan di environment variables.");
+}
 
 class PrismaAuthRepository extends AuthRepository {
   /**
@@ -106,39 +110,69 @@ class PrismaAuthRepository extends AuthRepository {
 
   async refreshToken(oldToken, fingerprint = {}) {
     try {
-      // 1. Verifikasi JWT
-      const decoded = jwt.verify(oldToken, REFRESH_TOKEN_SECRET);
-      
-      // 2. Cari di DB
+      // 1. Verifikasi JWT signature & expiry
+      let decoded;
+      try {
+        decoded = jwt.verify(oldToken, REFRESH_TOKEN_SECRET);
+      } catch (jwtError) {
+        if (jwtError.name === 'TokenExpiredError') {
+          throw AuthError.SessionExpired("Refresh token telah kadaluarsa. Silakan login kembali.");
+        }
+        throw AuthError.InvalidToken("Refresh token tidak valid.");
+      }
+
+      // 2. Cari token di DB
       const storedToken = await this.prisma.refreshToken.findUnique({
         where: { token: oldToken },
         include: { user: true }
       });
 
-      if (!storedToken || storedToken.isRevoked || storedToken.expiresAt < new Date()) {
-        throw AuthError.InvalidToken("Refresh token tidak valid atau telah dicabut.");
+      if (!storedToken) {
+        throw AuthError.InvalidToken("Refresh token tidak ditemukan. Silakan login kembali.");
       }
 
-      // 3. Deteksi Sesi Mencurigakan (IP/User-Agent mismatch - Opsional/Permisi User)
-      // Jika ingin sangat ketat:
-      // if (storedToken.ipAddress !== fingerprint.ip) throw AuthError.InvalidToken("Akses terdeteksi dari lokasi berbeda. Harap login ulang.");
+      // 3. 🛡️ TOKEN REUSE DETECTION (Replay Attack Defense)
+      // Jika token sudah di-revoke tapi masih digunakan, ini indikasi token dicuri.
+      // Sebagai langkah defensif: revoke SEMUA refresh token milik user tersebut.
+      if (storedToken.isRevoked) {
+        console.warn(`[SECURITY] Token reuse terdeteksi untuk user ${storedToken.userId}. Mencabut semua sesi.`);
+        await this.prisma.refreshToken.updateMany({
+          where: { userId: storedToken.userId },
+          data: { isRevoked: true }
+        });
+        throw AuthError.InvalidToken(
+          "Aktivitas mencurigakan terdeteksi. Semua sesi telah dicabut untuk keamanan. Silakan login kembali."
+        );
+      }
 
-      // 4. ROTASI TOKEN: Hapus yang lama, buat yang baru
-      await this.prisma.refreshToken.delete({ where: { id: storedToken.id } });
+      // 4. Cek expired di DB level
+      if (storedToken.expiresAt < new Date()) {
+        throw AuthError.SessionExpired("Refresh token telah kadaluarsa. Silakan login kembali.");
+      }
 
+      // 5. ROTASI TOKEN dengan Transaction untuk mencegah Race Condition
       const user = storedToken.user;
       const newAccessToken = this._generateAccessToken(user);
       const newRefreshToken = this._generateRefreshToken(user);
 
-      // Simpan Refresh Token baru
-      await this.prisma.refreshToken.create({
-        data: {
-          token: newRefreshToken,
-          userId: user.id,
-          ipAddress: fingerprint.ip,
-          userAgent: fingerprint.userAgent,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-        }
+      // Atomic transaction: revoke old token dan create new token dalam sekali operasi
+      await this.prisma.$transaction(async (tx) => {
+        // Revoke old token (mark sebagai revoked, jangan delete — untuk reuse detection)
+        await tx.refreshToken.update({
+          where: { id: storedToken.id },
+          data: { isRevoked: true }
+        });
+
+        // Simpan Refresh Token baru
+        await tx.refreshToken.create({
+          data: {
+            token: newRefreshToken,
+            userId: user.id,
+            ipAddress: fingerprint.ip,
+            userAgent: fingerprint.userAgent,
+            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+          }
+        });
       });
 
       return {
@@ -146,8 +180,10 @@ class PrismaAuthRepository extends AuthRepository {
         user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
       };
     } catch (error) {
+      // Re-throw AuthError langsung (jangan bungkus lagi)
+      if (error instanceof AuthError) throw error;
       console.error("Refresh Error:", error.message);
-      throw AuthError.InvalidToken("Sesi berakhir (Invalid Refresh). Silakan login kembali.");
+      throw AuthError.InvalidToken("Sesi berakhir. Silakan login kembali.");
     }
   }
 

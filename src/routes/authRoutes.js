@@ -2,7 +2,7 @@ import express from "express";
 import { authValidation } from "../validators/authValidator.js";
 import { validate } from "../middleware/validate.js";
 import authMiddleware from "../middleware/authMiddleware.js";
-import { authRateLimiter } from "../middleware/rateLimitMiddleware.js";
+import { authRateLimiter, refreshTokenRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 export default (authController) => {
   const router = express.Router();
@@ -20,18 +20,19 @@ export default (authController) => {
   router.post("/reset-password", authRateLimiter, authValidation.resetPassword, validate, authController.resetPassword);
 
   /**
-   * Rute Autentikasi Privat (Memerlukan Token)
+   * Rute Semi-Publik (Tidak memerlukan Access Token, hanya Refresh Token di body)
+   * Alur: Rate Limit -> Controller
+   * PENTING: Endpoint ini TIDAK menggunakan authMiddleware karena
+   * tujuan refresh token adalah mendapatkan access token BARU ketika yang lama sudah expired.
+   */
+  router.post("/refresh-token", refreshTokenRateLimiter, authController.refreshToken);
+
+  /**
+   * Rute Autentikasi Privat (Memerlukan Access Token)
    * Alur: Cek Token -> Controller
    */
   router.get("/me", authMiddleware, authController.me);
-  router.post("/refresh-token", authController.refreshToken);
   router.post("/logout", authMiddleware, authController.logout);
-
-  /**
-   * Rute Google OAuth Callback
-   * Alur: Frontend kirim token -> Controller sync user ke DB lokal
-   */
-  router.post("/google/callback", authController.googleCallback);
 
   return router;
 };

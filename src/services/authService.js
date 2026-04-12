@@ -1,5 +1,9 @@
 import AuthError from "../errors/AuthError.js";
 import CommonError from "../errors/CommonError.js";
+import { validatePasswordStrength } from "../utils/validationUtils.js";
+
+// Email validation regex
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * @class AuthService
@@ -23,19 +27,10 @@ export class AuthService {
    * @description Registrasi user baru. Memvalidasi kekuatan password sebelum mendaftarkan.
    */
   async registerUser(email, password, additionalData) {
-    if (!password || password.length < 8) {
-      throw AuthError.PasswordTooWeak("Password minimal 8 karakter.");
+    if (!email || !EMAIL_REGEX.test(email)) {
+      throw AuthError.InvalidCredentials("Format email tidak valid.");
     }
-    if (!/[0-9]/.test(password)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu angka.");
-    }
-    if (!/[A-Z]/.test(password)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kapital.");
-    }
-    if (!/[a-z]/.test(password)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kecil.");
-    }
-
+    validatePasswordStrength(password);
     return this.authRepository.registerUser(email, password, additionalData);
   }
 
@@ -84,18 +79,7 @@ export class AuthService {
       throw AuthError.ResetPasswordInvalid("Token reset password tidak ditemukan.");
     }
 
-    if (!newPassword || newPassword.length < 8) {
-      throw AuthError.PasswordTooWeak("Password minimal 8 karakter.");
-    }
-    if (!/[0-9]/.test(newPassword)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu angka.");
-    }
-    if (!/[A-Z]/.test(newPassword)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kapital.");
-    }
-    if (!/[a-z]/.test(newPassword)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kecil.");
-    }
+    validatePasswordStrength(newPassword);
 
     return this.authRepository.resetPassword(token, newPassword);
   }

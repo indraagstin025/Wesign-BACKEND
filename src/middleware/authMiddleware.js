@@ -3,7 +3,11 @@ import prisma from "../config/prismaClient.js";
 import AuthError from "../errors/AuthError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 
-const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET || "super-secret-key-123";
+const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
+
+if (!ACCESS_TOKEN_SECRET) {
+  throw new Error("ACCESS_TOKEN_SECRET harus didefinisikan di environment variables.");
+}
 
 /**
  * Middleware untuk memproteksi rute privat menggunakan JWT Kustom.
@@ -40,6 +44,11 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
       throw AuthError.UserNotFound("Akun pengguna tidak ditemukan di sistem kami.");
     }
 
+    // Check if user account is active/suspended
+    if (user.userStatus && user.userStatus !== "ACTIVE" && user.userStatus !== "FREE") {
+      throw AuthError.InvalidCredentials(`Akun Anda telah ${user.userStatus === "SUSPENDED" ? "di-suspend" : "di-disable"}. Hubungi admin untuk informasi lebih lanjut.`);
+    }
+
     // 5. Attach user ke Request
     req.user = {
       id: user.id,
@@ -47,7 +56,6 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
       name: user.name,
       role: user.isSuperAdmin ? "super_admin" : "basic_user",
       userStatus: user.userStatus || "FREE",
-      token: token,
     };
 
     next();

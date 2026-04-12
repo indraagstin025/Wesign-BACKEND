@@ -34,8 +34,25 @@ export const documentUploadRateLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 Jam
   max: 20, // Maksimal 20 unggahan per jam
   message: "Batas unggah dokumen tercapai (20 file/jam). Silakan tinggalkan aplikasi sejenak dan coba lagi nanti.",
-  standardHeaders: true, 
+  standardHeaders: true,
   legacyHeaders: false,
   handler: rateLimitHandler,
 });
 
+/**
+ * Rate Limiter Khusus Untuk Refresh Token.
+ * Membatasi setiap IP Address hanya boleh melakukan refresh token 10 kali per Menit.
+ * Mencegah brute force attacks pada endpoint refresh token.
+ */
+export const refreshTokenRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 menit
+  max: 10, // Maksimal 10 refresh attempts per menit per IP
+  message: "Terlalu banyak percobaan refresh token. Silakan coba lagi setelah beberapa saat.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitHandler,
+  skip: (req) => {
+    // Skip rate limit untuk development environment jika header x-skip-rate-limit di-set
+    return process.env.NODE_ENV === "development" && req.headers["x-skip-rate-limit"] === "true";
+  },
+});
