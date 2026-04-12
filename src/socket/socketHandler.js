@@ -1,6 +1,6 @@
 import { parse } from 'cookie';
 import prisma from '../config/prismaClient.js';
-import { supabase } from '../config/supabaseClient.js'; // Client untuk Auth
+import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
 
@@ -113,35 +113,21 @@ export const initSocket = (io) => {
 
             if (!accessToken && !refreshToken) return next(new Error("Authentication error: Access token missing."));
 
-            // A. Validasi Token ke Supabase Auth (Client Standard)
+            // A. Validasi JWT Token
             let user = null;
 
-            // 1. Coba Validasi Access Token
             if (accessToken) {
-                const { data, error } = await supabase.auth.getUser(accessToken);
-                if (!error && data.user) {
-                    user = data.user;
-                }
-            }
-
-            // 2. Jika Access Token Gagal/Expired, Coba Refresh Token
-            if (!user && refreshToken) {
-                console.log("🔄 [Socket Auth] Access token expired/invalid. Attempting refresh...");
-                const { data: refreshData, error: refreshError } = await supabase.auth.refreshSession({
-                    refresh_token: refreshToken,
-                });
-
-                if (!refreshError && refreshData.session) {
-                    console.log("✅ [Socket Auth] Refresh successful for user:", refreshData.user.email);
-                    user = refreshData.user;
-                    // Note: Kita tidak bisa update cookie di browser via Socket Handshake dengan mudah,
-                    // tapi setidaknya koneksi ini berhasil.
-                } else {
-                    console.error("❌ [Socket Auth] Refresh failed:", refreshError?.message);
-                    // ✅ [CRITICAL] Emit event ke client untuk redirect ke login
+                try {
+                    const secret = process.env.ACCESS_TOKEN_SECRET || "super-secret-key-123";
+                    const decoded = jwt.verify(accessToken, secret);
+                    if (decoded && decoded.userId) {
+                        user = { id: decoded.userId };
+                    }
+                } catch (err) {
+                    console.error("❌ [Socket Auth] JWT Verification failed:", err.message);
                     socket.emit("session_expired", {
                         message: "Sesi Anda telah berakhir. Silakan login kembali.",
-                        reason: refreshError?.message || "Refresh token tidak valid"
+                        reason: err.message
                     });
                 }
             }

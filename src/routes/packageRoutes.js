@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
+import { uploadDocumentsArray } from "../middleware/uploadMiddleware.js";
 
 /**
  * Membuat router untuk endpoint terkait Signing Package.
@@ -11,10 +12,26 @@ export const createPackageRoutes = (packageController) => {
 
   /**
    * @route   POST /api/packages
-   * @desc    Membuat paket (amplop) baru dari beberapa dokumen.
+   * @route   POST /api/packages
+   * @desc    Membuat paket (amplop) baru dari beberapa dokumen yang BUKAN diunggah baru (legacy).
    * @access  Private
    */
   router.post("/", authMiddleware, packageController.createPackage);
+
+  /**
+   * @route   POST /api/packages/upload
+   * @desc    Membuat paket baru dengan mengunggah beberapa dokumen sekaligus.
+   * @access  Private
+   */
+  router.post("/upload", authMiddleware, uploadDocumentsArray, packageController.uploadPackage);
+
+  /**
+   * @route   GET /api/packages
+   * @desc    Get all packages.
+   * @access  Private
+   * IMPORTANT: Harus SEBELUM /:packageId agar tidak di-match sebagai parameter!
+   */
+  router.get("/", authMiddleware, packageController.getAllPackages);
 
   /**
    * @route   GET /api/packages/:packageId
@@ -23,21 +40,26 @@ export const createPackageRoutes = (packageController) => {
    */
   router.get("/:packageId", authMiddleware, packageController.getPackageDetails);
 
-
-  /**
-   * @route   GET /api/packages
-   * @desc    Get all packages.
-   * @access  Private
-   */
-  // IMPORTANT: This must come BEFORE the /:packageId route
-  router.get("/", authMiddleware, packageController.getAllPackages);
-
   /**
    * @route   POST /api/packages/:packageId/sign
    * @desc    Menyelesaikan & menandatangani semua dokumen dalam paket.
    * @access  Private
    */
   router.post("/:packageId/sign", authMiddleware, packageController.signPackage);
+
+  /**
+   * @route   PUT /api/packages/:packageId
+   * @desc    Mengupdate title / label paket.
+   * @access  Private
+   */
+  router.put("/:packageId", authMiddleware, packageController.updatePackage);
+
+  /**
+   * @route   DELETE /api/packages/:packageId
+   * @desc    Menghapus paket berserta isinya.
+   * @access  Private
+   */
+  router.delete("/:packageId", authMiddleware, packageController.deletePackage);
 
   return router;
 };

@@ -2,6 +2,7 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { uploadDocument } from "../middleware/uploadMiddleware.js";
+import { documentUploadRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 /**
  * @description Factory function yang membuat dan mengonfigurasi router Express untuk endpoint dokumen.
@@ -16,7 +17,7 @@ export default (documentController) => {
    * @desc    Membuat dokumen baru dengan mengunggah file.
    * @access  Private
    */
-  router.post("/", authMiddleware, uploadDocument.single("documentFile"), documentController.createDocument);
+  router.post("/", authMiddleware, documentUploadRateLimiter, uploadDocument.single("documentFile"), documentController.createDocument);
 
   /**
    * @route   GET /api/documents

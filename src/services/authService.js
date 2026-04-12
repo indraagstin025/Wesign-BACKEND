@@ -1,6 +1,9 @@
 import AuthError from "../errors/AuthError.js";
 import CommonError from "../errors/CommonError.js";
-import supabaseAuth from "../config/supabaseAuth.js";
+import { validatePasswordStrength } from "../utils/validationUtils.js";
+
+// Email validation regex
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * @class AuthService
@@ -24,19 +27,10 @@ export class AuthService {
    * @description Registrasi user baru. Memvalidasi kekuatan password sebelum mendaftarkan.
    */
   async registerUser(email, password, additionalData) {
-    if (!password || password.length < 8) {
-      throw AuthError.PasswordTooWeak("Password minimal 8 karakter.");
+    if (!email || !EMAIL_REGEX.test(email)) {
+      throw AuthError.InvalidCredentials("Format email tidak valid.");
     }
-    if (!/[0-9]/.test(password)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu angka.");
-    }
-    if (!/[A-Z]/.test(password)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kapital.");
-    }
-    if (!/[a-z]/.test(password)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kecil.");
-    }
-
+    validatePasswordStrength(password);
     return this.authRepository.registerUser(email, password, additionalData);
   }
 
@@ -44,16 +38,25 @@ export class AuthService {
    * @function loginUser
    * @description Melakukan login user berdasarkan email dan password.
    */
-  async loginUser(email, password) {
-    return this.authRepository.loginUser(email, password);
+  async loginUser(email, password, fingerprint) {
+    return this.authRepository.loginUser(email, password, fingerprint);
+  }
+
+  /**
+   * @function refreshToken
+   * @description Menukarkan refresh token lama dengan yang baru.
+   */
+  async refreshToken(token, fingerprint) {
+    if (!token) throw AuthError.InvalidToken("Refresh token tidak ditemukan.");
+    return this.authRepository.refreshToken(token, fingerprint);
   }
 
   /**
    * @function logoutUser
    * @description Logout user dengan menghapus/invalidasi token.
    */
-  async logoutUser() {
-    return this.authRepository.logoutUser();
+  async logoutUser(userId, refreshToken) {
+    return this.authRepository.logoutUser(userId, refreshToken);
   }
 
   /**
@@ -69,44 +72,16 @@ export class AuthService {
 
   /**
    * @function resetPassword
-   * @description Reset password user menggunakan 'code' verifikasi dari email.
+   * @description Reset password user menggunakan token JWT dari forgotPassword.
    */
-  async resetPassword(accessToken, refreshToken, newPassword) {
-    if (!accessToken || !refreshToken) {
-      throw AuthError.ResetPasswordInvalid("Access token atau refresh token tidak ditemukan.");
+  async resetPassword(token, newPassword) {
+    if (!token) {
+      throw AuthError.ResetPasswordInvalid("Token reset password tidak ditemukan.");
     }
 
-    if (!newPassword || newPassword.length < 8) {
-      throw AuthError.PasswordTooWeak("Password minimal 8 karakter.");
-    }
-    if (!/[0-9]/.test(newPassword)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu angka.");
-    }
-    if (!/[A-Z]/.test(newPassword)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kapital.");
-    }
-    if (!/[a-z]/.test(newPassword)) {
-      throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu huruf kecil.");
-    }
+    validatePasswordStrength(newPassword);
 
-    const { error: sessionError } = await supabaseAuth.auth.setSession({
-      access_token: accessToken,
-      refresh_token: refreshToken,
-    });
-
-    if (sessionError) {
-      console.error("Gagal setSession:", sessionError);
-      throw AuthError.ResetPasswordInvalid("Tautan reset password sudah tidak valid atau kedaluwarsa.");
-    }
-
-    const { error: updateError } = await supabaseAuth.auth.updateUser({ password: newPassword });
-
-    if (updateError) {
-      console.error("Gagal update password:", updateError);
-      throw AuthError.ResetPasswordInvalid("Password tidak memenuhi syarat atau token sudah tidak valid.");
-    }
-
-    return { message: "Password berhasil diubah." };
+    return this.authRepository.resetPassword(token, newPassword);
   }
 
   /**

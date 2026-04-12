@@ -36,6 +36,29 @@ const errorHandler = (err, req, res, next) => {
         message: "Data yang ingin diakses atau diubah tidak ditemukan.",
       });
     }
+
+    // Default handling for other Prisma Known Errors
+    return res.status(400).json({
+      status: "fail",
+      code: "DATABASE_REQUEST_ERROR",
+      message: "Terjadi kesalahan dalam permintaan data ke database.",
+    });
+  }
+
+  if (err instanceof Prisma.PrismaClientValidationError) {
+    return res.status(400).json({
+      status: "fail",
+      code: "INVALID_DATA_FORMAT",
+      message: "Format data atau filter yang dikirimkan tidak sesuai dengan kriteria sistem.",
+    });
+  }
+
+  if (err instanceof Prisma.PrismaClientInitializationError) {
+    return res.status(503).json({
+      status: "error",
+      code: "DATABASE_CONNECTION_ERROR",
+      message: "Gagal menghubungkan ke layanan database. Silakan coba beberapa saat lagi.",
+    });
   }
 
   if (err instanceof multer.MulterError) {

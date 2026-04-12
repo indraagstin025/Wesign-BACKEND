@@ -1,353 +1,291 @@
 import crypto from "crypto";
 import CommonError from "../errors/CommonError.js";
 import DocumentError from "../errors/DocumentError.js";
-
 import PaymentError from "../errors/PaymentError.js";
+import { DOCUMENT_LIMITS } from "../config/constants.js";
+import { BaseDocumentService } from "./baseDocumentService.js";
 
 /**
- * Service untuk seluruh lifecycle Signing Package (batch).
+ * @file packageService.js
+ * @description Service untuk manajemen paket dokumen (Bulk Signing).
+ * Mewarisi BaseDocumentService untuk validasi dan pengunggahan dokumen standar.
  */
-export class PackageService {
+export class PackageService extends BaseDocumentService {
   /**
-   * [UPDATED] Menambahkan userService di constructor
+   * @param {Object} packageRepository
+   * @param {Object} documentRepository
+   * @param {Object} versionRepository
+   * @param {Object} pdfService
+   * @param {Object} auditService
+   * @param {Object} userService
+   * @param {Object} fileStorage
    */
-  constructor(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService) {
-    if (!packageRepository || !documentRepository || !versionRepository || !pdfService || !auditService || !userService) {
-      throw CommonError.InternalServerError("PackageService: Repository, Services, dan UserService wajib diberikan.");
+  constructor(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService, fileStorage) {
+    super(fileStorage, userService);
+
+    if (!packageRepository || !documentRepository || !versionRepository || !pdfService || !auditService) {
+      throw CommonError.InternalServerError("PackageService: Semua Repository dan Service pendukung wajib diberikan.");
     }
+    
     this.packageRepository = packageRepository;
     this.documentRepository = documentRepository;
     this.versionRepository = versionRepository;
     this.pdfService = pdfService;
     this.auditService = auditService;
-    this.userService = userService;
   }
 
   /**
-   * Membuat package beserta kumpulan dokumen versi aktif.
-   * [UPDATED] Menambahkan Pengecekan Limit Premium (3 vs 20).
+   * Membuat paket dari dokumen-dokumen yang sudah ada di sistem.
    */
   async createPackage(userId, title, documentIds) {
     const isPremium = await this.userService.isUserPremium(userId);
-
-    const LIMIT_FREE = 3;
-    const LIMIT_PREMIUM = 20;
-    const limit = isPremium ? LIMIT_PREMIUM : LIMIT_FREE;
+    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE; // Bypassed
 
     if (documentIds.length > limit) {
-      throw PaymentError.PremiumRequired(`Maksimal ${limit} dokumen per paket. ${!isPremium ? "Upgrade ke Premium untuk kapasitas lebih besar (hingga 20 dokumen)." : ""}`);
+      throw PaymentError.PremiumRequired(`Maksimal ${limit} dokumen per paket.`);
     }
 
     const docVersionIds = [];
-
-    const docPromises = documentIds.map((docId) => this.documentRepository.findById(docId, userId));
-    const docs = await Promise.all(docPromises);
+    const docs = await Promise.all(
+      documentIds.map((docId) => this.documentRepository.findById(docId, userId))
+    );
 
     for (let i = 0; i < docs.length; i++) {
-      const doc = docs[i];
-      const docId = documentIds[i];
-
-      if (!doc) throw DocumentError.NotFound(docId);
-      if (!doc.currentVersionId) throw DocumentError.InvalidVersion("Tidak memiliki versi aktif", docId);
-      if (doc.status === "completed") throw CommonError.BadRequest(`Dokumen '${doc.title}' sudah selesai & tidak dapat ditambahkan ke paket.`);
-
-      docVersionIds.push(doc.currentVersionId);
+        const doc = docs[i];
+        if (!doc) throw DocumentError.NotFound(`Dokumen dengan ID '${documentIds[i]}' tidak ditemukan.`);
+        if (!doc.currentVersionId) throw DocumentError.InvalidVersion("Dokumen tidak memiliki versi aktif.", doc.id);
+        if (doc.status === "completed") throw CommonError.BadRequest(`Dokumen '${doc.title}' sudah selesai.`);
+        docVersionIds.push(doc.currentVersionId);
     }
 
-    if (docVersionIds.length === 0) throw CommonError.BadRequest("Tidak ada dokumen valid untuk diproses.");
+    if (docVersionIds.length === 0) throw CommonError.BadRequest("Daftar dokumen tidak boleh kosong.");
 
-    return await this.packageRepository.createPackageWithDocuments(userId, title, docVersionIds);
-  }
-
-  async getPackageDetails(packageId, userId) {
-    return await this.packageRepository.findPackageById(packageId, userId);
+    return await this.packageRepository.createPackageWithDocuments(userId, title || "Paket Baru", docVersionIds);
   }
 
   /**
-   * Eksekusi signing untuk seluruh dokumen dalam paket.
-   * [FITUR] Menangkap Access Code (PIN) dan menyimpannya ke DB.
+   * Membuat paket sekaligus mengunggah file-file baru secara bulk.
    */
-  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null) {
-    const pkg = await this.getPackageDetails(packageId, userId);
-    if (pkg.status === "completed") throw CommonError.BadRequest("Paket ini sudah selesai & tidak dapat diproses ulang.");
-
-    let signerName = "User";
-    let signerEmail = "user@email.com";
-
-    if (this.packageRepository.prisma) {
-      const user = await this.packageRepository.prisma.user.findUnique({ where: { id: userId } });
-      if (user) {
-        signerName = user.name;
-        signerEmail = user.email;
-      }
+  async createPackageMultiUpload(userId, title, label, files) {
+    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE; // Bypassed
+    if (files.length > limit) {
+      throw PaymentError.PremiumRequired("Terlalu banyak dokumen dalam satu paket.");
     }
 
-    const results = { success: [], failed: [] };
-
-    for (const packageDoc of pkg.documents) {
-      const originalDocId = packageDoc.docVersion.document.id;
-      const originalVersionId = packageDoc.docVersion.id;
-      const docTitle = packageDoc.docVersion.document.title;
-
-      let createdSignatureIds = [];
-      let signedFileBuffer = null;
-
-      try {
-        console.log(`[PackageService] 🔄 Processing: ${docTitle}...`);
-
-        const isPremium = await this.userService.isUserPremium(userId);
-        const versionLimit = isPremium ? 20 : 5;
-        const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
-
-        if (currentVersionCount >= versionLimit) {
-          throw CommonError.Forbidden(`Dokumen "${docTitle}" sudah mencapai batas revisi (${versionLimit} versi). ${!isPremium ? "Upgrade ke Premium untuk batas 20 versi." : ""}`);
-        }
-
-        const signaturesForThisDoc = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
-        if (signaturesForThisDoc.length === 0) throw new Error("Tidak ada konfigurasi tanda tangan untuk dokumen ini.");
-
-        const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
-          packageDocumentId: packageDoc.id,
-          signerId: userId,
-          signatureImageUrl: sig.signatureImageUrl,
-          pageNumber: sig.pageNumber,
-          positionX: sig.positionX,
-          positionY: sig.positionY,
-          width: sig.width,
-          height: sig.height,
-          ipAddress: userIpAddress,
-        }));
-
-        const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
-        if (!createdSignatures?.length) throw new Error("Database gagal menyimpan tanda tangan.");
-
-        createdSignatureIds = createdSignatures.map((s) => s.id);
-        const firstSignatureId = createdSignatures[0].id;
-
-        const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
-        const verificationUrl = `${base}/verify/${firstSignatureId}`;
-        const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
-
-        const signaturesForPdf = signaturesForThisDoc.map((sig, index) => ({
-          ...sig,
-          id: createdSignatureIds[index],
-          signerName: signerName,
-          signerEmail: signerEmail,
-          ipAddress: userIpAddress,
-          signedAt: new Date(),
-        }));
-
-        const pdfResult = await this.pdfService.generateSignedPdf(originalVersionId, signaturesForPdf, { displayQrCode, verificationUrl });
-
-        signedFileBuffer = pdfResult.signedFileBuffer;
-        const publicUrl = pdfResult.publicUrl;
-        const accessCode = pdfResult.accessCode;
-
-        if (accessCode) {
-          await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
-        }
-
-        const hash = crypto.createHash("sha256").update(signedFileBuffer).digest("hex");
-
-        const newVersion = await this.versionRepository.create({
-          documentId: originalDocId,
-          userId,
-          url: publicUrl,
-          hash,
-          signedFileHash: hash,
-        });
-
-        await this.packageRepository.updatePackageDocumentVersion(packageId, originalVersionId, newVersion.id);
-        await this.documentRepository.update(originalDocId, {
-          currentVersionId: newVersion.id,
-          status: "completed",
-          signedFileUrl: publicUrl,
-        });
-
-        console.log(`[PackageService] ✅ Success: ${docTitle}`);
-        results.success.push(originalDocId);
-      } catch (error) {
-        console.error(`[PackageService] ❌ Failed doc ${originalDocId}:`, error.message);
-
-        if (createdSignatureIds.length > 0) await this.packageRepository.deleteSignaturesByIds(createdSignatureIds);
-        results.failed.push({ documentId: originalDocId, error: error.message });
-      } finally {
-        signedFileBuffer = null;
-      }
+    const seenFiles = new Set();
+    for (const f of files) {
+      const key = `${f.originalname}_${f.size}`;
+      if (seenFiles.has(key)) throw CommonError.BadRequest(`File duplikat dalam paket: ${f.originalname}`);
+      seenFiles.add(key);
     }
 
-    const status = results.failed.length === 0 ? "completed" : "partial_failure";
-    await this.packageRepository.updatePackageStatus(packageId, status);
+    const filePromises = files.map(async (file) => {
+      const { hash, filePath } = await this._processDocumentUpload(userId, file);
+      
+      const document = await this.documentRepository.createWithFirstVersion(
+        userId, 
+        file.originalname, 
+        filePath, 
+        hash, 
+        "PackageItem"
+      );
+      return document.currentVersionId;
+    });
 
-    if (this.auditService) {
-      await this.auditService.log("SIGN_PACKAGE", userId, packageId, `User menandatangani paket dokumen.`, req);
-    }
+    const docVersionIds = await Promise.all(filePromises);
 
-    return { packageId, status, ...results };
+    return await this.packageRepository.createPackageWithDocuments(
+        userId, 
+        title || "Paket Multi-Upload", 
+        label || "General", 
+        docVersionIds
+    );
   }
 
-
   /**
-   * [NEW] Get all packages for a user.
+   * Mengambil semua paket milik seorang user.
    */
   async getAllPackages(userId) {
     const packages = await this.packageRepository.findAllPackages(userId);
-
-    // Optional: Format the data for the frontend
     return packages.map(pkg => ({
       id: pkg.id,
       title: pkg.title,
+      label: pkg.label,
       status: pkg.status,
       createdAt: pkg.createdAt,
-      documentCount: pkg._count.documents, // Use the count from Prisma
-      // Get the title of the first document as a preview, or fallback to the package title
+      documentCount: pkg._count.documents,
       previewDoc: pkg.documents[0]?.docVersion?.document?.title || pkg.title || "Untitled Package"
     }));
   }
 
   /**
-   * [PUBLIC] Cek QR Code (Gatekeeper)
-   * [UPDATED] Mengembalikan status locked jika ada accessCode.
+   * Mengambil detail lengkap isi paket (Dokumen & Versi).
    */
-  async getPackageSignatureVerificationDetails(signatureId) {
-    const sig = await this.packageRepository.findPackageSignatureById(signatureId);
-    if (!sig) return null;
-
-    if (sig.accessCode) {
-      let isTimeLocked = false;
-      if (sig.lockedUntil && new Date() < new Date(sig.lockedUntil)) {
-        isTimeLocked = true;
-      }
-
-      return {
-        isLocked: true,
-        signatureId: sig.id,
-        documentTitle: sig.packageDocument?.docVersion?.document?.title || "Dokumen Terkunci",
-        type: "PACKAGE",
-        message: isTimeLocked ? "Akses dibekukan sementara karena terlalu banyak percobaan gagal." : "Dokumen dilindungi kode akses (PIN). Silakan masukkan PIN yang tertera di dokumen.",
-
-        lockedUntil: sig.lockedUntil,
-      };
-    }
-
-    const docVersion = sig.packageDocument?.docVersion;
-    const signer = sig.signer;
-    const storedHash = docVersion?.signedFileHash || docVersion?.hash;
-
-    if (!docVersion || !signer || !storedHash) return null;
-
-    return {
-      signerName: signer.name,
-      signerEmail: signer.email,
-      signerIpAddress: sig.ipAddress || "-",
-      documentTitle: docVersion.document.title,
-      signedAt: sig.createdAt,
-      storedFileHash: storedHash,
-      verificationStatus: "REGISTERED",
-      verificationMessage: "Tanda tangan terdaftar dan valid.",
-      originalDocumentUrl: docVersion.url,
-      type: "PACKAGE",
-    };
+  async getPackageDetails(packageId, userId) {
+    const pkg = await this.packageRepository.findPackageById(packageId, userId);
+    if (!pkg) throw CommonError.NotFound("Paket tidak ditemukan.");
+    return pkg;
   }
 
   /**
-   * [BARU] Membuka Kunci dengan PIN + Rate Limiting
+   * Menandatangani seluruh dokumen dalam sebuah paket (Bulk Signing).
    */
-  async unlockVerification(signatureId, inputCode) {
-    const sig = await this.packageRepository.findPackageSignatureById(signatureId);
-    if (!sig) return null;
+  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null) {
+    const pkg = await this.getPackageDetails(packageId, userId);
+    if (pkg.status === "completed") throw CommonError.BadRequest("Paket ini sudah difinalisasi.");
 
-    if (sig.lockedUntil && new Date() < new Date(sig.lockedUntil)) {
-      const waitTime = Math.ceil((new Date(sig.lockedUntil) - new Date()) / 60000);
-      throw CommonError.Forbidden(`Dokumen terkunci sementara. Coba lagi dalam ${waitTime} menit.`);
-    }
+    const user = await this.userService.findById(userId);
+    if (!user) throw CommonError.NotFound("User tidak ditemukan.");
 
-    if (!sig.accessCode || sig.accessCode !== inputCode) {
-      const newRetryCount = (sig.retryCount || 0) + 1;
-      const MAX_ATTEMPTS = 3;
+    const results = { success: [], failed: [] };
+    const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT_FREE; // Bypassed
 
-      if (newRetryCount >= MAX_ATTEMPTS) {
-        const lockTime = new Date(Date.now() + 30 * 60 * 1000);
-        await this.packageRepository.updateSignature(sig.id, {
-          retryCount: newRetryCount,
-          lockedUntil: lockTime,
-        });
-        throw CommonError.Forbidden("Terlalu banyak percobaan salah. Dokumen dikunci selama 30 menit.");
-      } else {
-        await this.packageRepository.updateSignature(sig.id, { retryCount: newRetryCount });
-        const sisa = MAX_ATTEMPTS - newRetryCount;
-        throw CommonError.BadRequest(`PIN Salah. Sisa percobaan: ${sisa} kali.`);
+    const processPromises = pkg.documents.map(async (packageDoc) => {
+      const originalDocId = packageDoc.docVersion.document.id;
+      const originalVersionId = packageDoc.docVersion.id;
+      const docTitle = packageDoc.docVersion.document.title;
+
+      try {
+        const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
+        if (currentVersionCount >= versionLimit) {
+            throw DocumentError.RevisionLimitReached(`Batas revisi "${docTitle}" tercapai.`);
+        }
+
+        const signaturesForThisDoc = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
+        if (signaturesForThisDoc.length === 0) throw new Error("Konfigurasi tanda tangan tidak ditemukan.");
+
+        await this._signSinglePackageItem(
+            userId, 
+            user, 
+            packageDoc, 
+            signaturesForThisDoc, 
+            userIpAddress
+        );
+
+        results.success.push(originalDocId);
+      } catch (error) {
+        console.error(`[PackageService] ❌ Failed signing: ${docTitle}:`, error.message);
+        results.failed.push({ documentId: originalDocId, error: error.message });
       }
+    });
+
+    await Promise.all(processPromises);
+
+    const status = results.failed.length === 0 ? "completed" : "partial_failure";
+    await this.packageRepository.updatePackageStatus(packageId, status);
+
+    if (this.auditService) {
+      await this.auditService.log("SIGN_PACKAGE", userId, packageId, "Menandatangani paket dokumen secara bulk.", req);
     }
 
-    if (sig.retryCount > 0 || sig.lockedUntil) {
-      await this.packageRepository.updateSignature(sig.id, { retryCount: 0, lockedUntil: null });
-    }
-
-    const docVersion = sig.packageDocument?.docVersion;
-    const signer = sig.signer;
-    const storedHash = docVersion?.signedFileHash || docVersion?.hash;
-
-    return {
-      signerName: null,
-      signerEmail: null,
-
-      signerIpAddress: null,
-      ipAddress: null,
-      signedAt: null,
-
-      documentTitle: docVersion.document.title,
-      storedFileHash: storedHash,
-
-      verificationStatus: "REGISTERED",
-      verificationMessage: "PIN Diterima. Unggah file untuk membuka seluruh metadata.",
-      type: "PACKAGE",
-
-      isLocked: false,
-      requireUpload: true,
-    };
+    return { packageId, status, ...results };
   }
 
-  async verifyUploadedPackageFile(signatureId, uploadedFileBuffer, inputAccessCode = null) {
-    const sig = await this.packageRepository.findPackageSignatureById(signatureId);
-    if (!sig) return null;
+  /**
+   * Helper internal untuk memproses signing satu dokumen di dalam paket.
+   * @private
+   */
+  async _signSinglePackageItem(userId, user, packageDoc, signaturesForThisDoc, userIpAddress) {
+    const originalDocId = packageDoc.docVersion.document.id;
+    const originalVersionId = packageDoc.docVersion.id;
+    const packageId = packageDoc.packageId;
 
-    if (sig.accessCode) {
-      if (!inputAccessCode || sig.accessCode !== inputAccessCode) {
-        return {
-          isLocked: true,
-          signatureId: sig.id,
-          documentTitle: "Dokumen Terkunci",
-          message: "Dokumen dilindungi kode akses (PIN).",
-          type: "PACKAGE",
-        };
+    const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
+      packageDocumentId: packageDoc.id,
+      signerId: userId,
+      signatureImageUrl: sig.signatureImageUrl,
+      pageNumber: sig.pageNumber, positionX: sig.positionX, positionY: sig.positionY,
+      width: sig.width, height: sig.height,
+      ipAddress: userIpAddress,
+    }));
+
+    const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
+    const firstSignatureId = createdSignatures[0].id;
+
+    const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
+    const verificationUrl = `${base}/verify/${firstSignatureId}`;
+    const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
+
+    const signaturesForPdf = signaturesForThisDoc.map((sig, index) => ({
+      ...sig,
+      id: createdSignatures[index].id,
+      signerName: user.name,
+      signerEmail: user.email,
+      ipAddress: userIpAddress,
+      signedAt: new Date(),
+    }));
+
+    const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(
+        originalVersionId, 
+        signaturesForPdf, 
+        { displayQrCode, verificationUrl }
+    );
+
+    if (accessCode) {
+      await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+    }
+
+    const hash = crypto.createHash("sha256").update(signedFileBuffer).digest("hex");
+
+    const newVersion = await this.versionRepository.create({
+      documentId: originalDocId,
+      userId,
+      url: publicUrl,
+      hash,
+      signedFileHash: hash,
+    });
+
+    await this.packageRepository.updatePackageDocumentVersion(packageId, originalVersionId, newVersion.id);
+    await this.documentRepository.update(originalDocId, {
+      currentVersionId: newVersion.id,
+      status: "completed",
+      signedFileUrl: publicUrl,
+    });
+
+    return { publicUrl, accessCode };
+  }
+
+  /**
+   * Mengubah judul atau label paket.
+   */
+  async updatePackage(packageId, userId, data) {
+    await this.getPackageDetails(packageId, userId);
+    return await this.packageRepository.updatePackage(packageId, data);
+  }
+
+  /**
+   * Menghapus paket beserta seluruh physical documents di dalamnya.
+   */
+  async deletePackage(packageId, userId) {
+    const pkg = await this.getPackageDetails(packageId, userId);
+    
+    for (const packageDoc of pkg.documents) {
+      const docId = packageDoc.docVersion?.document?.id;
+      if (docId) {
+        try {
+          // 1. Break circular dependency first
+          await this.documentRepository.update(docId, { currentVersionId: null });
+
+          // 2. Clear ALL physical files from all versions of this document
+          const allVersions = await this.versionRepository.findUrlsByDocumentId(docId);
+          for (const v of allVersions) {
+            if (v.url) await this.fileStorage.deleteFile(v.url);
+          }
+
+          // 3. Delete document record (cascade will handle signatures, requests, etc.)
+          await this.documentRepository.deleteById(docId);
+        } catch (e) {
+          console.error(`[PackageService] ❌ Failed deep cleanup for doc ${docId}:`, e.message);
+        }
       }
     }
 
-    const docVersion = sig.packageDocument?.docVersion;
-    const signer = sig.signer;
-    const storedHash = docVersion?.signedFileHash || docVersion?.hash;
+    // 4. Finally delete the package record
+    await this.packageRepository.deletePackage(packageId);
 
-    if (!storedHash) return null;
-
-    const recalculateHash = crypto.createHash("sha256").update(uploadedFileBuffer).digest("hex");
-    const isHashMatch = recalculateHash === storedHash;
-
-    return {
-      signerName: signer.name,
-      signerEmail: signer.email,
-      ipAddress: sig.ipAddress || "-",
-
-      documentTitle: docVersion.document.title,
-      signedAt: sig.createdAt,
-
-      storedFileHash: storedHash,
-      recalculatedFileHash: recalculateHash,
-
-      verificationStatus: isHashMatch ? "VALID" : "INVALID",
-      isHashMatch: isHashMatch,
-      type: "PACKAGE",
-      isLocked: false,
-    };
+    if (this.auditService) {
+      await this.auditService.log("DELETE_PACKAGE", userId, packageId, "Menghapus paket.");
+    }
+    return true;
   }
 }
