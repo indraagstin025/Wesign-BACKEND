@@ -26,20 +26,19 @@ export const createPackageRoutes = (packageController) => {
   router.post("/upload", authMiddleware, uploadDocumentsArray, packageController.uploadPackage);
 
   /**
+   * @route   GET /api/packages
+   * @desc    Get all packages.
+   * @access  Private
+   * IMPORTANT: Harus SEBELUM /:packageId agar tidak di-match sebagai parameter!
+   */
+  router.get("/", authMiddleware, packageController.getAllPackages);
+
+  /**
    * @route   GET /api/packages/:packageId
    * @desc    Mengambil detail paket untuk wizard penandatanganan.
    * @access  Private
    */
   router.get("/:packageId", authMiddleware, packageController.getPackageDetails);
-
-
-  /**
-   * @route   GET /api/packages
-   * @desc    Get all packages.
-   * @access  Private
-   */
-  // IMPORTANT: This must come BEFORE the /:packageId route
-  router.get("/", authMiddleware, packageController.getAllPackages);
 
   /**
    * @route   POST /api/packages/:packageId/sign

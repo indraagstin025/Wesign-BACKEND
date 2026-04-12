@@ -66,6 +66,7 @@ export class DashboardService {
    */
   async _getDocumentCounts(userId) {
     const counts = await this.dashboardRepository.countAllStatuses(userId);
+    // Memetakan hasil dinamis repository ke format yang diharapkan UI
     return {
       waiting: counts.draft || 0,
       process: counts.pending || 0,
@@ -79,16 +80,16 @@ export class DashboardService {
    * @description Mengambil daftar tugas yang membutuhkan tindakan user (Personal, Group, Draft).
    */
   async _getActionItems(userId) {
-    const [incomingRequests, myDrafts, groupPending] = await Promise.all([
+    const [incomingRequests, myDrafts, groupPending, pendingPackages] = await Promise.all([
       this.dashboardRepository.findPendingSignatures(userId, DASHBOARD_LIMIT),
-
       this.dashboardRepository.findActionRequiredDocuments(userId, DASHBOARD_LIMIT),
-
       this.groupDocumentSignerRepository ? this.groupDocumentSignerRepository.findPendingByUser(userId) : Promise.resolve([]),
+      this.dashboardRepository.findPendingPackageSignatures(userId, DASHBOARD_LIMIT),
     ]);
 
     const actionMap = new Map();
 
+    // 1. Tanda Tangan Personal yang Menunggu
     incomingRequests.forEach((sig) => {
       const doc = sig.documentVersion.document;
       actionMap.set(doc.id, {
@@ -101,6 +102,7 @@ export class DashboardService {
       });
     });
 
+    // 2. Tanda Tangan Grup yang Menunggu
     groupPending.forEach((task) => {
       if (!actionMap.has(task.document.id)) {
         actionMap.set(task.document.id, {
@@ -115,13 +117,27 @@ export class DashboardService {
       }
     });
 
+    // 3. Paket yang Perlu Ditandatangani (Bulk)
+    pendingPackages.forEach((pkg) => {
+        actionMap.set(`pkg_${pkg.id}`, {
+            id: pkg.id,
+            title: pkg.title || "Bulk Signing Package",
+            ownerName: "Me (Bulk)",
+            status: "DRAFT",
+            type: "package",
+            updatedAt: pkg.createdAt,
+            count: pkg._count.documents
+        });
+    });
+
+    // 4. Draft Milik Sendiri (Action Required)
     myDrafts.forEach((doc) => {
       if (!actionMap.has(doc.id)) {
         actionMap.set(doc.id, {
           id: doc.id,
           title: doc.title,
           ownerName: "Me",
-          status: doc.status,
+          status: doc.status.toUpperCase(),
           type: "draft",
           updatedAt: doc.updatedAt,
         });
@@ -146,39 +162,37 @@ export class DashboardService {
       this.dashboardRepository.findRecentPackageSignatures(userId, 5),
     ]);
 
-    const formattedDocs = recentDocs.map((doc) => ({
-      id: doc.id,
-      title: doc.title,
-      status: doc.status,
-      updatedAt: doc.updatedAt,
-      type: doc.groupId ? "group" : "personal",
-      activityType: "edit",
-      groupId: doc.groupId,
-    }));
+    // Gabungkan & Normalisasi semua aktivitas
+    const allActivities = [
+      ...recentDocs.map(doc => ({
+        id: doc.id,
+        title: doc.title,
+        status: doc.status,
+        updatedAt: doc.updatedAt,
+        type: doc.groupId ? "group" : "personal",
+        activityType: "edit",
+        groupId: doc.groupId,
+      })),
+      ...this._normalizeSignatures(recentSignatures, "personal"),
+      ...this._normalizeSignatures(recentGroupSignatures, "group"),
+      ...this._normalizePackageSignatures(recentPackageSignatures)
+    ];
 
-    const formattedPersonalSigs = this._normalizeSignatures(recentSignatures);
-
-    const formattedGroupSigs = this._normalizeSignatures(recentGroupSignatures, "group");
-
-    const formattedPackageSignatures = this._normalizePackageSignatures(recentPackageSignatures);
-
-    return [...formattedDocs, ...formattedPersonalSigs, ...formattedGroupSigs, ...formattedPackageSignatures].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 5);
+    // Sortir sekali di akhir untuk mendapatkan 5 teratas yang benar-benar terbaru
+    return allActivities
+      .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
+      .slice(0, 5);
   }
 
   /**
    * @private
    * @function _normalizeSignatures
-   * @description Helper untuk normalisasi format data signature Personal/Group.
    */
   _normalizeSignatures(signatures, forcedType = null) {
     return signatures.map((sig) => {
       const doc = sig.documentVersion.document;
-
-      let type = forcedType || "personal";
-
-      if (!forcedType && doc.groupId) {
-        type = "group";
-      }
+      // Auto-detect type if not forced
+      let type = forcedType || (doc.groupId ? "group" : "personal");
 
       return {
         id: doc.id,
@@ -195,7 +209,6 @@ export class DashboardService {
   /**
    * @private
    * @function _normalizePackageSignatures
-   * @description Helper untuk normalisasi format data signature Paket.
    */
   _normalizePackageSignatures(packageSignatures) {
     return packageSignatures.map((sig) => {

@@ -6,10 +6,11 @@ import { uploadDocument } from "../middleware/uploadMiddleware.js";
 
 /**
  * @description Membuat routes Express untuk fitur Grup.
- * @param {object} groupController - Instance dari controller grup.
+ * @param {object} groupController - Controller manajemen grup (Member, Invoice, CRUD).
+ * @param {object} groupDocumentController - Controller khusus dokumen grup.
  * @returns {express.Router} Router Express yang siap digunakan.
  */
-export default (groupController) => {
+export default (groupController, groupDocumentController) => {
     const router = express.Router();
 
     // 🔒 Middleware Auth berlaku untuk semua route di bawah ini
@@ -21,25 +22,21 @@ export default (groupController) => {
 
     router.route("/")
         .post(
-            // Membuat Grup Baru
             body("name").trim().notEmpty().withMessage("Nama grup tidak boleh kosong."),
             validate,
             groupController.createGroup
         )
         .get(
-            // Mengambil Daftar Grup User
             groupController.getAllUserGroups
         );
 
     router.route("/:groupId")
         .get(
-            // Detail Grup
             param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
             validate,
             groupController.getGroupById
         )
         .put(
-            // Update Nama Grup
             [
                 param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
                 body("name").trim().notEmpty().withMessage("Nama grup tidak boleh kosong."),
@@ -48,7 +45,6 @@ export default (groupController) => {
             groupController.updateGroup
         )
         .delete(
-            // Hapus Grup (Permanen)
             param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
             validate,
             groupController.deleteGroup
@@ -72,7 +68,6 @@ export default (groupController) => {
     // 3. INVITATION SYSTEM
     // ==========================================
 
-    // Terima Undangan (Join via Token)
     router.post(
         "/invitations/accept",
         body("token").notEmpty().withMessage("Token undangan wajib diisi."),
@@ -80,7 +75,6 @@ export default (groupController) => {
         groupController.acceptInvitation
     );
 
-    // Buat Undangan Baru (Generate Token)
     router.post(
         "/:groupId/invitations",
         [
@@ -95,20 +89,17 @@ export default (groupController) => {
     // 4. DOCUMENT MANAGEMENT (GROUP CONTEXT)
     // ==========================================
 
-    // A. Upload Dokumen Baru ke Grup
     router.post(
         "/:groupId/documents/upload",
         [
             param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
-            uploadDocument.single("file"), // Handle Multipart File
+            uploadDocument.single("file"),
             body("title").notEmpty().withMessage("Judul dokumen wajib diisi."),
-            // Validasi signerUserIds dilakukan di controller karena bentuknya FormData string
         ],
         validate,
-        groupController.uploadGroupDocument
+        groupDocumentController.uploadGroupDocument
     );
 
-    // B. Assign (Pindahkan) Dokumen Draft ke Grup
     router.put(
         "/:groupId/documents",
         [
@@ -116,10 +107,9 @@ export default (groupController) => {
             body("documentId").isUUID().withMessage("ID Dokumen tidak valid."),
         ],
         validate,
-        groupController.assignDocumentToGroup
+        groupDocumentController.assignDocumentToGroup
     );
 
-    // C. Unassign (Lepaskan) Dokumen dari Grup - Soft Remove dari list grup
     router.delete(
         "/:groupId/documents/:documentId",
         [
@@ -127,10 +117,9 @@ export default (groupController) => {
             param("documentId").isUUID().withMessage("ID Dokumen tidak valid."),
         ],
         validate,
-        groupController.unassignDocumentFromGroup
+        groupDocumentController.unassignDocumentFromGroup
     );
 
-    // D. Delete Permanen Dokumen Grup (Hard Delete) - 🔥 ROUTE BARU
     router.delete(
         "/:groupId/documents/:documentId/delete",
         [
@@ -138,10 +127,9 @@ export default (groupController) => {
             param("documentId").isUUID().withMessage("ID Dokumen tidak valid."),
         ],
         validate,
-        groupController.deleteGroupDocument
+        groupDocumentController.deleteGroupDocument
     );
 
-    // E. Kelola Penanda Tangan (Signers)
     router.put(
         "/:groupId/documents/:documentId/signers",
         [
@@ -150,10 +138,9 @@ export default (groupController) => {
             body("signerUserIds").isArray().withMessage("Data signer harus berupa array ID User."),
         ],
         validate,
-        groupController.updateDocumentSigners
+        groupDocumentController.updateDocumentSigners
     );
 
-    // F. Finalisasi Dokumen (Burn Signature)
     router.post(
         "/:groupId/documents/:documentId/finalize",
         [
@@ -161,7 +148,7 @@ export default (groupController) => {
             param("documentId").isUUID().withMessage("ID Dokumen tidak valid."),
         ],
         validate,
-        groupController.finalizeDocument
+        groupDocumentController.finalizeDocument
     );
 
     return router;

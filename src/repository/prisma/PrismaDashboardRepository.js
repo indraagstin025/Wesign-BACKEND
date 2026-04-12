@@ -31,13 +31,11 @@ export class PrismaDashboardRepository {
         _count: { status: true },
       });
 
-      return result.reduce(
-          (acc, curr) => {
-            acc[curr.status] = curr._count.status;
-            return acc;
-          },
-          { draft: 0, pending: 0, completed: 0 }
-      );
+      // Dinamis mengumpulkan semua status yang ada di database
+      return result.reduce((acc, curr) => {
+        acc[curr.status] = curr._count.status;
+        return acc;
+      }, {}); 
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal menghitung status dokumen: ${err.message}`);
     }
@@ -45,27 +43,24 @@ export class PrismaDashboardRepository {
 
   /**
    * @function findPendingSignatures
-   * @description Mencari permintaan tanda tangan PERSONAL yang belum dikerjakan oleh user.
-   * @param {string} userId - ID pengguna.
-   * @param {number} limit - Batas jumlah data.
+   * @description Mencari permintaan tanda tangan PERSONAL yang belum dikerjakan.
    */
-  async findPendingSignatures(userId, limit = 3) {
+  async findPendingSignatures(userId, limit = 5) {
     try {
       return await this.prisma.signaturePersonal.findMany({
         where: {
           signerId: userId,
-          signatureImageUrl: "", // Belum ada tanda tangan
+          signatureImageUrl: "",
           documentVersion: {
-            document: {
-              status: "pending", // Hanya dokumen yang masih aktif
-            },
+            document: { status: "pending" },
           },
         },
         take: limit,
-        orderBy: { signedAt: "desc" }, // Sort berdasarkan waktu request (bisa disesuaikan createdAt)
-        include: {
+        orderBy: { signedAt: "desc" },
+        select: {
+          signedAt: true,
           documentVersion: {
-            include: {
+            select: {
               document: {
                 select: {
                   id: true,
@@ -85,9 +80,9 @@ export class PrismaDashboardRepository {
 
   /**
    * @function findActionRequiredDocuments
-   * @description Mencari dokumen milik user sendiri yang masih draft atau pending (Action Required).
+   * @description Mencari dokumen milik user yang masih draft/pending.
    */
-  async findActionRequiredDocuments(userId, limit = 3) {
+  async findActionRequiredDocuments(userId, limit = 5) {
     try {
       return await this.prisma.document.findMany({
         where: {
@@ -96,18 +91,22 @@ export class PrismaDashboardRepository {
         },
         take: limit,
         orderBy: { updatedAt: "desc" },
-        include: {
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          updatedAt: true,
           owner: { select: { name: true, email: true } },
         },
       });
     } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mengambil dokumen action required: ${err.message}`);
+      throw CommonError.DatabaseError(`Gagal mengambil dokumen action diperlukan: ${err.message}`);
     }
   }
 
   /**
    * @function findRecentUpdatedDocuments
-   * @description Mengambil dokumen yang baru saja diedit oleh user.
+   * @description Mengambil dokumen yang baru diperbarui oleh user.
    */
   async findRecentUpdatedDocuments(userId, limit = 5) {
     try {
@@ -115,7 +114,7 @@ export class PrismaDashboardRepository {
         where: { userId: userId },
         take: limit,
         orderBy: { updatedAt: "desc" },
-        select: { id: true, title: true, status: true, updatedAt: true, groupId: true},
+        select: { id: true, title: true, status: true, updatedAt: true, groupId: true },
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil dokumen terbaru: ${err.message}`);
@@ -124,24 +123,24 @@ export class PrismaDashboardRepository {
 
   /**
    * @function findRecentSignatures
-   * @description Mengambil riwayat tanda tangan PERSONAL yang sudah selesai.
+   * @description Mengambil histori tanda tangan personal terbaru.
    */
   async findRecentSignatures(userId, limit = 5) {
     try {
       return await this.prisma.signaturePersonal.findMany({
         where: {
           signerId: userId,
-          signatureImageUrl: { not: "" }, // Sudah ada gambar tanda tangan
+          signatureImageUrl: { not: "" },
         },
         take: limit,
         orderBy: { signedAt: "desc" },
-        include: {
+        select: {
+          signedAt: true,
           documentVersion: {
-            include: {
+            select: {
               document: {
                 select: { id: true, title: true, status: true, groupId: true },
               },
-              packages: { select: { id: true } },
             },
           },
         },
@@ -153,21 +152,20 @@ export class PrismaDashboardRepository {
 
   /**
    * @function findRecentGroupSignatures
-   * @description Mengambil riwayat tanda tangan GRUP yang sudah selesai.
    */
   async findRecentGroupSignatures(userId, limit = 5) {
     try {
       return await this.prisma.signatureGroup.findMany({
         where: {
           signerId: userId,
-          // Biasanya signatureGroup row dibuat saat assign, status dicek lewat field status/img
-          status: "signed", // Pastikan field ini sesuai schema Prisma Anda (misal: status='signed' atau check signatureImageUrl)
+          status: "signed",
         },
         take: limit,
         orderBy: { signedAt: "desc" },
-        include: {
+        select: {
+          signedAt: true,
           documentVersion: {
-            include: {
+            select: {
               document: {
                 select: { id: true, title: true, status: true, groupId: true },
               },
@@ -182,7 +180,6 @@ export class PrismaDashboardRepository {
 
   /**
    * @function findRecentPackageSignatures
-   * @description Mengambil riwayat tanda tangan PAKET yang sudah selesai.
    */
   async findRecentPackageSignatures(userId, limit = 5) {
     try {
@@ -190,17 +187,14 @@ export class PrismaDashboardRepository {
         where: { signerId: userId },
         take: limit,
         orderBy: { createdAt: "desc" },
-        include: {
+        select: {
+          createdAt: true,
           packageDocument: {
-            include: {
-              package: {
-                select: { id: true, title: true, status: true },
-              },
+            select: {
+              package: { select: { id: true, title: true, status: true } },
               docVersion: {
-                include: {
-                  document: {
-                    select: { id: true, title: true },
-                  },
+                select: {
+                  document: { select: { id: true, title: true } },
                 },
               },
             },
@@ -209,6 +203,32 @@ export class PrismaDashboardRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil riwayat tanda tangan paket: ${err.message}`);
+    }
+  }
+
+  /**
+   * @function findPendingPackageSignatures
+   * @description Mencari paket milik user yang masih draft (perlu ditandatangani bulk).
+   */
+  async findPendingPackageSignatures(userId, limit = 5) {
+    try {
+      return await this.prisma.signingPackage.findMany({
+        where: {
+          userId: userId,
+          status: "draft",
+        },
+        take: limit,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          title: true,
+          createdAt: true,
+          status: true,
+          _count: { select: { documents: true } },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil pending package signatures: ${err.message}`);
     }
   }
 }
