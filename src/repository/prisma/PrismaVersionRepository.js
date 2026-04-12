@@ -34,17 +34,39 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
+  /**
+   * Cek duplikasi hash HANYA di dokumen personal (bukan PackageItem/Group).
+   * Ini memungkinkan file yang sama diupload ke personal, package, dan group secara independen.
+   */
   async findByUserAndHash(userId, hash) {
     try {
       return await this.prisma.documentVersion.findFirst({
         where: {
           hash: hash,
-          document: { userId: userId },
+          document: {
+            userId: userId,
+            groupId: null,              // Bukan dokumen grup
+            type: { not: "PackageItem" }, // Bukan dokumen dalam paket
+          },
         },
         include: { document: true },
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengecek duplikasi versi: ${err.message}`);
+    }
+  }
+
+  /**
+   * Mencari satu versi dokumen berdasarkan kriteria kustom.
+   * Digunakan oleh GroupDocumentService untuk cek duplikasi hash per grup.
+   * @param {object} query - Objek query Prisma findFirst (misal: { where: { ... } }).
+   * @returns {Promise<object|null>}
+   */
+  async findFirst(query) {
+    try {
+      return await this.prisma.documentVersion.findFirst(query);
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari versi dokumen: ${err.message}`);
     }
   }
 

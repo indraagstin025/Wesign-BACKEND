@@ -69,6 +69,51 @@ class SupabaseFileStorage {
   }
 
   /**
+   * [INTERNAL HELPER] Wrapper untuk melakukan download dengan mekanisme RETRY.
+   */
+  async _downloadWithRetry(filePath) {
+    const MAX_RETRIES = 3;
+    let attempt = 0;
+    let lastError = null;
+
+    while (attempt < MAX_RETRIES) {
+      try {
+        if (attempt > 0) {
+          console.log(`⚠️ [Supabase] Retry download #${attempt} for ${filePath}...`);
+        }
+
+        const { data, error } = await supabaseAdmin.storage.from(supabaseBucket).download(filePath);
+
+        if (error) throw error;
+
+        // Jika sukses, kembalikan data
+        return data;
+
+      } catch (err) {
+        lastError = err;
+        attempt++;
+
+        // Cek apakah error jaringan (fetch failed, 502, 503, 504)
+        const isNetworkError = err.message && (
+            err.message.includes("fetch failed") ||
+            err.message.includes("Unexpected token") ||
+            err.status === 502 ||
+            err.status === 503 ||
+            err.status === 504
+        );
+
+        if (!isNetworkError) break;
+
+        // Tunggu sebentar sebelum coba lagi (Backoff)
+        await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+      }
+    }
+
+    console.error(`❌ [Supabase] Download gagal total setelah ${MAX_RETRIES}x:`, lastError.message);
+    throw CommonError.SupabaseError(`Gagal mengunduh file: ${lastError.message}`);
+  }
+
+  /**
    * @description Upload file umum ke Supabase Storage (With Retry).
    */
   async uploadFile(filePath, buffer, contentType) {
@@ -125,11 +170,7 @@ class SupabaseFileStorage {
    * @description Download file dan mengembalikannya sebagai buffer.
    */
   async downloadFileAsBuffer(filePath) {
-    const { data, error } = await supabaseAdmin.storage.from(supabaseBucket).download(filePath);
-
-    if (error) {
-      throw CommonError.SupabaseError(`Gagal mengunduh file: ${error.message}`);
-    }
+    const data = await this._downloadWithRetry(filePath);
 
     const buffer = Buffer.from(await data.arrayBuffer());
     return buffer;

@@ -1,6 +1,8 @@
 /**
  * @description Implementasi Repository untuk model 'Document' menggunakan Prisma.
  */
+import CommonError from "../../errors/CommonError.js";
+
 export class PrismaDocumentRepository {
   constructor(prisma) {
     this.prisma = prisma;
@@ -65,7 +67,11 @@ export class PrismaDocumentRepository {
     const whereClause = {
       AND: [
         {
-          OR: [{ userId: userId }, { group: { members: { some: { userId: userId } } } }],
+          OR: [
+            { userId: userId }, 
+            { group: { members: { some: { userId: userId } } } },
+            { signerRequests: { some: { userId: userId } } }
+          ],
         },
         { type: { not: "PackageItem" } },
         searchFilter,
@@ -127,6 +133,15 @@ export class PrismaDocumentRepository {
           },
         },
         signerRequests: { include: { user: true } },
+        versions: {
+          select: {
+            id: true,
+            signaturesPersonal: {
+              where: { signerId: userId },
+              select: { id: true }
+            }
+          }
+        },
         currentVersion: {
           include: {
             signaturesPersonal: true,
@@ -138,7 +153,16 @@ export class PrismaDocumentRepository {
               },
               orderBy: { signedAt: "asc" },
             },
-            packages: true,
+            packages: {
+              include: {
+                package: {
+                  select: { userId: true }
+                },
+                signatures: {
+                  where: { signerId: userId }
+                }
+              }
+            },
           },
         },
       },
@@ -146,9 +170,29 @@ export class PrismaDocumentRepository {
 
     if (!doc) return null;
 
+    const sUserId = String(userId);
+    const isOwner = String(doc.userId) === sUserId;
     const isMember = doc.group && doc.group.members.length > 0;
-    if (String(doc.userId) === String(userId)) return doc;
-    if (isMember) return doc;
+    const isGroupSigner = doc.signerRequests && doc.signerRequests.some(req => String(req.userId) === sUserId);
+    
+    // Personal Signer check (Deep: Check across ALL versions)
+    const isPersonalSigner = doc.versions?.some(v => v.signaturesPersonal?.length > 0);
+    
+    // Package Signer check (Full: Signer OR Package Owner)
+    const isPackageSigner = doc.currentVersion?.packages?.some(pkgDoc => 
+      (pkgDoc.package && String(pkgDoc.package.userId) === sUserId) || 
+      (pkgDoc.signatures && pkgDoc.signatures.length > 0)
+    );
+
+    const isAuthorized = isOwner || isMember || isGroupSigner || isPersonalSigner || isPackageSigner;
+    
+    if (process.env.NODE_ENV !== "production") {
+      console.log(`[AuthDebug] User ${sUserId} Access to ${documentId}:`, {
+        isOwner, isMember, isGroupSigner, isPersonalSigner, isPackageSigner, isAuthorized
+      });
+    }
+
+    if (isAuthorized) return doc;
 
     return null;
   }
@@ -210,12 +254,14 @@ export class PrismaDocumentRepository {
       ...otherData,
     };
 
-    if (currentVersionId) {
-      finalData.currentVersion = {
-        connect: {
-          id: currentVersionId,
-        },
-      };
+    if (currentVersionId !== undefined) {
+      if (currentVersionId === null) {
+        finalData.currentVersion = { disconnect: true };
+      } else {
+        finalData.currentVersion = {
+          connect: { id: currentVersionId },
+        };
+      }
     }
 
     return this.prisma.document.update({

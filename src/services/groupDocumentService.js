@@ -1,0 +1,337 @@
+import crypto from "crypto";
+import DocumentError from "../errors/DocumentError.js";
+import CommonError from "../errors/CommonError.js";
+import { DOCUMENT_STATUS, USER_QUOTAS } from "../config/constants.js";
+import { BaseDocumentService } from "./baseDocumentService.js";
+
+/**
+ * Service khusus untuk menangani operasional dokumen di dalam grup.
+ * Memisahkan tanggung jawab dari GroupService agar lebih fokus pada kolaborasi.
+ */
+export class GroupDocumentService extends BaseDocumentService {
+  /**
+   * @param {Object} documentRepository
+   * @param {Object} versionRepository
+   * @param {Object} groupMemberRepository
+   * @param {Object} groupDocumentSignerRepository
+   * @param {Object} groupSignatureRepository
+   * @param {Object} fileStorage
+   * @param {Object} userService
+   * @param {Object} pdfService
+   * @param {Object} notificationService
+   * @param {Object} io
+   */
+  constructor(
+    documentRepository,
+    versionRepository,
+    groupMemberRepository,
+    groupDocumentSignerRepository,
+    groupSignatureRepository,
+    fileStorage,
+    userService,
+    pdfService,
+    notificationService,
+    io
+  ) {
+    super(fileStorage, userService, groupMemberRepository);
+    
+    this.documentRepository = documentRepository;
+    this.versionRepository = versionRepository;
+    this.groupMemberRepository = groupMemberRepository;
+    this.groupDocumentSignerRepository = groupDocumentSignerRepository;
+    this.groupSignatureRepository = groupSignatureRepository;
+    this.pdfService = pdfService;
+    this.notificationService = notificationService;
+    this.io = io;
+  }
+
+  /**
+   * Membuat dokumen baru untuk grup.
+   */
+  async createGroupDocument(userId, groupId, file, title, signerUserIds) {
+    const { hash, filePath } = await this._processDocumentUpload(userId, file);
+    
+    // Cek duplikasi hash di grup
+    const existingFileInGroup = await this.versionRepository.findFirst({  
+      where: { hash, document: { groupId } },
+    });
+    if (existingFileInGroup) {
+      await this.fileStorage.deleteFile(filePath);
+      throw DocumentError.AlreadyExists();
+    }
+
+    // Cek duplikasi judul di grup
+    const existingTitleInGroup = await this.documentRepository.findFirst({
+      where: { groupId, title },
+    });
+    if (existingTitleInGroup) {
+      await this.fileStorage.deleteFile(filePath);
+      throw DocumentError.DuplicateTitle(title);
+    }
+
+    const newDoc = await this.documentRepository.createGroupDocument(userId, groupId, title, filePath, hash, signerUserIds);
+
+    // Notifikasi & Realtime
+    if (signerUserIds?.length > 0) {
+      const group = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
+      await this.notificationService.notifySigners(signerUserIds, title, group?.group?.name);
+    }
+
+    this._emitToGroup(groupId, "group_document_update", {
+      action: "new_document",
+      document: newDoc,
+      message: `Dokumen baru "${title}" ditambahkan.`,
+    });
+
+    return newDoc;
+  }
+
+  /**
+   * Memindahkan dokumen draft personal ke grup.
+   */
+  async assignDocumentToGroup(documentId, groupId, userId, signerUserIds = []) {
+    const document = await this.documentRepository.findByIdSimple(documentId);
+    if (!document) throw DocumentError.NotFound(documentId);
+    if (document.userId !== userId) throw DocumentError.Unauthorized();
+    if (document.status !== DOCUMENT_STATUS.DRAFT) throw CommonError.BadRequest("Hanya dokumen draft yang bisa dipindahkan.");
+
+    const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
+    if (!member) throw CommonError.Forbidden("Anda bukan anggota grup ini.");
+
+    // Cek limit grup
+    const isAdminPremium = await this.userService.isUserPremium(member.group.adminId);
+    const maxFiles = USER_QUOTAS.MAX_DOCS_PER_GROUP_FREE; // Bypassed
+    const currentDocCount = await this.documentRepository.countByGroupId(groupId);
+    if (currentDocCount >= maxFiles) throw CommonError.Forbidden("Kapasitas grup penuh.");
+
+    const dataToUpdate = { groupId, status: signerUserIds.length > 0 ? DOCUMENT_STATUS.PENDING : DOCUMENT_STATUS.DRAFT };
+
+    if (signerUserIds.length > 0) {
+      await this.groupDocumentSignerRepository.createSigners(documentId, signerUserIds);
+      await this.notificationService.notifySigners(signerUserIds, document.title, member.group.name);
+    }
+
+    const updatedDoc = await this.documentRepository.update(documentId, dataToUpdate);
+
+    this._emitToGroup(groupId, "group_document_update", {
+      action: "new_document",
+      document: updatedDoc,
+      message: `Dokumen "${document.title}" dipindahkan ke grup.`,
+    });
+
+    return updatedDoc;
+  }
+
+  /**
+   * Mengeluarkan dokumen dari grup (Kembali ke Privat).
+   */
+  async unassignDocumentFromGroup(groupId, documentId, userId) {
+    const document = await this.documentRepository.findByIdSimple(documentId);
+    if (!document || document.groupId !== groupId) throw DocumentError.NotFound();
+
+    await this._verifyAccess(document, userId, "Hanya pemilik atau admin grup yang dapat membatalkan penugasan grup.");
+
+    await this.groupDocumentSignerRepository.deleteByDocumentId(documentId);
+    
+    const result = await this.documentRepository.update(documentId, {
+      groupId: null,
+      status: DOCUMENT_STATUS.DRAFT,
+    });
+
+    this._emitToGroup(groupId, "group_document_update", {
+      action: "removed_document",
+      documentId,
+      message: `Dokumen "${document.title}" dikeluarkan dari grup.`,
+    });
+
+    return result;
+  }
+
+  /**
+   * Memperbarui daftar penanda tangan dokumen grup.
+   */
+  async updateGroupDocumentSigners(groupId, documentId, userId, newUserIds) {
+    const document = await this.documentRepository.findById(documentId, userId);
+    if (!document || document.groupId !== groupId) throw DocumentError.NotFound();
+
+    await this._verifyAccess(document, userId);
+
+    if (document.status === DOCUMENT_STATUS.COMPLETED) throw CommonError.BadRequest("Dokumen sudah selesai.");
+
+    const currentSigners = document.signerRequests || [];
+    const currentSignerIds = currentSigners.map(s => s.userId);
+    const toAdd = newUserIds.filter(id => !currentSignerIds.includes(id));
+    const toRemove = currentSignerIds.filter(id => !newUserIds.includes(id));
+
+    // Validasi remove
+    for (const rid of toRemove) {
+      const s = currentSigners.find(x => x.userId === rid);
+      if (s?.status === "SIGNED") throw CommonError.BadRequest(`User ${s.user?.name} sudah tanda tangan.`);
+    }
+
+    if (toRemove.length > 0) {
+      await Promise.all(toRemove.map(rid => this.groupDocumentSignerRepository.deleteSpecificSigner(documentId, rid)));
+    }
+    if (toAdd.length > 0) {
+      await this.groupDocumentSignerRepository.createSigners(documentId, toAdd);
+      await this.notificationService.notifySigners(toAdd, document.title, document.group?.name);
+    }
+
+    const newStatus = newUserIds.length > 0 ? DOCUMENT_STATUS.PENDING : DOCUMENT_STATUS.DRAFT;
+    const updatedDoc = await this.documentRepository.update(documentId, { status: newStatus });
+
+    this._emitToGroup(groupId, "group_document_update", {
+      action: "signer_update",
+      documentId,
+      message: "Daftar penanda tangan diperbarui.",
+    });
+
+    return updatedDoc;
+  }
+
+  /**
+   * Finalisasi Dokumen Grup (Burn PDF).
+   */
+  async finalizeGroupDocument(groupId, documentId, userId) {
+    const document = await this.documentRepository.findFirst({
+      where: { id: documentId, groupId },
+      include: { currentVersion: true, group: { include: { admin: true } } },
+    });
+
+    if (!document || !document.currentVersion) throw DocumentError.NotFound();
+
+    await this._verifyAccess(document, userId);
+
+    const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
+    if (pendingCount > 0) throw CommonError.BadRequest(`Masih ada ${pendingCount} orang yang belum tanda tangan.`);
+
+    // Burn Logic
+    const allSignatures = await this.groupSignatureRepository.findAllByVersionId(document.currentVersionId);
+    if (!allSignatures?.length) throw CommonError.BadRequest("Tidak ada tanda tangan untuk dibakar.");
+
+    const signaturesPayload = allSignatures.map(sig => ({
+      ...sig,
+      signerName: sig.signer?.name || "Unknown",
+      signerEmail: sig.signer?.email || "-",
+    }));
+
+    const verificationUrl = `${process.env.VERIFICATION_URL || "http://localhost:5173"}/verify/${allSignatures[0].id}`;
+    
+    const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(
+      document.currentVersionId, 
+      signaturesPayload, 
+      { displayQrCode: true, verificationUrl }
+    );
+
+    if (accessCode) {
+      await this.groupSignatureRepository.update(allSignatures[0].id, { accessCode });
+    }
+
+    const newHash = crypto.createHash("sha256").update(signedFileBuffer).digest("hex");
+    const newVersion = await this.versionRepository.create({
+      documentId,
+      userId,
+      url: publicUrl,
+      hash: newHash,
+      signedFileHash: newHash,
+    });
+
+    const updatedDoc = await this.documentRepository.update(documentId, {
+      currentVersionId: newVersion.id,
+      status: DOCUMENT_STATUS.COMPLETED,
+      signedFileUrl: publicUrl,
+    });
+
+    this._emitToGroup(groupId, "group_document_update", {
+      action: "finalized",
+      documentId,
+      status: DOCUMENT_STATUS.COMPLETED,
+      signedFileUrl: publicUrl,
+    });
+
+    return { document: updatedDoc, url: publicUrl, accessCode };
+  }
+
+  /**
+   * Menghapus dokumen grup.
+   */
+  async deleteGroupDocument(documentId, userId) {
+    const document = await this.documentRepository.findByIdSimple(documentId);
+    if (!document || !document.groupId) throw DocumentError.NotFound();
+
+    await this._verifyAccess(document, userId);
+
+    // 1. Break circular reference (currentVersionId → null)
+    await this.documentRepository.update(documentId, { currentVersionId: null });
+
+    // 2. Hapus semua file fisik dari storage
+    const allVersions = await this.versionRepository.findUrlsByDocumentId(documentId);
+    await Promise.all(allVersions.map(v => v.url && this.fileStorage.deleteFile(v.url)));
+
+    // 3. Hapus record dokumen dari DB (cascade delete versions, signatures, dll)
+    await this.documentRepository.deleteById(documentId);
+
+    this._emitToGroup(document.groupId, "group_document_update", {
+      action: "removed_document",
+      document: { id: documentId, title: document.title },
+      message: `Dokumen "${document.title}" telah dihapus.`,
+    });
+
+    return { message: "Dokumen berhasil dihapus." };
+  }
+
+  /**
+   * Helper internal untuk realtime emit ke room grup.
+   */
+  _emitToGroup(groupId, event, data) {
+    if (this.io) {
+      this.io.to(`group_${groupId}`).emit(event, data);
+    }
+  }
+
+  /**
+   * Rollback dokumen grup ke versi awal (V1).
+   */
+  async rollbackGroupDocument(documentId, versionId, userId) {
+    const document = await this.documentRepository.findByIdSimple(documentId);
+    if (!document || !document.groupId) throw DocumentError.NotFound();
+
+    await this._verifyAccess(document, userId, "Hanya admin grup yang dapat membatalkan dokumen.");
+
+    // Cek jika sudah ditandatangani secara final
+    if (document.status === DOCUMENT_STATUS.COMPLETED) {
+        throw CommonError.BadRequest("Dokumen yang sudah selesai tidak dapat di-rollback.");
+    }
+
+    const allVersions = await this.versionRepository.findAllByDocumentId(documentId);
+    allVersions.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+
+    if (allVersions.length === 0 || allVersions[0].id !== versionId) {
+      throw CommonError.BadRequest("Hanya dapat rollback ke versi asli (V1).");
+    }
+
+    const v1 = allVersions[0];
+
+    // Hapus V2+
+    for (let i = 1; i < allVersions.length; i++) {
+        if (allVersions[i].url) await this.fileStorage.deleteFile(allVersions[i].url);
+        await this.versionRepository.deleteById(allVersions[i].id);
+    }
+
+    // Reset signers status
+    await this.groupDocumentSignerRepository.resetSigners(documentId);
+
+    const updatedDoc = await this.documentRepository.update(documentId, {
+      currentVersionId: v1.id,
+      status: DOCUMENT_STATUS.PENDING,
+      signedFileUrl: null,
+    });
+
+    this._emitToGroup(document.groupId, "group_document_update", {
+        action: "signer_update",
+        message: "Dokumen di-rollback ke versi awal.",
+    });
+
+    return updatedDoc;
+  }
+}
