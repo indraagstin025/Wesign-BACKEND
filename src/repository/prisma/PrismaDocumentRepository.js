@@ -246,6 +246,7 @@ export class PrismaDocumentRepository {
 
   /**
    * @description Memperbarui data pada tabel Dokumen (misal: title atau currentVersionId).
+   * Ditambahkan pengecekan keberadaan ID untuk menghindari P2025.
    */
   async update(documentId, dataToUpdate) {
     const { currentVersionId, ...otherData } = dataToUpdate;
@@ -256,6 +257,7 @@ export class PrismaDocumentRepository {
 
     if (currentVersionId !== undefined) {
       if (currentVersionId === null) {
+        // Hanya lakukan disconnect jika record memang ada (cegah P2025)
         finalData.currentVersion = { disconnect: true };
       } else {
         finalData.currentVersion = {
@@ -264,13 +266,19 @@ export class PrismaDocumentRepository {
       }
     }
 
-    return this.prisma.document.update({
-      where: { id: documentId },
-      data: finalData,
-      include: {
-        currentVersion: true,
-      },
-    });
+    try {
+      return await this.prisma.document.update({
+        where: { id: documentId },
+        data: finalData,
+        include: {
+          currentVersion: true,
+        },
+      });
+    } catch (err) {
+      // Jika record sedang dihapus atau sudah hilang, abaikan dengan aman
+      if (err.code === "P2025") return null;
+      throw err;
+    }
   }
 
   /**
@@ -308,10 +316,11 @@ export class PrismaDocumentRepository {
   }
 
   /**
-   * [UPDATE/PASTIKAN] Menghapus dokumen murni berdasarkan ID.
+   * [UPDATE] Menghapus dokumen murni berdasarkan ID.
+   * Menggunakan deleteMany agar tidak throw error P2025 jika record sudah hilang.
    */
   async deleteById(documentId) {
-    return this.prisma.document.delete({
+    return this.prisma.document.deleteMany({
       where: { id: documentId },
     });
   }

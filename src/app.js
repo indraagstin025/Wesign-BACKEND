@@ -10,7 +10,7 @@ import { Server } from "socket.io";
 import "dotenv/config";
 import cors from "cors";
 import morgan from "morgan";
-import cookieParser from "cookie-parser";
+// cookieParser removed — Auth sekarang sepenuhnya via Bearer token (localStorage)
 import { PrismaClient } from "@prisma/client";
 import swaggerUi from "swagger-ui-express";
 import swaggerJsdoc from "swagger-jsdoc";
@@ -157,11 +157,8 @@ const corsOptions = {
     "X-CSRF-Token", // ✅ PENTING: Allow CSRF token header dari frontend
     "Accept",
     "Cache-Control",
-    "Set-Cookie", // ✅ PENTING: Allow Set-Cookie header
-    "Cookie", // ✅ PENTING: Allow Cookie header
   ],
   exposedHeaders: [
-    "Set-Cookie", // ✅ PENTING: Expose Set-Cookie header ke frontend
     "X-Total-Count", // Pagination metadata
     "X-Page-Count",
   ],
@@ -182,7 +179,7 @@ const io = new Server(httpServer, {
       }
     },
     methods: ["GET", "POST"],
-    allowedHeaders: ["content-type", "authorization", "cookie", "x-requested-with"],
+    allowedHeaders: ["content-type", "authorization", "x-requested-with"],
     credentials: true,
   },
   transports: ["websocket", "polling"],
@@ -226,8 +223,7 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
-app.use(cookieParser());
-// Note: Cookie logging handled by authMiddleware for authenticated routes
+// cookieParser removed — Auth sepenuhnya via Bearer token + CSRF via X-CSRF-Token header
 
 app.use(trafficLogger);
 

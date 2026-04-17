@@ -132,7 +132,8 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
         throw GroupError.BadRequest("Group ID dan Document ID wajib ada.");
       }
 
-      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, adminId);
+      const safeGroupId = parseInt(groupId);
+      const result = await groupDocumentService.finalizeGroupDocument(safeGroupId, documentId, adminId);
       
       return sendSuccess(res, "Dokumen berhasil difinalisasi.", {
         url: result.url,

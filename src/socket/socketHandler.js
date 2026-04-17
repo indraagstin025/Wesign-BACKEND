@@ -1,10 +1,9 @@
-import { parse } from 'cookie';
 import prisma from '../config/prismaClient.js';
 import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
 
-// ✅ [BARU] Import Bucket Name dari config terpusat
+// ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
 
 // Ambil URL Project dari Env (Masih diperlukan untuk merakit URL string)
@@ -78,58 +77,43 @@ export const initSocket = (io) => {
         console.log('☕ Mode Development: Menggunakan RAM Laptop (Tanpa Redis)');
     }
 
-    // --- 2. MIDDLEWARE AUTH ---
-    // Registered immediately regardless of Redis status
+    // --- 2. MIDDLEWARE AUTH (LocalStorage / Bearer Token) ---
+    // Token dikirim dari frontend via socket.handshake.auth.token (dari localStorage)
+    // Konsisten dengan authMiddleware.js yang membaca dari Authorization: Bearer header
     io.use(async (socket, next) => {
         try {
-            const cookieHeader = socket.request.headers.cookie;
-
-            // Allow Header/Auth fallback
             let accessToken = null;
-            let cookies = {}; // ✅ Declare outside to fix scope
 
-            if (cookieHeader) {
-                cookies = parse(cookieHeader); // ✅ Assign here
-                accessToken = cookies['sb-access-token'];
-
-                // Debugging: Log cookie keys
-                if (!accessToken) {
-                    console.log("[Socket Auth] Cookies accepted but token missing. Keys:", Object.keys(cookies));
-                }
-            }
-
-            // Fallback: Check Handshake Auth or Query
-            if (!accessToken && socket.handshake.auth && socket.handshake.auth.token) {
+            // PRIMARY: Token dari handshake auth (frontend kirim dari localStorage)
+            if (socket.handshake.auth?.token) {
                 accessToken = socket.handshake.auth.token;
-                console.log("[Socket Auth] Using token from Handshake Auth");
             }
-            if (!accessToken && socket.handshake.query && socket.handshake.query.token) {
+
+            // FALLBACK: Token dari query param (untuk compatibility)
+            if (!accessToken && socket.handshake.query?.token) {
                 accessToken = socket.handshake.query.token;
-                console.log("[Socket Auth] Using token from Query Param");
             }
 
-            // Get Refresh Token from cookies
-            const refreshToken = cookies['sb-refresh-token'];
+            if (!accessToken) {
+                return next(new Error("Authentication error: Access token missing. Kirim token via handshake.auth.token."));
+            }
 
-            if (!accessToken && !refreshToken) return next(new Error("Authentication error: Access token missing."));
-
-            // A. Validasi JWT Token
+            // Validasi JWT Token
             let user = null;
 
-            if (accessToken) {
-                try {
-                    const secret = process.env.ACCESS_TOKEN_SECRET || "super-secret-key-123";
-                    const decoded = jwt.verify(accessToken, secret);
-                    if (decoded && decoded.userId) {
-                        user = { id: decoded.userId };
-                    }
-                } catch (err) {
-                    console.error("❌ [Socket Auth] JWT Verification failed:", err.message);
-                    socket.emit("session_expired", {
-                        message: "Sesi Anda telah berakhir. Silakan login kembali.",
-                        reason: err.message
-                    });
+            try {
+                const secret = process.env.ACCESS_TOKEN_SECRET || "super-secret-key-123";
+                const decoded = jwt.verify(accessToken, secret);
+                if (decoded?.userId) {
+                    user = { id: decoded.userId };
                 }
+            } catch (err) {
+                console.error("❌ [Socket Auth] JWT Verification failed:", err.message);
+                socket.emit("session_expired", {
+                    message: "Sesi Anda telah berakhir. Silakan login kembali.",
+                    reason: err.message
+                });
+                return next(new Error("Authentication error: Invalid or expired token."));
             }
 
             if (!user) return next(new Error("Authentication error: Invalid or expired token."));
@@ -242,14 +226,24 @@ export const initSocket = (io) => {
 
         // ✅ [BARU] G. EVENT SIGNATURE SAVED - Memberitahu user lain saat tanda tangan disimpan
         socket.on("signature_saved", (data) => {
-            // Broadcast ke semua user di room KECUALI pengirim
-            socket.to(data.documentId).emit("signature_saved", {
+            const payload = {
                 userId: socket.user.id,
                 userName: socket.user.name,
                 profilePictureUrl: socket.user.profilePictureUrl,
                 message: `${socket.user.name} telah menandatangani dokumen!`,
                 savedAt: new Date()
-            });
+            };
+
+            // Broadcast ke document room (untuk signing page)
+            socket.to(data.documentId).emit("signature_saved", payload);
+
+            // Broadcast ke group rooms (untuk group detail page)
+            // Socket yang join group room akan menerima notifikasi ini
+            for (const room of socket.rooms) {
+                if (room.startsWith('group_')) {
+                    socket.to(room).emit("signature_saved", payload);
+                }
+            }
         });
 
         // H. EVENT CURSOR MOVE
@@ -274,6 +268,24 @@ export const initSocket = (io) => {
                 }
             } catch (error) {
                 console.error("Error joining group room:", error);
+            }
+        });
+
+        // ✅ [BARU] I2. EVENT DOCUMENT FINALIZED - Admin memberitahu semua anggota
+        socket.on("document_finalized", (data) => {
+            const gId = parseInt(data.groupId);
+            const payload = {
+                action: 'finalized',
+                title: data.title || '',
+                userId: socket.user.id,
+                userName: socket.user.name,
+                message: `${socket.user.name} telah memfinalisasi dokumen "${data.title || ''}"!`,
+            };
+            // Broadcast ke group room
+            socket.to(`group_${gId}`).emit("group_document_update", payload);
+            // Broadcast ke document room juga (untuk user di signing page)
+            if (data.documentId) {
+                socket.to(data.documentId).emit("group_document_update", payload);
             }
         });
 

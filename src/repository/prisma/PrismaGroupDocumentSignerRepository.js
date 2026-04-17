@@ -94,6 +94,25 @@ export class PrismaGroupDocumentSignerRepository {
   }
 
   /**
+   * [BARU] Menghubungkan ID tanda tangan ke signer request (tahap draft).
+   */
+  async updateSignatureId(documentId, userId, signatureGroupId) {
+    try {
+      return await this.prisma.groupDocumentSigner.updateMany({
+        where: {
+          documentId: documentId,
+          userId: userId,
+        },
+        data: {
+          signatureGroupId: signatureGroupId,
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal menghubungkan draft tanda tangan: ${err.message}`);
+    }
+  }
+
+  /**
    * Menghitung berapa orang yang BELUM tanda tangan di dokumen ini.
    */
   async countPendingSigners(documentId) {

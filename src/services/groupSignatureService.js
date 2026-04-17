@@ -47,7 +47,7 @@ export class GroupSignatureService {
         let targetId = signatureData.id;
         const existingDraft = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, document.currentVersionId);
 
-        if (existingDraft && existingDraft.status === 'draft') {
+        if (existingDraft) {
             targetId = existingDraft.id;
         }
 
@@ -66,6 +66,9 @@ export class GroupSignatureService {
         };
 
         const result = existingDraft ? await this.groupSignatureRepository.update(targetId, payload) : await this.groupSignatureRepository.create(payload);
+
+        // ✅ HUBUNGKAN: Pastikan SignerRequest di-link ke ID tanda tangan ini (Penting untuk Sinkronisasi Awal)
+        await this.groupDocumentSignerRepository.updateSignatureId(documentId, safeUserId, result.id);
 
         this._emitToGroup(document.groupId, "group_document_update", {
             action: "draft_saved",
@@ -131,10 +134,17 @@ export class GroupSignatureService {
         const existingSignature = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, currentVersionId);
         
         const payload = {
-            ...signatureData,
+            id: signatureData.id,
             userId: safeUserId,
             documentVersionId: currentVersionId,
             status: "final",
+            method: signatureData.method || "canvas",
+            signatureImageUrl: signatureData.signatureImageUrl,
+            positionX: signatureData.positionX,
+            positionY: signatureData.positionY,
+            pageNumber: signatureData.pageNumber,
+            width: signatureData.width || 0,
+            height: signatureData.height || 0,
             ipAddress: auditData.ipAddress,
             userAgent: auditData.userAgent,
             signedAt: new Date(),

@@ -205,18 +205,32 @@ export class GroupDocumentService extends BaseDocumentService {
     const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
     if (pendingCount > 0) throw CommonError.BadRequest(`Masih ada ${pendingCount} orang yang belum tanda tangan.`);
 
-    // Burn Logic
-    const allSignatures = await this.groupSignatureRepository.findAllByVersionId(document.currentVersionId);
-    if (!allSignatures?.length) throw CommonError.BadRequest("Tidak ada tanda tangan untuk dibakar.");
+    // Burn Logic - HANYA ambil yang statusnya 'final'
+    const signaturesData = await this.groupSignatureRepository.findAllByVersionId(document.currentVersionId);
+    const allSignatures = (signaturesData || []).filter(sig => sig.status === 'final');
+    
+    if (!allSignatures?.length) throw CommonError.BadRequest("Tidak ada tanda tangan final untuk dibakar.");
 
-    const signaturesPayload = allSignatures.map(sig => ({
+    // Gunakan Map untuk memastikan hanya ada 1 tanda tangan per User (Pencegahan Duplikasi Ekstra)
+    const uniqueSignaturesMap = new Map();
+    allSignatures.forEach(sig => {
+      uniqueSignaturesMap.set(String(sig.signerId), sig);
+    });
+
+    const finalSignatures = Array.from(uniqueSignaturesMap.values());
+
+    const signaturesPayload = finalSignatures.map(sig => ({
       ...sig,
       signerName: sig.signer?.name || "Unknown",
       signerEmail: sig.signer?.email || "-",
     }));
 
-    const verificationUrl = `${process.env.VERIFICATION_URL || "http://localhost:5173"}/verify/${allSignatures[0].id}`;
+    const verificationUrl = `${(process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "")}/verify/${allSignatures[0].id}`;
     
+    console.log("[GroupDocumentService] Finalize - signaturesPayload:", signaturesPayload.length, "signatures");
+    console.log("[GroupDocumentService] Finalize - verificationUrl:", verificationUrl);
+    console.log("[GroupDocumentService] Finalize - sample signer:", signaturesPayload[0]?.signerName, signaturesPayload[0]?.signerEmail);
+
     const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(
       document.currentVersionId, 
       signaturesPayload, 
@@ -254,6 +268,7 @@ export class GroupDocumentService extends BaseDocumentService {
 
   /**
    * Menghapus dokumen grup.
+   * Dipastikan aman dari error P2025 circular reference.
    */
   async deleteGroupDocument(documentId, userId) {
     const document = await this.documentRepository.findByIdSimple(documentId);
@@ -261,14 +276,18 @@ export class GroupDocumentService extends BaseDocumentService {
 
     await this._verifyAccess(document, userId);
 
-    // 1. Break circular reference (currentVersionId → null)
+    // 1. Ambil semua URL versi sebelum dihapus dari DB untuk cleanup storage
+    const allVersions = await this.versionRepository.findUrlsByDocumentId(documentId);
+    
+    // 2. Putus hubungan currentVersionId (Break circular reference)
+    // Gunakan update aman agar tidak crash jika record sedang bertransisi
     await this.documentRepository.update(documentId, { currentVersionId: null });
 
-    // 2. Hapus semua file fisik dari storage
-    const allVersions = await this.versionRepository.findUrlsByDocumentId(documentId);
+    // 3. Cleanup storage fisik (diluar transaksi agar tidak lambat)
     await Promise.all(allVersions.map(v => v.url && this.fileStorage.deleteFile(v.url)));
 
-    // 3. Hapus record dokumen dari DB (cascade delete versions, signatures, dll)
+    // 4. Hapus record dokumen utama
+    // Cascade delete akan menangani Record Version, Signers, Signatures dll di DB
     await this.documentRepository.deleteById(documentId);
 
     this._emitToGroup(document.groupId, "group_document_update", {

@@ -1,5 +1,6 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
+import { formatAvatarUrl } from "../utils/urlHelper.js";
 import GroupError from "../errors/GroupError.js";
 
 /**
@@ -53,6 +54,36 @@ export const createGroupController = (groupService) => {
       const userId = req.user?.id;
 
       const group = await groupService.getGroupById(groupId, userId);
+
+      // Normalisasi profilePictureUrl untuk seluruh anggota
+      if (group.members) {
+        group.members = group.members.map(member => {
+          if (member.user) {
+            member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
+          }
+          return member;
+        });
+      }
+
+      // Normalisasi untuk admin
+      if (group.admin) {
+        group.admin.profilePictureUrl = formatAvatarUrl(group.admin.profilePictureUrl);
+      }
+
+      // Normalisasi untuk penanda tangan di masing-masing dokumen
+      if (group.documents) {
+        group.documents = group.documents.map(doc => {
+          if (doc.signerRequests) {
+            doc.signerRequests = doc.signerRequests.map(req => {
+              if (req.user) {
+                req.user.profilePictureUrl = formatAvatarUrl(req.user.profilePictureUrl);
+              }
+              return req;
+            });
+          }
+          return doc;
+        });
+      }
 
       return sendSuccess(res, "Detail grup berhasil diambil.", group);
     }),
@@ -118,6 +149,11 @@ export const createGroupController = (groupService) => {
       if (!token) throw GroupError.BadRequest("Token undangan wajib diisi.");
 
       const newMember = await groupService.acceptInvitation(token, userId);
+
+      // Normalisasi foto profil member baru
+      if (newMember?.user) {
+        newMember.user.profilePictureUrl = formatAvatarUrl(newMember.user.profilePictureUrl);
+      }
 
       return sendSuccess(res, "Berhasil bergabung dengan grup.", newMember, 201);
     }),

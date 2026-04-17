@@ -111,11 +111,12 @@ export class PDFService {
         finalWidth = finalHeight * imgRatio;
       }
 
-      const xPadding = (boxWidth - finalWidth) / 2;
-      const yPadding = (boxHeight - finalHeight) / 2;
+      // ✅ FIX: Centering gambar di dalam box (match frontend object-contain + flex center)
+      const offsetX = (boxWidth - finalWidth) / 2;
+      const offsetY = (boxHeight - finalHeight) / 2;
 
-      const x = sig.positionX * pw + xPadding;
-      const y_from_top = sig.positionY * ph + yPadding;
+      const x = sig.positionX * pw + offsetX;
+      const y_from_top = sig.positionY * ph + offsetY;
       const y = ph - y_from_top - finalHeight;
 
       createLockedStampAnnotation(pdfDoc, page, sig.embeddedImage, x, y, finalWidth, finalHeight);
@@ -123,7 +124,9 @@ export class PDFService {
 
     // 4. [BARU] GENERATE HALAMAN AUDIT TRAIL
     let accessCode = null;
+    console.log("[PDFService] Audit Trail Check:", { displayQrCode: options.displayQrCode, verificationUrl: options.verificationUrl, signatureCount: signaturesToEmbed.length });
     if (options.displayQrCode && options.verificationUrl) {
+      console.log("[PDFService] ✅ Generating Audit Trail page...");
       accessCode = crypto.randomBytes(3).toString("hex").toUpperCase();
 
       // Buat halaman baru di akhir
@@ -169,7 +172,7 @@ export class PDFService {
 
         yPos -= qrSize + 40; // Geser cursor ke bawah QR
       } catch (err) {
-        console.error("Gagal render QR Audit:", err);
+        console.error("[PDFService] ❌ Gagal render QR Audit:", err.message, "URL:", options.verificationUrl);
       }
 
       // TABEL LOG SIGNATURE
