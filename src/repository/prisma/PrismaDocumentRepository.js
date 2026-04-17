@@ -1,6 +1,8 @@
 /**
  * @description Implementasi Repository untuk model 'Document' menggunakan Prisma.
  */
+import CommonError from "../../errors/CommonError.js";
+
 export class PrismaDocumentRepository {
   constructor(prisma) {
     this.prisma = prisma;
@@ -16,11 +18,14 @@ export class PrismaDocumentRepository {
    */
   async createWithFirstVersion(userId, title, url, hash, type = "General") {
     return this.prisma.$transaction(async (tx) => {
+      const initialStatus = type === "General" ? "pending" : "draft";
+
       const document = await tx.document.create({
         data: {
           userId,
           title,
           type: type,
+          status: initialStatus,
         },
       });
 
@@ -46,50 +51,71 @@ export class PrismaDocumentRepository {
   }
 
   /**
-   * @description Mengambil semua dokumen milik user, beserta detail versi terkininya DAN tanda tangannya.
+   * @description Mengambil semua dokumen milik user, beserta detail versi terkininya DAN tanda tangannya (dengan paginasi).
    */
-  async findAllByUserId(userId, search = "") {
+  async findAllByUserId(userId, search = "", page = 1, limit = 10, status = "") {
+    const skip = (page - 1) * limit;
+
     const searchFilter = search
         ? {
           OR: [{ title: { contains: search, mode: "insensitive" } }, { type: { contains: search, mode: "insensitive" } }],
         }
         : {};
 
-    return this.prisma.document.findMany({
-      where: {
-        AND: [
-          {
-            OR: [{ userId: userId }, { group: { members: { some: { userId: userId } } } }],
-          },
-          searchFilter,
-        ],
-      },
-      include: {
-        signerRequests: {
-          where: { userId: userId },
-          select: { status: true },
+    const statusFilter = status ? { status: status } : {};
+
+    const whereClause = {
+      AND: [
+        {
+          OR: [
+            { userId: userId }, 
+            { group: { members: { some: { userId: userId } } } },
+            { signerRequests: { some: { userId: userId } } }
+          ],
         },
-        currentVersion: {
-          include: {
-            signaturesPersonal: { where: { signatureImageUrl: { not: "" } } },
-            signaturesGroup: { where: { signatureImageUrl: { not: "" } }, orderBy: { signedAt: "asc" } },
-            packages: { include: { signatures: true, package: true } },
+        { type: { not: "PackageItem" } },
+        searchFilter,
+        statusFilter,
+      ],
+    };
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.document.findMany({
+        where: whereClause,
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          type: true,
+          createdAt: true,
+          userId: true,
+          signerRequests: {
+            where: { userId: userId },
+            select: { status: true },
           },
-        },
-        group: {
-          select: {
-            id: true,
-            name: true,
-            adminId: true, // <--- PENTING: Untuk cek admin
-            members: {     // <--- PENTING: Untuk cek role member user ini
-              where: { userId: userId },
-              select: { role: true }
+          group: {
+            select: {
+              id: true,
+              name: true,
             }
-          }
+          },
         },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      }),
+      this.prisma.document.count({ where: whereClause })
+    ]);
+
+    return {
+      data,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit)
+      }
+    };
   }
 
   async findById(documentId, userId) {
@@ -107,6 +133,15 @@ export class PrismaDocumentRepository {
           },
         },
         signerRequests: { include: { user: true } },
+        versions: {
+          select: {
+            id: true,
+            signaturesPersonal: {
+              where: { signerId: userId },
+              select: { id: true }
+            }
+          }
+        },
         currentVersion: {
           include: {
             signaturesPersonal: true,
@@ -118,7 +153,16 @@ export class PrismaDocumentRepository {
               },
               orderBy: { signedAt: "asc" },
             },
-            packages: true,
+            packages: {
+              include: {
+                package: {
+                  select: { userId: true }
+                },
+                signatures: {
+                  where: { signerId: userId }
+                }
+              }
+            },
           },
         },
       },
@@ -126,20 +170,36 @@ export class PrismaDocumentRepository {
 
     if (!doc) return null;
 
+    const sUserId = String(userId);
+    const isOwner = String(doc.userId) === sUserId;
     const isMember = doc.group && doc.group.members.length > 0;
-    if (doc.userId === userId) return doc;
-    if (isMember) return doc;
+    const isGroupSigner = doc.signerRequests && doc.signerRequests.some(req => String(req.userId) === sUserId);
+    
+    // Personal Signer check (Deep: Check across ALL versions)
+    const isPersonalSigner = doc.versions?.some(v => v.signaturesPersonal?.length > 0);
+    
+    // Package Signer check (Full: Signer OR Package Owner)
+    const isPackageSigner = doc.currentVersion?.packages?.some(pkgDoc => 
+      (pkgDoc.package && String(pkgDoc.package.userId) === sUserId) || 
+      (pkgDoc.signatures && pkgDoc.signatures.length > 0)
+    );
+
+    const isAuthorized = isOwner || isMember || isGroupSigner || isPersonalSigner || isPackageSigner;
+    
+    if (process.env.NODE_ENV !== "production") {
+      console.log(`[AuthDebug] User ${sUserId} Access to ${documentId}:`, {
+        isOwner, isMember, isGroupSigner, isPersonalSigner, isPackageSigner, isAuthorized
+      });
+    }
+
+    if (isAuthorized) return doc;
 
     return null;
   }
 
   /**
    * @description Membuat Dokumen Grup + Versi + Daftar Penanda Tangan (Transaction).
-   * Ini adalah inti inisialisasi Group Signing.
-   */
-  /**
-   * @description Membuat Dokumen Grup + Versi + Daftar Penanda Tangan (Transaction).
-   * [FIXED] Status otomatis jadi PENDING jika ada signer.
+   * Ini adalah inti inisialisasi Group Signing. Status otomatis jadi PENDING jika ada signer.
    */
   async createGroupDocument(userId, groupId, title, url, hash, signerUserIds) {
     return this.prisma.$transaction(async (tx) => {
@@ -186,7 +246,7 @@ export class PrismaDocumentRepository {
 
   /**
    * @description Memperbarui data pada tabel Dokumen (misal: title atau currentVersionId).
-   * [PERBAIKAN]: Fungsi ini sekarang menangani pembaruan relasi 'currentVersion'.
+   * Ditambahkan pengecekan keberadaan ID untuk menghindari P2025.
    */
   async update(documentId, dataToUpdate) {
     const { currentVersionId, ...otherData } = dataToUpdate;
@@ -195,21 +255,30 @@ export class PrismaDocumentRepository {
       ...otherData,
     };
 
-    if (currentVersionId) {
-      finalData.currentVersion = {
-        connect: {
-          id: currentVersionId,
-        },
-      };
+    if (currentVersionId !== undefined) {
+      if (currentVersionId === null) {
+        // Hanya lakukan disconnect jika record memang ada (cegah P2025)
+        finalData.currentVersion = { disconnect: true };
+      } else {
+        finalData.currentVersion = {
+          connect: { id: currentVersionId },
+        };
+      }
     }
 
-    return this.prisma.document.update({
-      where: { id: documentId },
-      data: finalData,
-      include: {
-        currentVersion: true,
-      },
-    });
+    try {
+      return await this.prisma.document.update({
+        where: { id: documentId },
+        data: finalData,
+        include: {
+          currentVersion: true,
+        },
+      });
+    } catch (err) {
+      // Jika record sedang dihapus atau sudah hilang, abaikan dengan aman
+      if (err.code === "P2025") return null;
+      throw err;
+    }
   }
 
   /**
@@ -247,10 +316,11 @@ export class PrismaDocumentRepository {
   }
 
   /**
-   * [UPDATE/PASTIKAN] Menghapus dokumen murni berdasarkan ID.
+   * [UPDATE] Menghapus dokumen murni berdasarkan ID.
+   * Menggunakan deleteMany agar tidak throw error P2025 jika record sudah hilang.
    */
   async deleteById(documentId) {
-    return this.prisma.document.delete({
+    return this.prisma.document.deleteMany({
       where: { id: documentId },
     });
   }

@@ -34,12 +34,20 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
+  /**
+   * Cek duplikasi hash HANYA di dokumen personal (bukan PackageItem/Group).
+   * Ini memungkinkan file yang sama diupload ke personal, package, dan group secara independen.
+   */
   async findByUserAndHash(userId, hash) {
     try {
       return await this.prisma.documentVersion.findFirst({
         where: {
           hash: hash,
-          document: { userId: userId },
+          document: {
+            userId: userId,
+            groupId: null,              // Bukan dokumen grup
+            type: { not: "PackageItem" }, // Bukan dokumen dalam paket
+          },
         },
         include: { document: true },
       });
@@ -48,56 +56,17 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
-  async findByGroupAndHash(groupId, hash) {
-    try {
-      return await this.prisma.documentVersion.findFirst({
-        where: {
-          hash: hash,
-          document: { groupId: groupId },
-        },
-        include: { document: true },
-      });
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mengecek duplikasi dokumen grup: ${err.message}`);
-    }
-  }
-
   /**
-   * Lightweight version lookup - only essential fields, no heavy includes
-   * Use this when you don't need signature/package relations
+   * Mencari satu versi dokumen berdasarkan kriteria kustom.
+   * Digunakan oleh GroupDocumentService untuk cek duplikasi hash per grup.
+   * @param {object} query - Objek query Prisma findFirst (misal: { where: { ... } }).
+   * @returns {Promise<object|null>}
    */
-  async findByIdSimple(versionId) {
+  async findFirst(query) {
     try {
-      const version = await this.prisma.documentVersion.findUnique({
-        where: { id: versionId },
-        select: {
-          id: true,
-          documentId: true,
-          url: true,
-          hash: true,
-          signedFileHash: true,
-          createdAt: true,
-        },
-      });
-      return version;
+      return await this.prisma.documentVersion.findFirst(query);
     } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mengambil versi dokumen: ${err.message}`);
-    }
-  }
-
-  /**
-   * Get the first (oldest) version ID of a document - optimized for rollback checks
-   */
-  async findFirstVersionId(documentId) {
-    try {
-      const first = await this.prisma.documentVersion.findFirst({
-        where: { documentId },
-        orderBy: { createdAt: "asc" },
-        select: { id: true },
-      });
-      return first?.id || null;
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mengambil versi pertama: ${err.message}`);
+      throw CommonError.DatabaseError(`Gagal mencari versi dokumen: ${err.message}`);
     }
   }
 
@@ -156,6 +125,23 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
+  /**
+   * Mengambil HANYA field URL dari semua versi dokumen.
+   * Sangat optimal untuk keperluan penghapusan massal file fisik.
+   * @param {string} documentId 
+   * @returns {Promise<Array<{url: string}>>}
+   */
+  async findUrlsByDocumentId(documentId) {
+    try {
+      return await this.prisma.documentVersion.findMany({
+        where: { documentId },
+        select: { url: true },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil URL versi dokumen: ${err.message}`);
+    }
+  }
+
   async update(versionId, data) {
     try {
       return await this.prisma.documentVersion.update({
@@ -178,8 +164,6 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
-  // PrismaVersionRepository.js
-
   async deleteById(versionId) {
     try {
       const versionToDelete = await this.prisma.documentVersion.findUnique({
@@ -191,25 +175,12 @@ export class PrismaVersionRepository extends VersionRepository {
         throw CommonError.NotFound("Versi dokumen tidak ditemukan.");
       }
 
-      // --- [LOGIKA BARU DIMULAI DISINI] ---
-
-      // 1. Ambil ID versi pertama (terlama)
-      const firstVersionId = await this.findFirstVersionId(versionToDelete.documentId);
-
-      // 2. Cek apakah versi yang mau dihapus adalah versi pertama?
-      if (firstVersionId === versionId) {
-        throw CommonError.BadRequest("DILARANG: Versi pertama (Original) tidak boleh dihapus demi integritas riwayat dokumen.");
-      }
-
-      // --- [LOGIKA BARU SELESAI] ---
-
-      // (Logika lama: Cek jumlah total versi agar tidak kosong)
       const totalVersions = await this.prisma.documentVersion.count({
         where: { documentId: versionToDelete.documentId },
       });
 
       if (totalVersions <= 1) {
-        throw CommonError.BadRequest("Anda tidak dapat menghapus satu-satunya versi yang tersisa.");
+        throw CommonError.BadRequest("Anda tidak dapat menghapus versi asli (satu-satunya). Silakan hapus dokumen secara keseluruhan jika ingin menghapusnya.");
       }
 
       return await this.prisma.documentVersion.delete({

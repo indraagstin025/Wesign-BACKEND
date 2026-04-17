@@ -1,5 +1,6 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import CommonError from "../errors/CommonError.js";
+import { sendSuccess } from "../utils/responseHelper.js";
 
 /**
  * Membuat instance DashboardController.
@@ -28,7 +29,6 @@ export const createDashboardController = (dashboardService) => {
      * @error {500} Server error
      */
     getSummary: asyncHandler(async (req, res) => {
-      // Pastikan user terautentikasi (biasanya dihandle middleware, tapi double check aman)
       const userId = req.user?.id;
 
       if (!userId) {
@@ -38,12 +38,8 @@ export const createDashboardController = (dashboardService) => {
       // Panggil Service
       const summary = await dashboardService.getDashboardSummary(userId);
 
-      // Kirim Response Standar
-      res.status(200).json({
-        success: true, // Mengikuti pola AuthController (success: true)
-        message: "Data dashboard berhasil dimuat.",
-        data: summary,
-      });
+      // Kirim Response menggunakan helper standar
+      return sendSuccess(res, "Data dashboard berhasil dimuat.", summary);
     }),
   };
 };

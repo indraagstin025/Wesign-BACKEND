@@ -55,9 +55,10 @@ describe("DashboardController", () => {
       // 2. Pastikan Response Status 200
       expect(res.status).toHaveBeenCalledWith(200);
 
-      // 3. Pastikan format JSON response sesuai standar
+      // 3. Pastikan format JSON response sesuai standar helper (termasuk status: "success")
       expect(res.json).toHaveBeenCalledWith({
         success: true,
+        status: "success",
         message: "Data dashboard berhasil dimuat.",
         data: mockSummaryData,
       });

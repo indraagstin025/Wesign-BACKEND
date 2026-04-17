@@ -88,7 +88,8 @@ export class PrismaGroupRepository extends GroupRepository {
               currentVersion: true,
               signerRequests: {
                 include: {
-                  user: { select: { id: true, name: true } },
+                  user: { select: { id: true, name: true, profilePictureUrl: true } },
+                  signatureGroup: true, // <--- SANGAT PENTING: Untuk mendapatkan koordinat X, Y, W, H
                 },
               },
             },

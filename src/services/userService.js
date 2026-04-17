@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import UserError from "../errors/UserError.js";
 import CommonError from "../errors/CommonError.js";
+import { DOCUMENT_LIMITS, USER_QUOTAS } from "../config/constants.js";
 
 export class UserService {
   constructor(userRepository, fileStorage) {
@@ -12,29 +13,35 @@ export class UserService {
   }
 
   /**
+   * [BARU] Mendapatkan data user berdasarkan ID.
+   * Digunakan sebagai facade untuk repository agar service lain tidak mengakses repo langsung.
+   * @param {string} userId
+   */
+  async findById(userId) {
+    return await this.userRepository.findById(userId);
+  }
+
+  /**
    * [BARU] Helper Centralized untuk cek status Premium.
    * Method ini akan dipanggil oleh service lain (Document/Group/Package)
    * untuk menentukan limitasi fitur.
-   * * @param {string} userId
+   * @param {string} userId
+   * @param {Object} [user=null] - Objek user opsional jika sudah di-fetch sebelumnya.
    * @returns {Promise<boolean>} true jika PREMIUM dan BELUM EXPIRED.
    */
-  async isUserPremium(userId) {
-    const user = await this.userRepository.findById(userId);
+  async isUserPremium(userId, user = null) {
+    const userData = user || (await this.userRepository.findById(userId));
 
-    if (!user) return false;
+    if (!userData) return false;
 
-    if (user.userStatus !== "PREMIUM") return false;
+    if (userData.userStatus !== "PREMIUM") return false;
 
-    if (!user.premiumUntil) return false;
+    if (!userData.premiumUntil) return false;
 
     const now = new Date();
-    const premiumUntil = new Date(user.premiumUntil);
+    const premiumUntil = new Date(userData.premiumUntil);
 
-    if (now > premiumUntil) {
-      return false;
-    }
-
-    return true;
+    return now <= premiumUntil;
   }
 
   /**
@@ -197,19 +204,23 @@ export class UserService {
     const user = await this.userRepository.findById(userId);
     if (!user) throw UserError.NotFound();
 
-    const isPremium = await this.isUserPremium(userId);
+    const isPremium = await this.isUserPremium(userId, user);
 
     const limits = {
-      maxFileSize: isPremium ? 50 * 1024 * 1024 : 10 * 1024 * 1024,
+      maxFileSize: isPremium ? DOCUMENT_LIMITS.MAX_FILE_SIZE_PREMIUM : DOCUMENT_LIMITS.MAX_FILE_SIZE_FREE,
       maxFileSizeLabel: isPremium ? "50 MB" : "10 MB",
-      maxVersionsPerDocument: isPremium ? 20 : 5,
-      maxOwnedGroups: isPremium ? 10 : 1,
-      maxMembersPerGroup: isPremium ? 999 : 5,
-      maxDocsPerGroup: isPremium ? 100 : 10,
-      maxDocsPerPackage: isPremium ? 20 : 3,
+      maxVersionsPerDocument: isPremium ? DOCUMENT_LIMITS.MAX_VERSION_LIMIT_PREMIUM : DOCUMENT_LIMITS.MAX_VERSION_LIMIT_FREE,
+      maxOwnedGroups: isPremium ? USER_QUOTAS.MAX_OWNED_GROUPS_PREMIUM : USER_QUOTAS.MAX_OWNED_GROUPS_FREE,
+      maxMembersPerGroup: isPremium ? USER_QUOTAS.MAX_MEMBERS_PER_GROUP_PREMIUM : USER_QUOTAS.MAX_MEMBERS_PER_GROUP_FREE,
+      maxDocsPerGroup: isPremium ? USER_QUOTAS.MAX_DOCS_PER_GROUP_PREMIUM : USER_QUOTAS.MAX_DOCS_PER_GROUP_FREE,
+      maxDocsPerPackage: isPremium ? DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_PREMIUM : DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE,
+      maxPersonalDocs: isPremium ? USER_QUOTAS.MAX_PERSONAL_DOCS_PREMIUM : USER_QUOTAS.MAX_PERSONAL_DOCS_FREE,
     };
 
     const usage = await this.userRepository.getUserUsageStats(userId);
+
+    const ownedGroupsCount = usage.ownedGroupsCount || 0;
+    const personalDocsCount = usage.personalDocsCount || 0;
 
     return {
       userStatus: user.userStatus,
@@ -217,12 +228,13 @@ export class UserService {
       isPremiumActive: isPremium,
       limits,
       usage: {
-        ownedGroups: usage.ownedGroupsCount || 0,
-        totalPersonalDocuments: usage.personalDocsCount || 0,
+        ownedGroups: ownedGroupsCount,
+        totalPersonalDocuments: personalDocsCount,
       },
 
       quotaPercentages: {
-        ownedGroups: Math.round(((usage.ownedGroupsCount || 0) / limits.maxOwnedGroups) * 100),
+        ownedGroups: Math.round((ownedGroupsCount / limits.maxOwnedGroups) * 100),
+        personalDocuments: Math.round((personalDocsCount / limits.maxPersonalDocs) * 100),
       },
     };
   }

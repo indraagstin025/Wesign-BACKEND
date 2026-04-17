@@ -58,17 +58,19 @@ class GroupError extends BaseError {
     return new GroupError("ALREADY_MEMBER", 409, message);
   }
   /**
-   * @description Error jika judul dokumen kembar di dalam grup.
+   * @description Error ketika file yang sama persis sudah ada di grup.
+   * @param {string} message - Pesan spesifik.
    */
-  static DuplicateTitle(message = "Nama dokumen sudah digunakan di grup ini.") {
-    return new GroupError("DUPLICATE_TITLE", 400, message);
+  static DuplicateFile(message = "File ini sudah ada di grup ini.") {
+    return new GroupError("DUPLICATE_FILE", 400, message);
   }
 
   /**
-   * @description Error jika file fisik kembar (hash sama) di dalam grup.
+   * @description Error ketika judul dokumen sudah digunakan di grup.
+   * @param {string} message - Pesan spesifik.
    */
-  static DuplicateFile(message = "File ini sudah ada di dalam grup (Duplikat).") {
-    return new GroupError("DUPLICATE_FILE", 400, message);
+  static DuplicateTitle(message = "Judul dokumen sudah digunakan di grup ini.") {
+    return new GroupError("DUPLICATE_TITLE", 400, message);
   }
 }
 

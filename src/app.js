@@ -10,14 +10,14 @@ import { Server } from "socket.io";
 import "dotenv/config";
 import cors from "cors";
 import morgan from "morgan";
-import cookieParser from "cookie-parser";
+// cookieParser removed — Auth sekarang sepenuhnya via Bearer token (localStorage)
 import { PrismaClient } from "@prisma/client";
 import swaggerUi from "swagger-ui-express";
 import swaggerJsdoc from "swagger-jsdoc";
 import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger } from "./middleware/trafficLogger.js";
 import logger from "./utils/logger.js";
-import { supabase, supabaseBucket } from "./config/supabaseClient.js";
+import { supabaseBucket } from "./config/supabaseAdmin.js";
 import FileStorage from "./repository/interface/FileStorage.js";
 import errorHandler from "./middleware/errorHandler.js";
 import AuthError from "./errors/AuthError.js";
@@ -30,7 +30,7 @@ import { PrismaDocumentRepository } from "./repository/prisma/PrismaDocumentRepo
 import { PrismaVersionRepository } from "./repository/prisma/PrismaVersionRepository.js";
 import { PrismaSignatureRepository } from "./repository/prisma/PrismaSignatureRepository.js";
 import { PrismaDashboardRepository } from "./repository/prisma/PrismaDashboardRepository.js";
-import SupabaseAuthRepository from "./repository/supabase/SupabaseAuthRepository.js";
+import PrismaAuthRepository from "./repository/prisma/PrismaAuthRepository.js";
 import SupabaseFileStorage from "./repository/supabase/SupabaseFileStorage.js";
 
 import { PrismaGroupRepository } from "./repository/prisma/PrismaGroupRepository.js";
@@ -55,7 +55,10 @@ import { HistoryService } from "./services/historyService.js";
 import { AuditService } from "./services/auditService.js";
 import { aiService } from "./services/aiService.js";
 import { GroupSignatureService } from "./services/groupSignatureService.js";
+import { GroupDocumentService } from "./services/groupDocumentService.js";
+import { NotificationService } from "./services/notificationService.js";
 import { PaymentService } from "./services/paymentService.js";
+import { VerificationService } from "./services/verificationService.js";
 
 import { createAuthController } from "./controllers/authController.js";
 import { createUserController } from "./controllers/userController.js";
@@ -66,6 +69,7 @@ import { createGroupController } from "./controllers/groupController.js";
 import { createPackageController } from "./controllers/packageController.js";
 import { createDashboardController } from "./controllers/dashboardController.js";
 import { createHistoryController } from "./controllers/historyController.js";
+import { createGroupDocumentController } from "./controllers/groupDocumentController.js";
 import { createGroupSignatureController } from "./controllers/groupSignatureController.js";
 import { createPaymentController } from "./controllers/paymentController.js";
 
@@ -84,6 +88,9 @@ import createPaymentRoutes from "./routes/paymentRoutes.js";
 // Cron Jobs
 import { initAllCronJobs } from "./cron/index.js";
 
+import { securityMiddleware, requestFingerprint } from "./middleware/securityMiddleware.js";
+import { csrfValidation } from "./middleware/csrfMiddleware.js";
+
 /**
  * Inisialisasi aplikasi dan Prisma Client
  */
@@ -92,22 +99,42 @@ const app = express();
 // [PENTING] Trust Proxy ditaruh paling atas agar mendeteksi HTTPS dari Railway/Cloudflare
 app.set("trust proxy", 1);
 
+app.use(securityMiddleware);
+app.use(requestFingerprint);
+
 const httpServer = createServer(app);
 const prisma = new PrismaClient();
 
 /**
  * Konfigurasi CORS
  */
-const allowedOrigins = [
-  "https://www.moodvis.my.id",
-  "https://moodvis.my.id",
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://localhost:5175",
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-  
-];
+const allowedOrigins = ["https://www.moodvis.my.id", "https://moodvis.my.id", "http://localhost:5173", "http://localhost:5174", "http://localhost:4173", "http://localhost:3000", "http://127.0.0.1:3000"];
+
+// ============================================================
+// Chrome Private Network Access Support
+// ============================================================
+// Chrome blocks public websites from accessing private IPs (192.168.x.x, 10.x.x.x, 127.0.0.1)
+// This middleware handles the preflight request for Private Network Access
+// This middleware handles the preflight request for Private Network Access
+app.use((req, res, next) => {
+  // Handle Chrome's Private Network Access preflight
+  if (req.method === "OPTIONS") {
+    const requestPrivateNetwork = req.headers["access-control-request-private-network"];
+    if (requestPrivateNetwork === "true") {
+      res.setHeader("Access-Control-Allow-Private-Network", "true");
+      // ✅ [FIX] Explicitly set Origin for PNA requests to avoid CORS blunders
+      const origin = req.headers.origin;
+      if (origin && allowedOrigins.includes(origin)) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-CSRF-Token, Set-Cookie");
+        // Stop here for PNA OPTIONS to prevent double-handling
+        return res.status(204).end();
+      }
+    }
+  }
+  next();
+});
 
 const corsOptions = {
   origin: (origin, callback) => {
@@ -117,8 +144,8 @@ const corsOptions = {
     if (allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      console.log("Blocked by CORS:", origin); // Log jika ada yg kena blok
-      callback(new Error("Not allowed by CORS"));
+      console.warn(`[CORS Blocked] Origin: ${origin} not in allowed list.`);
+      callback(null, false); // Return false instead of Error to avoid crashing
     }
   },
   credentials: true, // ✅ PENTING: Allow credentials (cookies, auth headers)
@@ -127,13 +154,11 @@ const corsOptions = {
     "Content-Type",
     "Authorization",
     "X-Requested-With",
+    "X-CSRF-Token", // ✅ PENTING: Allow CSRF token header dari frontend
     "Accept",
     "Cache-Control",
-    "Set-Cookie", // ✅ PENTING: Allow Set-Cookie header
-    "Cookie", // ✅ PENTING: Allow Cookie header
   ],
   exposedHeaders: [
-    "Set-Cookie", // ✅ PENTING: Expose Set-Cookie header ke frontend
     "X-Total-Count", // Pagination metadata
     "X-Page-Count",
   ],
@@ -144,11 +169,25 @@ const corsOptions = {
 const io = new Server(httpServer, {
   path: "/socket.io/",
   cors: {
-    origin: allowedOrigins,
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        console.warn("[Socket CORS] Blocked origin:", origin);
+        callback(null, false);
+      }
+    },
     methods: ["GET", "POST"],
+    allowedHeaders: ["content-type", "authorization", "x-requested-with"],
     credentials: true,
   },
   transports: ["websocket", "polling"],
+  // ✅ Heartbeat configuration to reduce false disconnects
+  pingTimeout: 30000, // 30 seconds (default: 20s) - Time to wait for pong response
+  pingInterval: 35000, // 35 seconds (default: 25s) - Interval between ping packets
+  // Longer timeout prevents false disconnects during:
+  // - Temporary network latency, browser tab backgrounded, mobile network transitions
 });
 
 initSocket(io);
@@ -166,8 +205,8 @@ app.use(morgan(":method :url :status :res[content-length] - :response-time ms", 
 /**
  * Body Parser
  */
-app.use(express.json({ limit: "100mb" }));
-app.use(express.urlencoded({ extended: true, limit: "100mb" }));
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 /**
  * ======================================================
@@ -184,24 +223,20 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
-app.use(cookieParser());
-app.use((req, res, next) => {
-  if (req.path.startsWith("/api") || req.path.startsWith("/socket.io")) {
-    if (req.cookies && Object.keys(req.cookies).length > 0) {
-      console.log("✅ Cookies Diterima:", Object.keys(req.cookies));
-    } else {
-      console.log("❌ TIDAK ADA COOKIES YANG DITERIMA");
-    }
-  }
-  next();
-});
+// cookieParser removed — Auth sepenuhnya via Bearer token + CSRF via X-CSRF-Token header
 
 app.use(trafficLogger);
 
 /**
+ * [PENTING] CSRF Validation Middleware
+ * Diletakkan SETELAH body parser agar FormData sudah ter-parse
+ */
+app.use(csrfValidation);
+
+/**
  * Dependency Injection (Repositories + Services + Controllers)
  */
-const authRepository = new SupabaseAuthRepository(supabase, prisma);
+const authRepository = new PrismaAuthRepository(prisma);
 const adminRepository = new PrismaAdminRepository(prisma);
 const userRepository = new PrismaUserRepository(prisma);
 const documentRepository = new PrismaDocumentRepository(prisma);
@@ -225,41 +260,50 @@ const auditService = new AuditService(auditRepository);
 const adminService = new AdminService(adminRepository, auditService);
 const historyService = new HistoryService(historyRepository);
 const userService = new UserService(userRepository, avatarStorage);
+const notificationService = new NotificationService(userRepository);
 
 const pdfService = new PDFService(versionRepository, signatureRepository, fileStorage);
 
 const signatureService = new SignatureService(signatureRepository, documentRepository, versionRepository, pdfService, auditService, userService);
 
-const groupSignatureService = new GroupSignatureService(prismaGroupSignatureRepository, groupDocumentSignerRepository, documentRepository, versionRepository, groupMemberRepository, pdfService, auditService);
+const groupSignatureService = new GroupSignatureService(prismaGroupSignatureRepository, groupDocumentSignerRepository, documentRepository, versionRepository, groupMemberRepository, auditService, io, notificationService);
 
-const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, pdfService, groupMemberRepository, groupDocumentSignerRepository, aiService, prismaGroupSignatureRepository, userService);
-const groupService = new GroupService(
-  groupRepository,
-  groupMemberRepository,
-  groupInvitationRepository,
+const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService);
+const groupDocumentService = new GroupDocumentService(
   documentRepository,
-  fileStorage,
-  groupDocumentSignerRepository,
   versionRepository,
-  pdfService,
+  groupMemberRepository,
+  groupDocumentSignerRepository,
   prismaGroupSignatureRepository,
+  fileStorage,
+  userService,
+  pdfService,
+  notificationService,
   io,
-  userService
 );
 
-const packageService = new PackageService(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService);
+const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService);
+
+const packageService = new PackageService(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService, fileStorage);
+
+const verificationService = new VerificationService({
+  PERSONAL: signatureRepository,
+  GROUP: prismaGroupSignatureRepository,
+  PACKAGE: packageRepository,
+});
 
 const paymentService = new PaymentService();
 
 /**
  * Controllers
  */
-const authController = createAuthController(authService, { AuthError, CommonError });
+const authController = createAuthController(authService);
 const userController = createUserController(userService);
 const adminController = createAdminController(adminService);
-const documentController = createDocumentController(documentService, signatureRepository, fileStorage);
-const groupSignatureController = createGroupSignatureController(groupSignatureService, groupService);
-const signatureController = createSignatureController(documentService, signatureService, packageService, groupSignatureService);
+const documentController = createDocumentController(documentService, signatureRepository, fileStorage, io);
+const groupDocumentController = createGroupDocumentController(groupDocumentService, io);
+const groupSignatureController = createGroupSignatureController(groupSignatureService, groupDocumentService, io);
+const signatureController = createSignatureController(signatureService, verificationService);
 const groupController = createGroupController(groupService);
 const packageController = createPackageController(packageService);
 const dashboardController = createDashboardController(dashboardService);
@@ -283,7 +327,7 @@ app.use(
     customCss: `.swagger-ui .topbar { display: none }
               .swagger-ui .model-box { box-shadow: 0 0 20px rgba(0, 0, 0, 0.3); }`,
     customSiteTitle: "DigiSign API Documentation",
-  })
+  }),
 );
 
 /**
@@ -294,7 +338,7 @@ app.use("/api/users", createUserRoutes(userController, adminController));
 app.use("/api/admin", createAdminRoutes(adminController));
 app.use("/api/documents", createDocumentRoutes(documentController));
 app.use("/api/signatures", createSignatureRoutes(signatureController));
-app.use("/api/groups", createGroupRoutes(groupController));
+app.use("/api/groups", createGroupRoutes(groupController, groupDocumentController));
 app.use("/api/packages", createPackageRoutes(packageController));
 app.use("/api/dashboard", createDashboardRoutes(dashboardController));
 app.use("/api/history", createHistoryRoutes(historyController));

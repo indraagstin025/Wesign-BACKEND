@@ -1,5 +1,4 @@
-import supabaseAdmin from "../../config/supabaseAdmin.js";
-
+import bcrypt from "bcrypt";
 import CommonError from "../../errors/CommonError.js";
 
 export class PrismaAdminRepository {
@@ -24,38 +23,31 @@ export class PrismaAdminRepository {
   }
 
   async createUser({ email, password, name, isSuperAdmin = false }) {
-    const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-    });
-
-    if (authError) {
-      throw CommonError.BadRequest(`Gagal membuat user di Supabase Auth: ${authError.message}`);
+    // Generate UUID manually since Prisma normally expects DB generated or we can let Prisma default it if schema has `id String @id @default(uuid())`
+    // However, Supabase UUID was provided auth.users.id. We can use a UUID generator.
+    // Let Prisma generate it by omitting `id`.
+    
+    // Hash password
+    let hashedPassword = null;
+    if (password) {
+        hashedPassword = await bcrypt.hash(password, 10);
     }
 
     try {
       return await this.prisma.user.create({
         data: {
-          id: authData.user.id,
           email,
+          password: hashedPassword,
           name,
           isSuperAdmin,
         },
       });
     } catch (dbError) {
-      await supabaseAdmin.auth.admin.deleteUser(authData.user.id);
       throw CommonError.DatabaseError(`Gagal menyimpan profil user: ${dbError.message}`);
     }
   }
 
   async deleteUserById(userId) {
-    const { error: authError } = await supabaseAdmin.auth.admin.deleteUser(userId);
-
-    if (authError && authError.status !== 404) {
-      throw CommonError.SupabaseError(`Gagal menghapus user dari Supabase Auth: ${authError.message}`);
-    }
-
     try {
       return await this.prisma.user.delete({ where: { id: userId } });
     } catch (dbError) {
@@ -67,23 +59,12 @@ export class PrismaAdminRepository {
   }
 
   async updateUserById(userId, dataToUpdate) {
-    const authUpdateData = {};
-    if (dataToUpdate.email) {
-      authUpdateData.email = dataToUpdate.email;
-    }
-    if (dataToUpdate.password && dataToUpdate.password.length > 0) {
-      authUpdateData.password = dataToUpdate.password;
-    }
-
-    if (Object.keys(authUpdateData).length > 0) {
-      const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(userId, authUpdateData);
-      if (authError) {
-        throw CommonError.BadRequest(`Gagal update user di Supabase Auth: ${authError.message}`);
-      }
-    }
-
     const prismaUpdateData = { ...dataToUpdate };
-    delete prismaUpdateData.password;
+    
+    // Hash password if updating
+    if (prismaUpdateData.password) {
+        prismaUpdateData.password = await bcrypt.hash(prismaUpdateData.password, 10);
+    }
 
     try {
       return await this.prisma.user.update({

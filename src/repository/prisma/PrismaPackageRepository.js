@@ -16,13 +16,14 @@ export class PrismaPackageRepository extends PackageRepository {
    * @param docVersionIds
    * @returns {Promise<*>}
    */
-  async createPackageWithDocuments(userId, title, docVersionIds) {
+  async createPackageWithDocuments(userId, title, label, docVersionIds) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const newPackage = await tx.signingPackage.create({
           data: {
             userId: userId,
             title: title || "Paket Dokumen Baru",
+            label: label || "General",
             status: "draft",
           },
         });
@@ -51,7 +52,21 @@ export class PrismaPackageRepository extends PackageRepository {
   async findPackageById(packageId, userId) {
     try {
       const pkg = await this.prisma.signingPackage.findFirst({
-        where: {id: packageId, userId: userId},
+        where: {
+          id: packageId,
+          OR: [
+            { userId: userId },
+            { 
+              documents: {
+                some: {
+                  signatures: {
+                    some: { signerId: userId }
+                  }
+                }
+              }
+            }
+          ]
+        },
         include: {
           documents: {
             orderBy: {order: "asc"},
@@ -197,13 +212,18 @@ export class PrismaPackageRepository extends PackageRepository {
       return await this.prisma.signingPackage.findMany({
         where: { userId: userId },
         orderBy: { createdAt: 'desc' }, // Show newest packages first
-        include: {
+        select: {
+          id: true,
+          title: true,
+          label: true,
+          status: true,
+          createdAt: true,
           documents: {
             orderBy: { order: 'asc' },
             take: 1, // Optimization: Only fetch the first document for preview/title
-            include: {
+            select: {
               docVersion: {
-                include: {
+                select: {
                   document: { select: { title: true } }
                 }
               }
@@ -235,6 +255,36 @@ export class PrismaPackageRepository extends PackageRepository {
       });
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal update signature paket: ${error.message}`);
+    }
+  }
+
+  /**
+   * Update data metadata Paket (Title/Label)
+   */
+  async updatePackage(packageId, data) {
+    try {
+      return await this.prisma.signingPackage.update({
+        where: { id: packageId },
+        data: {
+          title: data.title,
+          label: data.label
+        }
+      });
+    } catch (error) {
+       throw CommonError.DatabaseError(`Gagal update metadata paket: ${error.message}`);
+    }
+  }
+
+  /**
+   * Delete Package Permanently
+   */
+  async deletePackage(packageId) {
+    try {
+      return await this.prisma.signingPackage.delete({
+        where: { id: packageId }
+      });
+    } catch (error) {
+       throw CommonError.DatabaseError(`Gagal menghapus paket: ${error.message}`);
     }
   }
 }

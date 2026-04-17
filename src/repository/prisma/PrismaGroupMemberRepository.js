@@ -136,4 +136,28 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
       throw CommonError.DatabaseError(`Gagal menghapus anggota grup: ${err.message}`);
     }
   }
+
+  /**
+   * @description Menemukan Admin dari sebuah grup.
+   * @param {number} groupId
+   * @returns {Promise<object|null>} Data admin (userId) dan nama grup.
+   */
+  async findAdminByGroupId(groupId) {
+    try {
+      return await this.prisma.groupMember.findFirst({
+        where: {
+          groupId: groupId,
+          role: "admin_group",
+        },
+        select: {
+          userId: true,
+          group: {
+            select: { name: true }
+          }
+        }
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari Admin grup: ${err.message}`);
+    }
+  }
 }
