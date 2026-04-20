@@ -2,6 +2,7 @@ import prisma from '../config/prismaClient.js';
 import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
+import redisClient from '../config/redisClient.js';
 
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
@@ -35,20 +36,24 @@ const formatAvatarUrl = (path) => {
 };
 
 export const initSocket = (io) => {
-    // 🔧 [DEBUG] Log untuk memastikan env variable REDIS_URL terbaca
+    // 🔧 [DEBUG] Log status koneksi Redis
+    const hasUpstash = !!process.env.UPSTASH_REDIS_REST_URL;
+    const hasRedisUrl = !!REDIS_URL;
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    console.log('🔧 [REDIS DEBUG] REDIS_URL exists:', !!REDIS_URL);
-    console.log('🔧 [REDIS DEBUG] REDIS_URL value:', REDIS_URL ? REDIS_URL.replace(/:[^:@]+@/, ':****@') : 'NOT SET');
+    console.log('🔧 [REDIS] Upstash REST:', hasUpstash ? '✅ Connected' : '❌ Not Set');
+    console.log('🔧 [REDIS] Socket Adapter (TCP):', hasRedisUrl ? '✅ Available' : '⚠️ Using Memory');
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
-    // --- 1. SETUP REDIS ADAPTER ---
+    // --- 1. SETUP REDIS ADAPTER (Hanya jika ada REDIS_URL untuk koneksi TCP) ---
+    // Socket.IO Adapter membutuhkan koneksi TCP standar (bukan REST API)
+    // Upstash REST tidak bisa digunakan untuk pub/sub adapter
     if (REDIS_URL) {
-        console.log('🚀 Mendeteksi REDIS_URL, mencoba koneksi Redis...');
+        console.log('🚀 Mendeteksi REDIS_URL, setup Socket.IO Redis Adapter...');
         const pubClient = createClient({
             url: REDIS_URL,
             socket: {
-                tls: REDIS_URL.startsWith('rediss://'), // Auto-enable TLS for rediss://
-                rejectUnauthorized: false // Railway often uses self-signed certs for internal redis
+                tls: REDIS_URL.startsWith('rediss://'),
+                rejectUnauthorized: false
             }
         });
         const subClient = pubClient.duplicate();
@@ -56,25 +61,23 @@ export const initSocket = (io) => {
         pubClient.on('error', (err) => console.error('❌ Redis Pub Client Error:', err));
         subClient.on('error', (err) => console.error('❌ Redis Sub Client Error:', err));
 
-        // Non-blocking connection to allow server to start immediately
         Promise.all([pubClient.connect(), subClient.connect()])
             .then(async () => {
                 io.adapter(createAdapter(pubClient, subClient));
                 console.log('✅ Redis Adapter Terhubung (Mode Cluster Siap)');
-
-                // [DEBUG] Tulis key test untuk memastikan koneksi Redis berhasil & bisa write
-                try {
-                    await pubClient.set('DIGISIGN_STATUS', 'Redis Connected Successfully - ' + new Date().toISOString());
-                    console.log('📝 Test Key [DIGISIGN_STATUS] berhasil ditulis ke Redis');
-                } catch (writeErr) {
-                    console.error('⚠️ Gagal menulis test key ke Redis:', writeErr);
-                }
             })
             .catch((error) => {
-                console.error('⚠️ Gagal connect Redis, fallback ke Memory:', error);
+                console.error('⚠️ Gagal connect Redis Adapter, fallback ke Memory:', error);
             });
     } else {
-        console.log('☕ Mode Development: Menggunakan RAM Laptop (Tanpa Redis)');
+        console.log('☕ Socket.IO: Menggunakan RAM (Memory Adapter) — cocok untuk single server');
+    }
+
+    // --- 1b. TEST UPSTASH DATA CONNECTION ---
+    if (redisClient) {
+        redisClient.set('DIGISIGN_STATUS', 'Upstash Connected - ' + new Date().toISOString())
+            .then(() => console.log('📝 Test Key [DIGISIGN_STATUS] berhasil ditulis ke Upstash'))
+            .catch((err) => console.error('⚠️ Gagal menulis test key ke Upstash:', err.message));
     }
 
     // --- 2. MIDDLEWARE AUTH (LocalStorage / Bearer Token) ---
@@ -237,12 +240,11 @@ export const initSocket = (io) => {
             // Broadcast ke document room (untuk signing page)
             socket.to(data.documentId).emit("signature_saved", payload);
 
-            // Broadcast ke group rooms (untuk group detail page)
-            // Socket yang join group room akan menerima notifikasi ini
-            for (const room of socket.rooms) {
-                if (room.startsWith('group_')) {
-                    socket.to(room).emit("signature_saved", payload);
-                }
+            // [FIX #1.1] Broadcast ke group room SPESIFIK berdasarkan data.groupId,
+            // bukan loop semua rooms — mencegah user menerima event 2x.
+            if (data.groupId) {
+                const gId = parseInt(data.groupId);
+                socket.to(`group_${gId}`).emit("signature_saved", payload);
             }
         });
 
@@ -296,7 +298,13 @@ export const initSocket = (io) => {
 
         // K. EVENT DISCONNECT
         socket.on("disconnect", () => {
-            // Cleanup jika perlu
+            // [FIX #1.4] Broadcast user_left ke semua rooms yang di-join socket ini
+            // agar online indicator tidak stale (tetap hijau padahal sudah offline)
+            for (const room of socket.rooms) {
+                // Skip room socket sendiri (socket.id)
+                if (room === socket.id) continue;
+                socket.to(room).emit("user_left", { userId: socket.user?.id });
+            }
         });
     });
 };

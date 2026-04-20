@@ -32,8 +32,9 @@ export class PrismaGroupSignatureRepository {
                 userAgent: rest.userAgent || null,
                 accessCode: rest.accessCode || null,
 
-                // ✅ Use signedAt from payload if provided, otherwise use current time
-                signedAt: rest.signedAt || new Date(),
+                // [FIX #2.4] signedAt hanya diisi jika status 'final' — draft belum ditandatangani
+                // PENTING: Gunakan undefined (bukan null) karena field signedAt di DB NOT NULL (@default(now()))
+                signedAt: rest.status === 'final' ? (rest.signedAt || new Date()) : undefined,
             },
             include: {
                 signer: { select: { id: true, name: true, email: true } },
@@ -43,18 +44,19 @@ export class PrismaGroupSignatureRepository {
 
     /**
      * [READ] Find One by ID
+     * [FIX #2.5] Gunakan select untuk membatasi field yang diambil, hindari overfetching.
      */
     async findById(id) {
         return this.prisma.signatureGroup.findUnique({
             where: { id },
             include: {
-                signer: true,
+                signer: {
+                    select: { id: true, name: true, email: true }
+                },
                 documentVersion: {
                     include: {
                         document: {
-                            include: {
-                                owner: true // ✅ Include document owner for verification
-                            }
+                            select: { id: true, userId: true, groupId: true, title: true }
                         }
                     }
                 },

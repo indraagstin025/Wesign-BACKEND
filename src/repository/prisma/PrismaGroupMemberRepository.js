@@ -15,18 +15,28 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
 
   /**
    * @description Mencari data keanggotaan spesifik berdasarkan groupId dan userId.
+   * [FIX #2.6] Tambahkan include group agar service bisa akses member.group.adminId & member.group.name
    * @param {number} groupId - ID grup (INT).
    * @param {string} userId - ID user (UUID String).
+   * @param {boolean} includeGroup - Apakah include relasi group? Default: true.
    * @returns {Promise<object|null>} Objek keanggotaan atau null.
    */
-  async findByGroupAndUser(groupId, userId) {
+  async findByGroupAndUser(groupId, userId, includeGroup = true) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupMember.findFirst({
         where: {
           groupId,
           userId,
         },
+        include: includeGroup ? {
+          group: {
+            select: {
+              id: true,
+              name: true,
+              adminId: true,
+            },
+          },
+        } : undefined,
       });
       return result;
     } catch (err) {
@@ -36,16 +46,18 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
 
   /**
    * @description Menemukan semua keanggotaan grup dari seorang user.
+   * [FIX #2.7] Merge options secara aman agar where.userId tidak bisa di-overwrite oleh caller.
    * @param {string} userId - ID user (UUID String).
-   * @param {object} options - Opsi Prisma (misal: { include: { group: true } }).
+   * @param {object} options - Opsi Prisma tambahan (misal: { include: { group: true } }). TIDAK boleh berisi 'where'.
    * @returns {Promise<object[]>} Array keanggotaan.
    */
   async findAllByUserId(userId, options = {}) {
     try {
-      const start = Date.now();
+      // [FIX] Ekstrak 'where' dari options agar tidak menimpa filter userId
+      const { where: _ignoredWhere, ...safeOptions } = options;
       const result = await this.prisma.groupMember.findMany({
-        where: { userId },
-        ...options,
+        where: { userId }, // where dikunci, tidak bisa di-overwrite
+        ...safeOptions,
       });
       return result;
     } catch (err) {

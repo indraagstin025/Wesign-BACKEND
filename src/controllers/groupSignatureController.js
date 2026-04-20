@@ -27,6 +27,13 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       if (!documentId) throw GroupError.BadRequest("documentId wajib diisi.");
       if (!signatureImageUrl) throw GroupError.BadRequest("Data gambar tanda tangan wajib diisi.");
 
+      // [FIX #4.2] Validasi koordinat agar tidak ada nilai rusak yang masuk ke PDF
+      if (positionX === undefined || positionX === null) throw GroupError.BadRequest("positionX wajib diisi.");
+      if (positionY === undefined || positionY === null) throw GroupError.BadRequest("positionY wajib diisi.");
+      if (!pageNumber || pageNumber < 1) throw GroupError.BadRequest("pageNumber harus ≥ 1.");
+      if (width <= 0) throw GroupError.BadRequest("width harus lebih dari 0.");
+      if (height <= 0) throw GroupError.BadRequest("height harus lebih dari 0.");
+
       const auditData = {
         ipAddress: getRealIpAddress(req),
         userAgent: req.headers["user-agent"],
@@ -63,6 +70,8 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
 
       if (!documentId) throw GroupError.BadRequest("Document ID wajib ada.");
 
+      // [FIX #4.3] Pisahkan signatureData dari audit data.
+      // ipAddress & userAgent tidak diperlukan untuk draft — service mengabaikannya.
       const signatureData = {
         id,
         signatureImageUrl,
@@ -72,8 +81,6 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
         width,
         height,
         method,
-        ipAddress: getRealIpAddress(req),
-        userAgent: req.headers["user-agent"],
       };
 
       const result = await groupSignatureService.saveDraft(userId, documentId, signatureData);

@@ -95,10 +95,11 @@ export class GroupDocumentService extends BaseDocumentService {
     if (document.userId !== userId) throw DocumentError.Unauthorized();
     if (document.status !== DOCUMENT_STATUS.DRAFT) throw CommonError.BadRequest("Hanya dokumen draft yang bisa dipindahkan.");
 
+    // [FIX #2.6 + #3.6] findByGroupAndUser sekarang sudah include 'group' relation secara default
     const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw CommonError.Forbidden("Anda bukan anggota grup ini.");
 
-    // Cek limit grup
+    // Cek limit grup — member.group.adminId sekarang tersedia
     const isAdminPremium = await this.userService.isUserPremium(member.group.adminId);
     const maxFiles = USER_QUOTAS.MAX_DOCS_PER_GROUP_FREE; // Bypassed
     const currentDocCount = await this.documentRepository.countByGroupId(groupId);
@@ -108,6 +109,7 @@ export class GroupDocumentService extends BaseDocumentService {
 
     if (signerUserIds.length > 0) {
       await this.groupDocumentSignerRepository.createSigners(documentId, signerUserIds);
+      // [FIX] member.group.name sekarang tersedia
       await this.notificationService.notifySigners(signerUserIds, document.title, member.group.name);
     }
 
@@ -237,25 +239,47 @@ export class GroupDocumentService extends BaseDocumentService {
       { displayQrCode: true, verificationUrl }
     );
 
-    if (accessCode) {
-      await this.groupSignatureRepository.update(allSignatures[0].id, { accessCode });
-    }
-
+    // [FIX #3.7 - BENAR] Gunakan this.documentRepository.prisma untuk akses $transaction
+    // Semua operasi DB (accessCode, version baru, update dokumen) berjalan atomik.
+    // Jika langkah manapun gagal, semua di-rollback otomatis oleh Prisma.
+    const prisma = this.documentRepository.prisma;
     const newHash = crypto.createHash("sha256").update(signedFileBuffer).digest("hex");
-    const newVersion = await this.versionRepository.create({
-      documentId,
-      userId,
-      url: publicUrl,
-      hash: newHash,
-      signedFileHash: newHash,
+
+    const { newVersion, updatedDoc } = await prisma.$transaction(async (tx) => {
+      // Langkah 1: Update accessCode pada signature pertama (jika ada)
+      if (accessCode) {
+        await tx.signatureGroup.update({
+          where: { id: allSignatures[0].id },
+          data: { accessCode },
+        });
+      }
+
+      // Langkah 2: Buat versi baru dengan PDF yang sudah ditandatangani
+      const nv = await tx.documentVersion.create({
+        data: {
+          documentId,
+          userId,
+          url: publicUrl,
+          hash: newHash,
+          signedFileHash: newHash,
+        },
+      });
+
+      // Langkah 3: Update dokumen ke status COMPLETED dan tautkan ke versi baru
+      const ud = await tx.document.update({
+        where: { id: documentId },
+        data: {
+          currentVersionId: nv.id,
+          status: DOCUMENT_STATUS.COMPLETED,
+          signedFileUrl: publicUrl,
+        },
+      });
+
+      return { newVersion: nv, updatedDoc: ud };
     });
 
-    const updatedDoc = await this.documentRepository.update(documentId, {
-      currentVersionId: newVersion.id,
-      status: DOCUMENT_STATUS.COMPLETED,
-      signedFileUrl: publicUrl,
-    });
 
+    // Emit real-time notifikasi ke semua member grup
     this._emitToGroup(groupId, "group_document_update", {
       action: "finalized",
       documentId,
@@ -332,10 +356,13 @@ export class GroupDocumentService extends BaseDocumentService {
     const v1 = allVersions[0];
 
     // Hapus V2+
-    for (let i = 1; i < allVersions.length; i++) {
-        if (allVersions[i].url) await this.fileStorage.deleteFile(allVersions[i].url);
-        await this.versionRepository.deleteById(allVersions[i].id);
-    }
+    // [FIX #3.8] Ubah sequential loop menjadi Promise.all untuk eksekusi paralel
+    await Promise.all(
+      allVersions.slice(1).map(async (ver) => {
+        if (ver.url) await this.fileStorage.deleteFile(ver.url);
+        await this.versionRepository.deleteById(ver.id);
+      })
+    );
 
     // Reset signers status
     await this.groupDocumentSignerRepository.resetSigners(documentId);

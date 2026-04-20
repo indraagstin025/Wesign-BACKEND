@@ -37,6 +37,15 @@ const errorHandler = (err, req, res, next) => {
       });
     }
 
+    // Prisma Client Connection Error
+    if (err.code === "P1001") {
+      return res.status(503).json({
+        status: "error",
+        code: "DATABASE_CONNECTION_ERROR",
+        message: "Gagal menghubungkan ke layanan database. Silakan coba beberapa saat lagi.",
+      });
+    }
+
     // Default handling for other Prisma Known Errors
     return res.status(400).json({
       status: "fail",
@@ -77,10 +86,22 @@ const errorHandler = (err, req, res, next) => {
   }
 
   if (err instanceof BaseError) {
+    let safeMessage = err.message;
+    
+    // [FIX] Global Scrubbing: Cegah kebocoran raw pesan Prisma yang tidak sengaja 
+    // dibungkus ke dalam BaseError (misal: throw DatabaseError(`... ${error.message}`))
+    if (
+      safeMessage.includes("Can't reach database server") || 
+      safeMessage.includes("Invalid prisma") ||
+      safeMessage.includes("PrismaClientInitializationError")
+    ) {
+      safeMessage = "Gagal menghubungkan ke layanan database. Silakan coba beberapa saat lagi.";
+    }
+
     return res.status(err.statusCode).json({
       status: err.status,
       code: err.code,
-      message: err.message,
+      message: safeMessage,
     });
   }
 

@@ -33,10 +33,9 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       let parsedSigners = [];
       if (signerUserIds) {
         parsedSigners = typeof signerUserIds === "string" ? JSON.parse(signerUserIds) : signerUserIds;
-      }
-
-      if (!Array.isArray(parsedSigners) || parsedSigners.length === 0) {
-        throw GroupError.BadRequest("Minimal harus ada 1 penanda tangan.");
+        if (!Array.isArray(parsedSigners)) {
+          parsedSigners = [];
+        }
       }
 
       const newDoc = await groupDocumentService.createGroupDocument(userId, groupId, file, title, parsedSigners);
@@ -51,6 +50,9 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
       const { documentId, signerUserIds } = req.body;
+
+      // [FIX #4.4] Validasi documentId agar tidak ada stack trace yang bocor ke client
+      if (!documentId) throw GroupError.BadRequest("documentId wajib diisi.");
 
       const updatedDocument = await groupDocumentService.assignDocumentToGroup(documentId, groupId, userId, signerUserIds);
 
@@ -82,6 +84,9 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       let parsedSigners = [];
       if (signerUserIds) {
         parsedSigners = typeof signerUserIds === "string" ? JSON.parse(signerUserIds) : signerUserIds;
+        if (!Array.isArray(parsedSigners)) {
+          parsedSigners = [];
+        }
       }
 
       const updatedDocument = await groupDocumentService.updateGroupDocumentSigners(groupId, documentId, requestorId, parsedSigners);

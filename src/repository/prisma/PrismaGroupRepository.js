@@ -102,6 +102,27 @@ export class PrismaGroupRepository extends GroupRepository {
     }
   }
 
+  /**
+   * @description Mencari grup secara ringan hanya untuk cek adminId.
+   * [FIX #2.1] Gunakan ini daripada findById() saat hanya butuh adminId atau info dasar.
+   * @param {number} groupId - ID grup (INT).
+   * @returns {Promise<object|null>} Hanya { id, name, adminId }.
+   */
+  async findByIdSimple(groupId) {
+    try {
+      return await this.prisma.group.findUnique({
+        where: { id: groupId },
+        select: {
+          id: true,
+          name: true,
+          adminId: true,
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari grup: ${err.message}`);
+    }
+  }
+
   async update(groupId, data) {
     try {
       return await this.prisma.group.update({

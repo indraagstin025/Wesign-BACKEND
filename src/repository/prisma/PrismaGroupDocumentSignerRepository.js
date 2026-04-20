@@ -29,16 +29,16 @@ export class PrismaGroupDocumentSignerRepository {
   }
 
   /**
-   * [DITAMBAHKAN] Mencari request tanda tangan spesifik user & dokumen yang masih PENDING.
-   * Ini adalah fungsi yang error sebelumnya.
+   * Mencari request tanda tangan spesifik user & dokumen yang masih PENDING.
+   * [FIX #2.2] Filter status: "PENDING" wajib ada agar user yang sudah SIGNED tidak lolos.
    */
   async findPendingByUserAndDoc(userId, documentId) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupDocumentSigner.findFirst({
         where: {
           userId: userId,
           documentId: documentId,
+          status: "PENDING", // [FIX] Aktifkan kembali — mencegah double-sign vulnerability
         },
       });
       return result;
@@ -119,16 +119,20 @@ export class PrismaGroupDocumentSignerRepository {
 
   /**
    * Menghitung berapa orang yang BELUM tanda tangan di dokumen ini.
+   * [FIX #2.3] Tambahkan try-catch agar error DB tidak menjadi unhandled rejection.
    */
   async countPendingSigners(documentId) {
-    const start = Date.now();
-    const result = await this.prisma.groupDocumentSigner.count({
-      where: {
-        documentId,
-        status: "PENDING",
-      },
-    });
-    return result;
+    try {
+      const result = await this.prisma.groupDocumentSigner.count({
+        where: {
+          documentId,
+          status: "PENDING",
+        },
+      });
+      return result;
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal menghitung signer pending: ${err.message}`);
+    }
   }
 
   async deleteByDocumentId(documentId) {
