@@ -118,6 +118,19 @@ export const flushLogsToDatabase = async () => {
 
         if (logs.length === 0) return;
 
+        // FIX: Validasi userId — user mungkin sudah dihapus saat log masih di Redis buffer.
+        // Tanpa validasi ini, satu user yang dihapus akan membuat seluruh batch createMany
+        // gagal karena FK constraint violation.
+        const userIds = [...new Set(logs.map(l => l.userId).filter(Boolean))];
+        let validIds = new Set();
+        if (userIds.length > 0) {
+            const existing = await prisma.user.findMany({
+                where: { id: { in: userIds } },
+                select: { id: true },
+            });
+            validIds = new Set(existing.map(u => u.id));
+        }
+
         // 2. Insert: Simpan ke PostgreSQL
         await prisma.apiRequestLog.createMany({
             data: logs.map(log => ({
@@ -127,7 +140,7 @@ export const flushLogsToDatabase = async () => {
                 duration: log.duration,
                 ipAddress: log.ipAddress,
                 userAgent: simplifyUserAgent(log.userAgent),
-                userId: log.userId,
+                userId: log.userId && validIds.has(log.userId) ? log.userId : null,
                 createdAt: new Date(log.createdAt), // ✅ Gunakan waktu asli saat request terjadi
             })),
             skipDuplicates: true,
@@ -138,7 +151,9 @@ export const flushLogsToDatabase = async () => {
 
         console.log(`[TrafficLogger] ✅ ${logs.length} log berhasil dipindahkan ke PostgreSQL.`);
     } catch (error) {
-        console.error("[TrafficLogger] ❌ Gagal flush log ke database:", error.message);
+        // FIX: Sanitize multi-line Prisma error agar log tetap satu baris dan informatif.
+        const msg = (error?.message || String(error)).replace(/\s+/g, " ").slice(0, 300);
+        console.error(`[TrafficLogger] ❌ Gagal flush log ke database: ${msg}`);
         // Data tetap ada di Redis karena lTrim tidak terpanggil, akan dicoba lagi di cron berikutnya.
     }
 };
