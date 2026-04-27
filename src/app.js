@@ -122,7 +122,7 @@ const prisma = applySoftDeleteExtension(basePrisma);
 /**
  * Konfigurasi CORS
  */
-const allowedOrigins = ["https://www.moodvis.my.id", "https://moodvis.my.id", "http://localhost:5173", "http://localhost:5174", "http://localhost:4173", "http://localhost:3000", "http://127.0.0.1:3000"];
+const allowedOrigins = ["https://www.moodvis.my.id", "https://moodvis.my.id", "http://localhost:5173", "http://localhost:5174", "http://localhost:4173", "http://localhost:3000", "http://127.0.0.1:3000", "https://wesign-backend-production.up.railway.app"];
 
 // ============================================================
 // Chrome Private Network Access Support
