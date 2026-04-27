@@ -108,7 +108,7 @@ const prisma = new PrismaClient();
 /**
  * Konfigurasi CORS
  */
-const allowedOrigins = ["https://www.moodvis.my.id", "https://moodvis.my.id", "http://localhost:5173", "http://localhost:5174", "http://localhost:4173", "http://localhost:3000", "http://127.0.0.1:3000", "https://wesign-backend-production.up.railway.app"];
+const allowedOrigins = ["https://www.moodvis.my.id", "https://moodvis.my.id", "http://localhost:5173", "http://localhost:5174", "http://localhost:4173", "http://localhost:3000", "http://127.0.0.1:3000", "https://we-sign-frontend-version2.vercel.app"];
 
 // ============================================================
 // Chrome Private Network Access Support
