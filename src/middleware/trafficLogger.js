@@ -37,13 +37,35 @@ async function flushBuffer() {
     const batch = buffer.splice(0, buffer.length);
 
     try {
+        // Validate userId — user mungkin sudah dihapus di window antara
+        // request masuk ke buffer dan flush ke DB. Tanpa validasi, satu
+        // user yang dihapus akan bikin seluruh batch gagal karena FK
+        // constraint violation. Dengan combo onDelete: SetNull di schema +
+        // pre-flush check, log tetap masuk dengan userId=null untuk row
+        // yang user-nya sudah hilang.
+        const userIds = [...new Set(batch.map(l => l.userId).filter(Boolean))];
+        let validIds = new Set();
+        if (userIds.length > 0) {
+            const existing = await prisma.user.findMany({
+                where: { id: { in: userIds } },
+                select: { id: true },
+            });
+            validIds = new Set(existing.map(u => u.id));
+        }
+
         await prisma.apiRequestLog.createMany({
-            data: batch,
+            data: batch.map(log => ({
+                ...log,
+                userId: log.userId && validIds.has(log.userId) ? log.userId : null,
+            })),
             skipDuplicates: true,
         });
     } catch (error) {
         // Error logging jangan sampai bikin aplikasi crash. Log saja.
-        console.error("[TrafficLogger] Gagal flush batch:", error.message);
+        // Sanitize multi-line Prisma error agar log tetap satu baris dan
+        // informatif (max 300 chars supaya tidak banjirin log aggregator).
+        const msg = (error?.message || String(error)).replace(/\s+/g, " ").slice(0, 300);
+        console.error(`[TrafficLogger] Gagal flush batch: ${msg}`);
     }
 }
 
