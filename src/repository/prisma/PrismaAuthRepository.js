@@ -4,7 +4,7 @@ import CommonError from "../../errors/CommonError.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
-import redisClient from "../../config/redisClient.js";
+import { getRedisClient } from "../../config/redisClient.js";
 
 const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
 const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET;
@@ -63,7 +63,8 @@ class PrismaAuthRepository extends AuthRepository {
    * Set tracking: rt_user:<userId> → kumpulan token milik user
    */
   async _saveRefreshTokenToRedis(token, userId, fingerprint = {}) {
-    if (!redisClient) return; // Fallback: skip jika Redis tidak tersedia
+    const redis = getRedisClient();
+    if (!redis) return; // Fallback: skip jika Redis tidak tersedia
 
     const data = JSON.stringify({
       userId,
@@ -72,19 +73,20 @@ class PrismaAuthRepository extends AuthRepository {
       createdAt: new Date().toISOString(),
     });
 
-    await redisClient.setEx(`${REDIS_RT_PREFIX}${token}`, REFRESH_TOKEN_TTL, data);
+    await redis.setEx(`${REDIS_RT_PREFIX}${token}`, REFRESH_TOKEN_TTL, data);
     // Tambahkan token ke set milik user (untuk revoke all)
-    await redisClient.sAdd(`${REDIS_RT_USER_SET}${userId}`, token);
+    await redis.sAdd(`${REDIS_RT_USER_SET}${userId}`, token);
     // Set TTL pada user set agar tidak orphan
-    await redisClient.expire(`${REDIS_RT_USER_SET}${userId}`, REFRESH_TOKEN_TTL);
+    await redis.expire(`${REDIS_RT_USER_SET}${userId}`, REFRESH_TOKEN_TTL);
   }
 
   /**
    * Mengambil data Refresh Token dari Redis.
    */
   async _getRefreshTokenFromRedis(token) {
-    if (!redisClient) return null;
-    const raw = await redisClient.get(`${REDIS_RT_PREFIX}${token}`);
+    const redis = getRedisClient();
+    if (!redis) return null;
+    const raw = await redis.get(`${REDIS_RT_PREFIX}${token}`);
     return raw ? JSON.parse(raw) : null;
   }
 
@@ -93,13 +95,14 @@ class PrismaAuthRepository extends AuthRepository {
    * Pindahkan ke daftar revoked (untuk Token Reuse Detection) lalu hapus key asli.
    */
   async _revokeRefreshToken(token, userId) {
-    if (!redisClient) return;
+    const redis = getRedisClient();
+    if (!redis) return;
     // Tandai sebagai revoked (dengan TTL lebih panjang untuk detection window)
-    await redisClient.setEx(`${REDIS_RT_REVOKED_PREFIX}${token}`, REVOKED_TOKEN_TTL, "revoked");
+    await redis.setEx(`${REDIS_RT_REVOKED_PREFIX}${token}`, REVOKED_TOKEN_TTL, "revoked");
     // Hapus key aktif
-    await redisClient.del(`${REDIS_RT_PREFIX}${token}`);
+    await redis.del(`${REDIS_RT_PREFIX}${token}`);
     // Hapus dari set user
-    if (userId) await redisClient.sRem(`${REDIS_RT_USER_SET}${userId}`, token);
+    if (userId) await redis.sRem(`${REDIS_RT_USER_SET}${userId}`, token);
   }
 
   /**
@@ -107,21 +110,23 @@ class PrismaAuthRepository extends AuthRepository {
    * Digunakan saat Token Reuse terdeteksi (keamanan darurat).
    */
   async _revokeAllUserTokens(userId) {
-    if (!redisClient) return;
-    const tokens = await redisClient.sMembers(`${REDIS_RT_USER_SET}${userId}`);
+    const redis = getRedisClient();
+    if (!redis) return;
+    const tokens = await redis.sMembers(`${REDIS_RT_USER_SET}${userId}`);
     for (const token of tokens) {
-      await redisClient.setEx(`${REDIS_RT_REVOKED_PREFIX}${token}`, REVOKED_TOKEN_TTL, "revoked");
-      await redisClient.del(`${REDIS_RT_PREFIX}${token}`);
+      await redis.setEx(`${REDIS_RT_REVOKED_PREFIX}${token}`, REVOKED_TOKEN_TTL, "revoked");
+      await redis.del(`${REDIS_RT_PREFIX}${token}`);
     }
-    await redisClient.del(`${REDIS_RT_USER_SET}${userId}`);
+    await redis.del(`${REDIS_RT_USER_SET}${userId}`);
   }
 
   /**
    * Mengecek apakah token pernah di-revoke (untuk Token Reuse Detection).
    */
   async _isTokenRevoked(token) {
-    if (!redisClient) return false;
-    const result = await redisClient.get(`${REDIS_RT_REVOKED_PREFIX}${token}`);
+    const redis = getRedisClient();
+    if (!redis) return false;
+    const result = await redis.get(`${REDIS_RT_REVOKED_PREFIX}${token}`);
     return result === "revoked";
   }
 

@@ -2,7 +2,7 @@ import crypto from "crypto";
 import GroupError from "../errors/GroupError.js";
 import CommonError from "../errors/CommonError.js";
 import { USER_QUOTAS } from "../config/constants.js";
-import redisClient from "../config/redisClient.js";
+import { getRedisClient } from "../config/redisClient.js";
 
 // ✅ Redis Key Prefix untuk Group Invitation
 const REDIS_INVITE_PREFIX = "group_invite:";
@@ -92,8 +92,9 @@ export class GroupService {
     const result = await this.groupInvitationRepository.create(invitationData);
 
     // ✅ [REDIS] Cache token untuk lookup cepat saat user klik link undangan
-    if (redisClient) {
-      await redisClient.setEx(
+    const redis = getRedisClient();
+    if (redis) {
+      await redis.setEx(
         `${REDIS_INVITE_PREFIX}${token}`,
         ttlSeconds,
         JSON.stringify({ id: result.id, groupId, inviterId, role, expiresAt: expiresAt.toISOString(), status: "active" })
@@ -109,8 +110,9 @@ export class GroupService {
   async acceptInvitation(token, userId) {
     // ✅ [REDIS] Coba cari token di Redis terlebih dahulu (ultra-fast)
     let invitation = null;
-    if (redisClient) {
-      const cached = await redisClient.get(`${REDIS_INVITE_PREFIX}${token}`);
+    const redis = getRedisClient();
+    if (redis) {
+      const cached = await redis.get(`${REDIS_INVITE_PREFIX}${token}`);
       if (cached) {
         invitation = JSON.parse(cached);
         invitation.expiresAt = new Date(invitation.expiresAt);

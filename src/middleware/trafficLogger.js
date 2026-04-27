@@ -1,13 +1,15 @@
-import redisClient from "../config/redisClient.js";
-import { PrismaClient } from "@prisma/client";
+import { getRedisClient } from "../config/redisClient.js";
+import prisma from "../config/prismaClient.js";
 
-const prisma = new PrismaClient();
+// FIX: Tidak lagi membuat new PrismaClient() di sini.
+// Menggunakan instance global dari prismaClient.js agar tidak terjadi
+// "Too many connections" akibat banyak instance pool yang terbuka.
 
 // ✅ Redis List Key untuk buffering log
 const REDIS_LOG_BUFFER = "api_logs_buffer";
 const MAX_BUFFER_SIZE = 500; // Maksimum log di Redis sebelum auto-trim
 
-export const trafficLogger = async (req, res, next) => {
+export const trafficLogger = (req, res, next) => {
     // Jangan catat request ke file statis atau OPTIONS
     if (req.method === "OPTIONS" || req.url.includes("/public") || req.url.includes("favicon")) {
         return next();
@@ -16,78 +18,107 @@ export const trafficLogger = async (req, res, next) => {
     const start = Date.now();
 
     // Hook ke event 'finish' response (saat response dikirim ke user)
-    res.on("finish", async () => {
-        const duration = Date.now() - start;
+    res.on("finish", () => {
+        // FIX: Jangan jadikan callback ini async langsung.
+        // Bungkus logika async ke dalam IIFE ber-try/catch agar
+        // unhandled promise rejection tidak bisa crash server.
+        (async () => {
+            const duration = Date.now() - start;
 
-        try {
-            const userId = req.user ? req.user.id : null;
+            try {
+                const userId = req.user ? req.user.id : null;
 
-            const logEntry = {
-                method: req.method,
-                endpoint: req.originalUrl || req.url,
-                statusCode: res.statusCode,
-                duration: duration,
-                ipAddress: req.headers["x-forwarded-for"] || req.socket.remoteAddress || "0.0.0.0",
-                userAgent: req.headers["user-agent"] || "Unknown",
-                userId: userId,
-                createdAt: new Date().toISOString(),
-            };
+                const logEntry = {
+                    method: req.method,
+                    endpoint: req.originalUrl || req.url,
+                    statusCode: res.statusCode,
+                    duration: duration,
+                    ipAddress: req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "0.0.0.0",
+                    userAgent: req.headers["user-agent"] || "Unknown",
+                    userId: userId,
+                    createdAt: new Date().toISOString(),
+                };
 
-            if (redisClient) {
-                // ✅ [REDIS] Simpan log ke Redis List (buffer sementara)
-                // Ini 100x lebih cepat daripada INSERT ke PostgreSQL setiap request
-                await redisClient.lPush(REDIS_LOG_BUFFER, JSON.stringify(logEntry));
+                // FIX: Panggil getRedisClient() di sini (bukan saat import)
+                // sehingga jika ping gagal dan client menjadi null, kita
+                // selalu mendapatkan nilai terkini, bukan snapshot lama.
+                const redis = getRedisClient();
 
-                // Auto-trim agar Redis tidak kepenuhan (simpan hanya 500 log terbaru)
-                await redisClient.lTrim(REDIS_LOG_BUFFER, 0, MAX_BUFFER_SIZE - 1);
-            } else {
-                // Fallback: Jika Redis tidak tersedia, langsung simpan ke PostgreSQL
-                await prisma.apiRequestLog.create({
-                    data: {
-                        method: logEntry.method,
-                        endpoint: logEntry.endpoint,
-                        statusCode: logEntry.statusCode,
-                        duration: logEntry.duration,
-                        ipAddress: logEntry.ipAddress,
-                        userAgent: logEntry.userAgent,
-                        userId: logEntry.userId,
-                    },
-                });
+                if (redis) {
+                    // ✅ [REDIS] Simpan log ke Redis List (buffer sementara)
+                    await redis.lPush(REDIS_LOG_BUFFER, JSON.stringify(logEntry));
+
+                    // Auto-trim agar Redis tidak kepenuhan (simpan hanya 500 log terbaru)
+                    await redis.lTrim(REDIS_LOG_BUFFER, 0, MAX_BUFFER_SIZE - 1);
+                } else {
+                    // Fallback: Jika Redis tidak tersedia, langsung simpan ke PostgreSQL
+                    await prisma.apiRequestLog.create({
+                        data: {
+                            method: logEntry.method,
+                            endpoint: logEntry.endpoint,
+                            statusCode: logEntry.statusCode,
+                            duration: logEntry.duration,
+                            ipAddress: logEntry.ipAddress,
+                            userAgent: simplifyUserAgent(logEntry.userAgent),
+                            userId: logEntry.userId,
+                        },
+                    });
+                }
+            } catch (error) {
+                // Error logging jangan sampai bikin aplikasi crash
+                console.error("[TrafficLogger] Gagal mencatat log:", error.message);
             }
-        } catch (error) {
-            // Error logging jangan sampai bikin aplikasi crash
-            console.error("[TrafficLogger] Gagal mencatat log:", error.message);
-        }
+        })();
     });
 
     next();
 };
 
 /**
+ * ✅ Fungsi Pembantu: Meringkas UserAgent agar tidak membebani database
+ */
+const simplifyUserAgent = (ua) => {
+    if (!ua || ua === "Unknown") return "Unknown";
+    const browsers = ["Chrome", "Firefox", "Safari", "Edge", "PostmanRuntime"];
+    const os = ["Windows", "Macintosh", "Android", "iPhone", "Linux"];
+
+    const foundBrowser = browsers.find(b => ua.includes(b)) || "Other";
+    const foundOS = os.find(o => ua.includes(o)) || "Unknown OS";
+
+    return `${foundBrowser.replace("PostmanRuntime", "Postman")} / ${foundOS}`;
+};
+
+/**
  * ✅ Fungsi Batch Flush: Memindahkan log dari Redis Buffer ke PostgreSQL secara massal.
- * Dipanggil oleh Cron Job setiap 5 menit atau sesuai kebutuhan.
+ * Menggunakan metode "Peek-Insert-Trim" agar data tidak hilang jika DB down.
  */
 export const flushLogsToDatabase = async () => {
-    if (!redisClient) return;
+    // FIX: Selalu panggil getRedisClient() saat runtime, bukan cached value dari import
+    const redis = getRedisClient();
+    if (!redis) return;
 
     try {
-        const bufferLength = await redisClient.lLen(REDIS_LOG_BUFFER);
+        const bufferLength = await redis.lLen(REDIS_LOG_BUFFER);
         if (bufferLength === 0) return;
 
-        // Ambil semua log dari buffer
         const batchSize = Math.min(bufferLength, MAX_BUFFER_SIZE);
-        const logs = [];
 
-        for (let i = 0; i < batchSize; i++) {
-            const raw = await redisClient.rPop(REDIS_LOG_BUFFER);
-            if (raw) {
-                logs.push(JSON.parse(raw));
+        // 1. Peek: Ambil data dari ekor (log terlama) tanpa menghapusnya dulu
+        const rawLogs = await redis.lRange(REDIS_LOG_BUFFER, -batchSize, -1);
+
+        // FIX: Guard parsing — jika satu entry corrupt, jangan crash seluruh batch
+        const logs = rawLogs.reduce((acc, raw) => {
+            try {
+                acc.push(JSON.parse(raw));
+            } catch {
+                console.warn("[TrafficLogger] Skipping malformed log entry:", raw?.slice?.(0, 80));
             }
-        }
+            return acc;
+        }, []);
 
         if (logs.length === 0) return;
 
-        // Batch INSERT ke PostgreSQL menggunakan createMany
+        // 2. Insert: Simpan ke PostgreSQL
         await prisma.apiRequestLog.createMany({
             data: logs.map(log => ({
                 method: log.method,
@@ -95,14 +126,19 @@ export const flushLogsToDatabase = async () => {
                 statusCode: log.statusCode,
                 duration: log.duration,
                 ipAddress: log.ipAddress,
-                userAgent: log.userAgent,
+                userAgent: simplifyUserAgent(log.userAgent),
                 userId: log.userId,
+                createdAt: new Date(log.createdAt), // ✅ Gunakan waktu asli saat request terjadi
             })),
             skipDuplicates: true,
         });
 
-        console.log(`[TrafficLogger] ✅ ${logs.length} log berhasil dipindahkan dari Redis ke PostgreSQL.`);
+        // 3. Trim: Jika insert berhasil, baru potong/hapus dari Redis
+        await redis.lTrim(REDIS_LOG_BUFFER, 0, -(batchSize + 1));
+
+        console.log(`[TrafficLogger] ✅ ${logs.length} log berhasil dipindahkan ke PostgreSQL.`);
     } catch (error) {
         console.error("[TrafficLogger] ❌ Gagal flush log ke database:", error.message);
+        // Data tetap ada di Redis karena lTrim tidak terpanggil, akan dicoba lagi di cron berikutnya.
     }
 };

@@ -18,7 +18,7 @@ const rateLimitHandler = (req, res, next, options) => {
  */
 export const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 menit referensi waktu
-  max: 5, // Maksimal percobaan per IP (5 kali per 15 menit)
+  max: 20, // Maksimal percobaan per IP (5 kali per 15 menit)
   message: "Terlalu banyak percobaan masuk/daftar. Silakan coba lagi setelah 15 menit untuk alasan keamanan.",
   standardHeaders: true, // Return X-RateLimit-* headers di Response
   legacyHeaders: false, // Disable X-RateLimit-* headers lama

@@ -2,7 +2,8 @@ import prisma from '../config/prismaClient.js';
 import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
-import redisClient from '../config/redisClient.js';
+import { getRedisClient } from '../config/redisClient.js';
+
 
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
@@ -74,8 +75,9 @@ export const initSocket = (io) => {
     }
 
     // --- 1b. TEST UPSTASH DATA CONNECTION ---
-    if (redisClient) {
-        redisClient.set('DIGISIGN_STATUS', 'Upstash Connected - ' + new Date().toISOString())
+    const redis = getRedisClient();
+    if (redis) {
+        redis.set('DIGISIGN_STATUS', 'Upstash Connected - ' + new Date().toISOString())
             .then(() => console.log('📝 Test Key [DIGISIGN_STATUS] berhasil ditulis ke Upstash'))
             .catch((err) => console.error('⚠️ Gagal menulis test key ke Upstash:', err.message));
     }

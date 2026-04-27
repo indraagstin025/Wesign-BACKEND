@@ -1,5 +1,5 @@
 import CommonError from "../errors/CommonError.js";
-import redisClient from "../config/redisClient.js";
+import { getRedisClient } from "../config/redisClient.js";
 import crypto from "crypto";
 
 // ✅ Redis Key Prefix & TTL
@@ -57,9 +57,10 @@ export class GroupSignatureService {
      * Menyimpan draft tanda tangan ke Redis.
      */
     async _saveDraftToRedis(documentId, userId, draftData) {
-        if (!redisClient) return null;
+        const redis = getRedisClient();
+        if (!redis) return null;
         const key = this._draftKey(documentId, userId);
-        await redisClient.setEx(key, DRAFT_TTL, JSON.stringify(draftData));
+        await redis.setEx(key, DRAFT_TTL, JSON.stringify(draftData));
         return draftData;
     }
 
@@ -67,8 +68,9 @@ export class GroupSignatureService {
      * Mengambil draft tanda tangan dari Redis.
      */
     async _getDraftFromRedis(documentId, userId) {
-        if (!redisClient) return null;
-        const raw = await redisClient.get(this._draftKey(documentId, userId));
+        const redis = getRedisClient();
+        if (!redis) return null;
+        const raw = await redis.get(this._draftKey(documentId, userId));
         return raw ? JSON.parse(raw) : null;
     }
 
@@ -76,8 +78,9 @@ export class GroupSignatureService {
      * Menghapus draft tanda tangan dari Redis.
      */
     async _deleteDraftFromRedis(documentId, userId) {
-        if (!redisClient) return;
-        await redisClient.del(this._draftKey(documentId, userId));
+        const redis = getRedisClient();
+        if (!redis) return;
+        await redis.del(this._draftKey(documentId, userId));
     }
 
     /**
@@ -85,12 +88,13 @@ export class GroupSignatureService {
      * Digunakan oleh updateDraftPosition dan deleteDraft yang hanya menerima signatureId.
      */
     async _findDraftBySignatureId(userId, signatureId) {
-        if (!redisClient) return null;
+        const redis = getRedisClient();
+        if (!redis) return null;
         const pattern = `${REDIS_DRAFT_PREFIX}*:${userId}`;
-        const keys = await redisClient.keys(pattern);
+        const keys = await redis.keys(pattern);
 
         for (const key of keys) {
-            const raw = await redisClient.get(key);
+            const raw = await redis.get(key);
             if (raw) {
                 const draft = JSON.parse(raw);
                 if (draft.id === signatureId) {
@@ -224,10 +228,11 @@ export class GroupSignatureService {
         const safeUserId = String(userId);
 
         // 1. Hapus dari Redis (jika ada)
-        if (redisClient) {
+        const redis = getRedisClient();
+        if (redis) {
             const found = await this._findDraftBySignatureId(safeUserId, signatureId);
             if (found) {
-                await redisClient.del(found.key);
+                await redis.del(found.key);
             }
         }
 
