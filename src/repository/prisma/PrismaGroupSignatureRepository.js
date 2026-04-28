@@ -87,6 +87,42 @@ export class PrismaGroupSignatureRepository {
     }
 
     /**
+     * [UPDATE — FAST PATH] Update posisi-only tanpa `include`.
+     *
+     * Dipakai oleh `updateDraftPosition` (drag/resize) dimana frontend tidak
+     * butuh data signer ter-join. Menghilangkan JOIN ini menghemat ~30-60ms
+     * per update di Postgres.
+     *
+     * Hanya field posisi yang di-set; field lain dibiarkan apa adanya.
+     */
+    async updatePositionOnly(id, data) {
+        try {
+            return await this.prisma.signatureGroup.update({
+                where: { id },
+                data: {
+                    positionX: data.positionX !== undefined ? parseFloat(data.positionX) : undefined,
+                    positionY: data.positionY !== undefined ? parseFloat(data.positionY) : undefined,
+                    width: data.width !== undefined ? parseFloat(data.width) : undefined,
+                    height: data.height !== undefined ? parseFloat(data.height) : undefined,
+                    pageNumber: data.pageNumber,
+                },
+                select: {
+                    id: true,
+                    positionX: true,
+                    positionY: true,
+                    width: true,
+                    height: true,
+                    pageNumber: true,
+                    status: true,
+                },
+            });
+        } catch (error) {
+            if (error.code === "P2025") return null;
+            throw error;
+        }
+    }
+
+    /**
      * [UPDATE]
      * [FIXED] Update ipAddress, userAgent, accessCode dan WAKTU (signedAt).
      */

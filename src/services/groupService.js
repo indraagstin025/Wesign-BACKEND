@@ -2,6 +2,17 @@ import crypto from "crypto";
 import GroupError from "../errors/GroupError.js";
 import CommonError from "../errors/CommonError.js";
 import { USER_QUOTAS } from "../config/constants.js";
+import redisClient, { safeCache } from "../config/redisClient.js";
+
+/**
+ * Cache TTL & key helpers untuk Group module.
+ *
+ * - `group:full:${id}` cache hasil getGroupById (full payload). TTL pendek
+ *   (5 menit) cukup karena ada invalidasi eksplisit pada setiap mutasi
+ *   (update name, delete, member join/leave/kick).
+ */
+const GROUP_FULL_TTL_SECONDS = 5 * 60;
+const groupFullKey = (groupId) => `group:full:${groupId}`;
 
 /**
  * Service class for handling business logic related to Groups, Members, and Invitations.
@@ -14,12 +25,24 @@ export class GroupService {
    * @param {Object} io - Socket.IO instance.
    * @param {Object} userService
    */
-  constructor(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService) {
+  constructor(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, redis = redisClient) {
     this.groupRepository = groupRepository;
     this.groupMemberRepository = groupMemberRepository;
     this.groupInvitationRepository = groupInvitationRepository;
     this.io = io;
     this.userService = userService;
+    this.redis = redis;
+  }
+
+  /**
+   * Hapus cache full-group (idempotent).
+   * @private
+   */
+  async _invalidateGroupCache(groupId) {
+    if (!this.redis || groupId === undefined || groupId === null) return;
+    await safeCache(async () => {
+      await this.redis.del(groupFullKey(groupId));
+    }, undefined);
   }
 
   async _isPremium(userId) {
@@ -45,13 +68,34 @@ export class GroupService {
 
   /**
    * Retrieves group details.
+   *
+   * Cache strategy: cek membership dulu (security check tetap real-time),
+   * baru lookup full payload via Redis. Cache di-invalidate pada setiap
+   * mutasi (update/delete/removeMember/acceptInvitation).
    */
   async getGroupById(groupId, userId) {
     const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
+    const cacheKey = groupFullKey(groupId);
+
+    if (this.redis) {
+      const cached = await safeCache(async () => {
+        const raw = await this.redis.get(cacheKey);
+        return raw ? JSON.parse(raw) : null;
+      }, null);
+      if (cached) return cached;
+    }
+
     const group = await this.groupRepository.findById(groupId);
     if (!group) throw GroupError.NotFound(groupId);
+
+    if (this.redis) {
+      await safeCache(async () => {
+        await this.redis.setEx(cacheKey, GROUP_FULL_TTL_SECONDS, JSON.stringify(group));
+      }, undefined);
+    }
+
     return group;
   }
 
@@ -109,6 +153,8 @@ export class GroupService {
 
     const newMember = await this.groupMemberRepository.createFromInvitation(invitation, userId);
 
+    await this._invalidateGroupCache(invitation.groupId);
+
     if (this.io) {
       const fullMemberData = await this.groupMemberRepository.findByGroupAndUser(invitation.groupId, userId);
       this.io.to(`group_${invitation.groupId}`).emit("group_member_update", {
@@ -136,6 +182,8 @@ export class GroupService {
 
     await this.groupMemberRepository.deleteById(target.id);
 
+    await this._invalidateGroupCache(groupId);
+
     if (this.io) {
       this.io.to(`group_${groupId}`).emit("group_member_update", {
         action: "kicked",
@@ -154,6 +202,8 @@ export class GroupService {
     if (!member || member.role !== "admin_group") throw GroupError.UnauthorizedAccess("Hanya admin yang bisa mengubah ini.");
 
     const updatedGroup = await this.groupRepository.update(groupId, { name });
+
+    await this._invalidateGroupCache(groupId);
 
     if (this.io) {
       this.io.to(`group_${groupId}`).emit("group_info_update", {
@@ -174,6 +224,7 @@ export class GroupService {
     if (!group) throw GroupError.NotFound();
     if (group.adminId !== userId) throw GroupError.UnauthorizedAccess("Hanya pemilik utama yang bisa menghapus grup.");
     await this.groupRepository.deleteById(groupId);
+    await this._invalidateGroupCache(groupId);
   }
 
   /**

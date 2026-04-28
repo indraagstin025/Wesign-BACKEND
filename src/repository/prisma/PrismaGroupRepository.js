@@ -53,11 +53,78 @@ export class PrismaGroupRepository extends GroupRepository {
   /**
    * @description Mencari satu grup berdasarkan ID-nya (INT).
    * [UPDATED] Mengambil status Admin dan Member untuk validasi Limit di Frontend.
+   *
+   * Performance: Query "deep include" tunggal (group + admin + members + user +
+   * documents + currentVersion + signerRequests + user + signatureGroup) tumbuh
+   * O(M × D × S) dan sering memicu cartesian explosion. Diganti dengan 3 query
+   * paralel yang masing-masing fokus pada satu sub-tree, lalu digabungkan di
+   * application layer.
    */
   async findById(groupId) {
     try {
-      const start = Date.now();
-      const result = await this.prisma.group.findUnique({
+      const [groupMeta, members, documents] = await Promise.all([
+        this.prisma.group.findUnique({
+          where: { id: groupId },
+          include: {
+            admin: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                userStatus: true,
+                premiumUntil: true,
+              },
+            },
+          },
+        }),
+        this.prisma.groupMember.findMany({
+          where: { groupId },
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                userStatus: true,
+                profilePictureUrl: true,
+              },
+            },
+          },
+        }),
+        this.prisma.document.findMany({
+          where: { groupId },
+          orderBy: { createdAt: "desc" },
+          include: {
+            currentVersion: true,
+            signerRequests: {
+              include: {
+                user: { select: { id: true, name: true, profilePictureUrl: true } },
+                signatureGroup: true, // koordinat X, Y, W, H untuk render preview
+              },
+            },
+          },
+        }),
+      ]);
+
+      if (!groupMeta) return null;
+
+      return {
+        ...groupMeta,
+        members,
+        documents,
+      };
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari grup: ${err.message}`);
+    }
+  }
+
+  /**
+   * Variant ringan tanpa documents/members — dipakai oleh service yang hanya
+   * butuh metadata grup (mis. validasi role, cek admin, dsb).
+   */
+  async findMetaById(groupId) {
+    try {
+      return await this.prisma.group.findUnique({
         where: { id: groupId },
         include: {
           admin: {
@@ -66,37 +133,11 @@ export class PrismaGroupRepository extends GroupRepository {
               name: true,
               email: true,
               userStatus: true,
-              premiumUntil: true
-            },
-          },
-          members: {
-            include: {
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  userStatus: true,
-                  profilePictureUrl: true
-                },
-              },
-            },
-          },
-          documents: {
-            orderBy: { createdAt: "desc" },
-            include: {
-              currentVersion: true,
-              signerRequests: {
-                include: {
-                  user: { select: { id: true, name: true, profilePictureUrl: true } },
-                  signatureGroup: true, // <--- SANGAT PENTING: Untuk mendapatkan koordinat X, Y, W, H
-                },
-              },
+              premiumUntil: true,
             },
           },
         },
       });
-      return result;
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mencari grup: ${err.message}`);
     }

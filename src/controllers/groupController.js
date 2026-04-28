@@ -48,6 +48,11 @@ export const createGroupController = (groupService) => {
 
     /**
      * @description Mengambil detail spesifik sebuah grup (termasuk daftar anggota dan dokumen).
+     *
+     * Performance: normalisasi profilePictureUrl dilakukan in-place dengan
+     * `forEach` (tanpa alokasi array baru) dalam satu lintasan terpisah per
+     * koleksi. Ini menghindari pola `.map` lama yang membentuk objek baru di
+     * setiap iterasi dan menambah pressure pada GC pada grup besar.
      */
     getGroupById: asyncHandler(async (req, res) => {
       const groupId = validateAndParseGroupId(req.params.groupId);
@@ -55,34 +60,27 @@ export const createGroupController = (groupService) => {
 
       const group = await groupService.getGroupById(groupId, userId);
 
-      // Normalisasi profilePictureUrl untuk seluruh anggota
-      if (group.members) {
-        group.members = group.members.map(member => {
-          if (member.user) {
-            member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
-          }
-          return member;
-        });
-      }
-
-      // Normalisasi untuk admin
-      if (group.admin) {
+      if (group?.admin) {
         group.admin.profilePictureUrl = formatAvatarUrl(group.admin.profilePictureUrl);
       }
 
-      // Normalisasi untuk penanda tangan di masing-masing dokumen
-      if (group.documents) {
-        group.documents = group.documents.map(doc => {
-          if (doc.signerRequests) {
-            doc.signerRequests = doc.signerRequests.map(req => {
-              if (req.user) {
-                req.user.profilePictureUrl = formatAvatarUrl(req.user.profilePictureUrl);
-              }
-              return req;
-            });
+      if (group?.members) {
+        for (const member of group.members) {
+          if (member?.user) {
+            member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
           }
-          return doc;
-        });
+        }
+      }
+
+      if (group?.documents) {
+        for (const doc of group.documents) {
+          if (!doc?.signerRequests) continue;
+          for (const sr of doc.signerRequests) {
+            if (sr?.user) {
+              sr.user.profilePictureUrl = formatAvatarUrl(sr.user.profilePictureUrl);
+            }
+          }
+        }
       }
 
       return sendSuccess(res, "Detail grup berhasil diambil.", group);
