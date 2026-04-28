@@ -34,11 +34,11 @@ export class PrismaGroupDocumentSignerRepository {
    */
   async findPendingByUserAndDoc(userId, documentId) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupDocumentSigner.findFirst({
         where: {
           userId: userId,
           documentId: documentId,
+          status: "PENDING",
         },
       });
       return result;
