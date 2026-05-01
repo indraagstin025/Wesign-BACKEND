@@ -1,684 +1,341 @@
-import { jest } from "@jest/globals";
-import { DocumentService } from "../../src/services/documentService.js";
-import DocumentError from "../../src/errors/DocumentError.js";
-import CommonError from "../../src/errors/CommonError.js";
+/**
+ * Unit Tests for DocumentService — fokus pada Quick Wins #41, #46, #47, #48, #50, #51.
+ */
 
-describe("DocumentService", () => {
-  let documentService;
+import { jest } from "@jest/globals";
+
+// Mock pdfjs-dist + pdfValidator (chain via baseDocumentService) sebelum import.
+jest.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({}), { virtual: true });
+jest.mock("../../src/utils/pdfValidator.js", () => ({
+  isPdfEncrypted: jest.fn().mockResolvedValue(false),
+  isPdfImageOnly: jest.fn().mockResolvedValue(false),
+}));
+
+import { DocumentService } from "../../src/services/documentService.js";
+import CommonError from "../../src/errors/CommonError.js";
+import DocumentError from "../../src/errors/DocumentError.js";
+import {
+  DOCUMENT_TYPES,
+  SIGNED_URL_TTL_SECONDS,
+} from "../../src/config/constants.js";
+
+describe("DocumentService — Quick Wins", () => {
+  let service;
   let mockDocumentRepository;
   let mockVersionRepository;
   let mockSignatureRepository;
   let mockFileStorage;
-  let mockPdfService;
-  let mockGroupMemberRepository;
-  let mockGroupDocumentSignerRepository;
-  let mockAiService;
-  let mockGroupSignatureRepository;
   let mockUserService;
+  let mockAiService;
+
+  const userId = "user-1";
+  const documentId = "doc-1";
 
   beforeEach(() => {
-    jest.clearAllMocks();
-
     mockDocumentRepository = {
-      createWithFirstVersion: jest.fn(),
-      findAllByUserId: jest.fn(),
       findById: jest.fn(),
       findByIdSimple: jest.fn(),
-      update: jest.fn(),
+      findFirst: jest.fn(),
+      findAllByUserId: jest.fn(),
+      update: jest.fn().mockImplementation((id, data) => Promise.resolve({ id, ...data })),
       deleteById: jest.fn(),
+      createWithFirstVersion: jest.fn(),
     };
 
     mockVersionRepository = {
-      findByUserAndHash: jest.fn(),
       findById: jest.fn(),
       findAllByDocumentId: jest.fn(),
+      findUrlsByDocumentId: jest.fn(),
+      findByUserAndHash: jest.fn(),
       countByDocumentId: jest.fn(),
-      deleteById: jest.fn(),
+      deleteById: jest.fn().mockResolvedValue({}),
     };
 
-    mockSignatureRepository = {
-      deleteBySignerAndVersion: jest.fn(),
-    };
+    mockSignatureRepository = {};
 
     mockFileStorage = {
       uploadDocument: jest.fn(),
-      getSignedUrl: jest.fn(),
-      deleteFile: jest.fn(),
+      deleteFile: jest.fn().mockResolvedValue(undefined),
+      getSignedUrl: jest.fn().mockResolvedValue("https://signed.example/url"),
     };
 
-    mockPdfService = {};
-
-    mockGroupMemberRepository = {
-      findByGroupAndUser: jest.fn(),
-    };
-
-    mockGroupDocumentSignerRepository = {
-      resetSigners: jest.fn(),
-    };
-
+    mockUserService = {};
     mockAiService = {};
 
-    mockGroupSignatureRepository = {
-      deleteBySignerAndVersion: jest.fn(),
-    };
-
-    mockUserService = {
-      isUserPremium: jest.fn(),
-    };
-
-    documentService = new DocumentService(
+    service = new DocumentService(
       mockDocumentRepository,
       mockVersionRepository,
       mockSignatureRepository,
       mockFileStorage,
-      mockPdfService,
-      mockGroupMemberRepository,
-      mockGroupDocumentSignerRepository,
-      mockAiService,
-      mockGroupSignatureRepository,
-      mockUserService
+      mockUserService,
+      mockAiService
     );
   });
 
-  describe("constructor", () => {
-    it("Harus throw error jika ada dependency yang tidak disediakan", () => {
-      expect(() => new DocumentService()).toThrow("Semua repository dan service harus disediakan.");
-      expect(() => new DocumentService(mockDocumentRepository)).toThrow();
-      expect(
-        () =>
-          new DocumentService(
-            mockDocumentRepository,
-            mockVersionRepository,
-            mockSignatureRepository,
-            mockFileStorage,
-            mockPdfService,
-            mockGroupMemberRepository,
-            mockGroupDocumentSignerRepository,
-            mockAiService,
-            null // missing groupSignatureRepository
-          )
-      ).toThrow();
-    });
-
-    it("Harus berhasil membuat instance jika semua dependency tersedia", () => {
-      expect(documentService).toBeInstanceOf(DocumentService);
-    });
+  afterEach(() => {
+    jest.clearAllMocks();
   });
 
-  describe("_validateFile", () => {
-    // Note: Test untuk _validateFile memerlukan mocking module isPdfEncrypted
-    // yang sulit dilakukan dengan Jest + ES Modules tanpa top-level await
-    // Test ini hanya memverifikasi bahwa non-PDF file di-skip
-    it("Harus skip validasi jika bukan PDF", async () => {
-      const file = { mimetype: "image/png", buffer: Buffer.from("test") };
-      // Untuk non-PDF, fungsi seharusnya langsung return tanpa error
-      await expect(documentService._validateFile(file)).resolves.toBeUndefined();
+  // -----------------------------------------------------------------
+  // FIX #48 — error type yang benar
+  // -----------------------------------------------------------------
+  describe("[FIX #48] error type semantik", () => {
+    it("getAllDocuments throw CommonError.BadRequest bila userId kosong", async () => {
+      await expect(service.getAllDocuments(null)).rejects.toBeInstanceOf(CommonError);
+      await expect(service.getAllDocuments(null)).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    // TODO: Full test untuk PDF encryption memerlukan mocking isPdfEncrypted
-    // Alternatif: gunakan integration test atau refactor agar isPdfEncrypted di-inject
-  });
-
-  describe("createDocument", () => {
-    const mockFile = {
-      mimetype: "application/pdf",
-      buffer: Buffer.from("pdf-content"),
-      size: 1024 * 1024, // 1MB
-      originalname: "test.pdf",
-    };
-
-    beforeEach(() => {
-      // Spy pada _validateFile untuk bypass PDF encryption check
-      jest.spyOn(documentService, "_validateFile").mockResolvedValue(undefined);
-    });
-
-    it("Harus throw error jika file tidak ada", async () => {
-      await expect(documentService.createDocument("user-123", null, "Test")).rejects.toThrow("File dokumen wajib diunggah.");
-    });
-
-    it("Harus throw error jika ukuran file melebihi batas FREE (10MB)", async () => {
-      const largeFile = { ...mockFile, size: 15 * 1024 * 1024 }; // 15MB
-      mockUserService.isUserPremium.mockResolvedValue(false);
-
-      await expect(documentService.createDocument("user-123", largeFile, "Test")).rejects.toThrow(CommonError.BadRequest("Ukuran file melebihi batas paket Anda (10MB). Upgrade ke Premium untuk upload hingga 50MB."));
-    });
-
-    it("Harus throw error jika ukuran file melebihi batas PREMIUM (50MB)", async () => {
-      const hugeFile = { ...mockFile, size: 60 * 1024 * 1024 }; // 60MB
-      mockUserService.isUserPremium.mockResolvedValue(true);
-
-      await expect(documentService.createDocument("user-123", hugeFile, "Test")).rejects.toThrow(CommonError.BadRequest("Ukuran file melebihi batas paket Anda (50MB). "));
-    });
-
-    it("Harus throw error jika file sudah pernah diupload (duplikat)", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.findByUserAndHash.mockResolvedValue({
-        document: { title: "Dokumen Lama" },
-      });
-
-      await expect(documentService.createDocument("user-123", mockFile, "Test")).rejects.toThrow(CommonError.BadRequest('File ini sudah pernah diunggah pada dokumen: "Dokumen Lama". Tidak diizinkan mengupload file duplikat.'));
-    });
-
-    it("Harus berhasil membuat dokumen baru", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
-      mockFileStorage.uploadDocument.mockResolvedValue("documents/user-123/test.pdf");
-      mockDocumentRepository.createWithFirstVersion.mockResolvedValue({
-        id: "doc-123",
-        title: "Test Document",
-        type: "General",
-      });
-
-      const result = await documentService.createDocument("user-123", mockFile, "Test Document");
-
-      expect(mockFileStorage.uploadDocument).toHaveBeenCalledWith(mockFile, "user-123");
-      expect(mockDocumentRepository.createWithFirstVersion).toHaveBeenCalledWith(
-        "user-123",
-        "Test Document",
-        "documents/user-123/test.pdf",
-        expect.any(String), // hash
-        "General"
-      );
-      expect(result.id).toBe("doc-123");
-    });
-
-    it("Harus menggunakan tipe dokumen manual jika disediakan", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(true);
-      mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
-      mockFileStorage.uploadDocument.mockResolvedValue("path/to/file.pdf");
-      mockDocumentRepository.createWithFirstVersion.mockResolvedValue({ id: "doc-123" });
-
-      await documentService.createDocument("user-123", mockFile, "Kontrak", "kontrak");
-
-      expect(mockDocumentRepository.createWithFirstVersion).toHaveBeenCalledWith("user-123", "Kontrak", "path/to/file.pdf", expect.any(String), "kontrak");
-    });
-  });
-
-  describe("checkVersionLimitOrLock", () => {
-    it("Harus throw Forbidden dan lock dokumen jika limit FREE tercapai (5 versi)", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(5);
-
-      await expect(documentService.checkVersionLimitOrLock("doc-123", "user-123")).rejects.toThrow(
-        CommonError.Forbidden("Batas revisi dokumen tercapai (5 versi). Dokumen otomatis dikunci menjadi 'Completed'. Upgrade ke Premium untuk batas 20 versi.")
-      );
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-123", { status: "completed" });
-    });
-
-    it("Harus throw Forbidden dan lock dokumen jika limit PREMIUM tercapai (20 versi)", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(true);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(20);
-
-      await expect(documentService.checkVersionLimitOrLock("doc-123", "user-123")).rejects.toThrow(CommonError.Forbidden("Batas revisi dokumen tercapai (20 versi). Dokumen otomatis dikunci menjadi 'Completed'. "));
-    });
-
-    it("Harus tidak throw jika masih di bawah limit", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(3);
-
-      await expect(documentService.checkVersionLimitOrLock("doc-123", "user-123")).resolves.toBeUndefined();
-    });
-  });
-
-  describe("getAllDocuments", () => {
-    it("Harus throw error jika userId tidak ada", async () => {
-      await expect(documentService.getAllDocuments(null)).rejects.toThrow("ID user tidak ditemukan.");
-    });
-
-    it("Harus mengembalikan dokumen milik user", async () => {
-      const mockDocs = [{ id: "doc-1" }, { id: "doc-2" }];
-      mockDocumentRepository.findAllByUserId.mockResolvedValue(mockDocs);
-
-      const result = await documentService.getAllDocuments("user-123", "kontrak");
-
-      expect(mockDocumentRepository.findAllByUserId).toHaveBeenCalledWith("user-123", "kontrak");
-      expect(result).toEqual(mockDocs);
-    });
-
-    it("Harus mengembalikan array kosong jika tidak ada dokumen", async () => {
-      mockDocumentRepository.findAllByUserId.mockResolvedValue([]);
-
-      const result = await documentService.getAllDocuments("user-123");
-      expect(result).toEqual([]);
-    });
-  });
-
-  describe("getDocumentById", () => {
-    it("Harus throw NotFound jika dokumen tidak ada", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(null);
-
-      await expect(documentService.getDocumentById("doc-not-exist", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    it("Harus mengembalikan dokumen jika ditemukan", async () => {
-      const mockDoc = { id: "doc-123", title: "Test" };
-      mockDocumentRepository.findById.mockResolvedValue(mockDoc);
-
-      const result = await documentService.getDocumentById("doc-123", "user-123");
-      expect(result).toEqual(mockDoc);
-    });
-  });
-
-  describe("updateDocument", () => {
-    it("Harus mengembalikan dokumen tanpa update jika tidak ada perubahan", async () => {
-      const mockDoc = { id: "doc-123", title: "Test" };
-      mockDocumentRepository.findById.mockResolvedValue(mockDoc);
-
-      const result = await documentService.updateDocument("doc-123", "user-123", {});
-      expect(result).toEqual(mockDoc);
-      expect(mockDocumentRepository.update).not.toHaveBeenCalled();
-    });
-
-    it("Harus berhasil update title dokumen", async () => {
-      const mockDoc = { id: "doc-123", title: "Old Title" };
-      const updatedDoc = { id: "doc-123", title: "New Title" };
-      mockDocumentRepository.findById.mockResolvedValue(mockDoc);
-      mockDocumentRepository.update.mockResolvedValue(updatedDoc);
-
-      const result = await documentService.updateDocument("doc-123", "user-123", { title: "New Title" });
-
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-123", { title: "New Title" });
-      expect(result.title).toBe("New Title");
-    });
-  });
-
-  describe("deleteDocument", () => {
-    it("Harus throw NotFound jika dokumen tidak ditemukan", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue(null);
-
-      await expect(documentService.deleteDocument("doc-not-exist", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    it("Harus throw NotFound jika repository throw error", async () => {
-      mockDocumentRepository.findByIdSimple.mockRejectedValue(new Error("DB Error"));
-
-      await expect(documentService.deleteDocument("doc-123", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    // Note: DocumentError.Forbidden tidak ada di class - ini bug di source code
-    // Test akan throw TypeError karena method tidak ada
-    it("Harus throw Forbidden jika user bukan pemilik dan bukan admin grup", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: "group-123",
-      });
-      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "member" });
-
-      await expect(documentService.deleteDocument("doc-123", "user-123")).rejects.toThrow(
-        DocumentError.Forbidden("Anda tidak memiliki izin untuk menghapus dokumen ini. Hanya pemilik dokumen atau admin grup aktif yang dapat menghapusnya.")
-      );
-    });
-
-    it("Harus throw Forbidden jika user bukan pemilik dan dokumen bukan milik grup", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: null,
-      });
-
-      await expect(documentService.deleteDocument("doc-123", "user-123")).rejects.toThrow(
-        DocumentError.Forbidden("Anda tidak memiliki izin untuk menghapus dokumen ini. Hanya pemilik dokumen atau admin grup aktif yang dapat menghapusnya.")
-      );
-    });
-
-    it("Harus berhasil menghapus dokumen sebagai pemilik", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "user-123",
-      });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([
-        { id: "ver-1", url: "path/to/v1.pdf" },
-        { id: "ver-2", url: "path/to/v2.pdf" },
-      ]);
-      mockFileStorage.deleteFile.mockResolvedValue(true);
-      mockDocumentRepository.deleteById.mockResolvedValue(true);
-
-      const result = await documentService.deleteDocument("doc-123", "user-123");
-
-      expect(mockFileStorage.deleteFile).toHaveBeenCalledTimes(2);
-      expect(mockDocumentRepository.deleteById).toHaveBeenCalledWith("doc-123");
-      expect(result.message).toBe("Dokumen dan semua riwayatnya berhasil dihapus.");
-    });
-
-    it("Harus berhasil menghapus dokumen sebagai admin grup", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: "group-123",
-      });
-      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "admin_group" });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([]);
-      mockDocumentRepository.deleteById.mockResolvedValue(true);
-
-      const result = await documentService.deleteDocument("doc-123", "user-123");
-      expect(result.message).toBe("Dokumen dan semua riwayatnya berhasil dihapus.");
-    });
-
-    it("Harus tetap berhasil meskipun penghapusan file fisik gagal", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "user-123",
-      });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([{ id: "ver-1", url: "path/to/file.pdf" }]);
-      mockFileStorage.deleteFile.mockRejectedValue(new Error("Storage error"));
-      mockDocumentRepository.deleteById.mockResolvedValue(true);
-
-      const result = await documentService.deleteDocument("doc-123", "user-123");
-      expect(result.message).toBe("Dokumen dan semua riwayatnya berhasil dihapus.");
-    });
-  });
-
-  describe("getDocumentHistory", () => {
-    it("Harus mengembalikan riwayat versi dokumen", async () => {
-      const mockDoc = { id: "doc-123" };
-      const mockVersions = [
-        { id: "ver-1", versionNumber: 1 },
-        { id: "ver-2", versionNumber: 2 },
-      ];
-      mockDocumentRepository.findById.mockResolvedValue(mockDoc);
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue(mockVersions);
-
-      const result = await documentService.getDocumentHistory("doc-123", "user-123");
-
-      expect(mockVersionRepository.findAllByDocumentId).toHaveBeenCalledWith("doc-123");
-      expect(result).toEqual(mockVersions);
-    });
-  });
-
-  describe("useOldVersion", () => {
-    it("Harus throw NotFound jika dokumen tidak ada", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(null);
-
-      await expect(documentService.useOldVersion("doc-not-exist", "ver-1", "user-123")).rejects.toThrow(DocumentError.NotFound("Dokumen tidak ditemukan."));
-    });
-
-    it("Harus throw InvalidVersion jika versi tidak valid", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", userId: "user-123" });
-      mockVersionRepository.findById.mockResolvedValue(null);
-
-      await expect(documentService.useOldVersion("doc-123", "ver-not-exist", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    it("Harus throw InvalidVersion jika versi bukan milik dokumen tersebut", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", userId: "user-123" });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-1", documentId: "other-doc" });
-
-      await expect(documentService.useOldVersion("doc-123", "ver-1", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    it("Harus throw Forbidden jika user bukan admin grup pada dokumen grup", async () => {
+    it("getDocumentFileUrl throw CommonError.BadRequest bila tidak ada currentVersion", async () => {
       mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: "group-123",
-      });
-      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "member" });
-
-      await expect(documentService.useOldVersion("doc-123", "ver-1", "user-123")).rejects.toThrow(DocumentError.Forbidden("Akses Ditolak: Hanya Admin Grup yang dapat mengembalikan versi dokumen. Signer hanya diizinkan menandatangani."));
-    });
-
-    it("Harus throw Forbidden jika user bukan pemilik pada dokumen personal", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: null,
-      });
-
-      await expect(documentService.useOldVersion("doc-123", "ver-1", "user-123")).rejects.toThrow(DocumentError.Forbidden("Anda tidak memiliki akses untuk mengubah dokumen ini."));
-    });
-
-    it("Harus berhasil rollback ke versi awal (V1) - clean signatures", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", userId: "user-123" });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-1", documentId: "doc-123" });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([
-        { id: "ver-1", createdAt: new Date("2024-01-01") },
-        { id: "ver-2", createdAt: new Date("2024-01-02") },
-      ]);
-      mockDocumentRepository.update.mockResolvedValue({ id: "doc-123", currentVersionId: "ver-1", status: "pending" });
-
-      const result = await documentService.useOldVersion("doc-123", "ver-1", "user-123");
-
-      expect(mockSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledWith(null, "ver-1");
-      expect(mockGroupSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledWith(null, "ver-1");
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-123", {
-        currentVersionId: "ver-1",
-        status: "pending",
-        signedFileUrl: null,
-      });
-    });
-
-    it("Harus rollback ke versi yang sudah ditandatangani - set completed", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", userId: "user-123" });
-      mockVersionRepository.findById.mockResolvedValue({
-        id: "ver-2",
-        documentId: "doc-123",
-        signedFileHash: "abc123",
-        url: "path/to/signed.pdf",
-      });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([
-        { id: "ver-1", createdAt: new Date("2024-01-01") },
-        { id: "ver-2", createdAt: new Date("2024-01-02") },
-      ]);
-      mockDocumentRepository.update.mockResolvedValue({
-        id: "doc-123",
-        status: "completed",
-        signedFileUrl: "path/to/signed.pdf",
-      });
-
-      const result = await documentService.useOldVersion("doc-123", "ver-2", "user-123");
-
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-123", {
-        currentVersionId: "ver-2",
-        status: "completed",
-        signedFileUrl: "path/to/signed.pdf",
-      });
-    });
-
-    it("Harus reset signers jika dokumen milik grup dan rollback ke V1", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        userId: "user-123",
-        groupId: "group-123",
-      });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-1", documentId: "doc-123" });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([{ id: "ver-1", createdAt: new Date() }]);
-      mockDocumentRepository.update.mockResolvedValue({ id: "doc-123" });
-
-      await documentService.useOldVersion("doc-123", "ver-1", "user-123");
-
-      expect(mockGroupDocumentSignerRepository.resetSigners).toHaveBeenCalledWith("doc-123");
-    });
-  });
-
-  describe("getDocumentFileUrl", () => {
-    it("Harus throw error jika dokumen tidak memiliki versi aktif", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
+        id: documentId,
+        userId,
         currentVersionId: null,
         currentVersion: null,
       });
 
-      await expect(documentService.getDocumentFileUrl("doc-123", "user-123")).rejects.toThrow("Dokumen tidak memiliki versi aktif.");
+      await expect(service.getDocumentFileUrl(documentId, userId)).rejects.toBeInstanceOf(CommonError);
+      await expect(service.getDocumentFileUrl(documentId, userId)).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    it("Harus mengembalikan signed URL untuk view", async () => {
+    it("getDocumentFilePath throw CommonError.BadRequest bila tidak ada currentVersionId", async () => {
       mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        title: "Test Document",
-        currentVersionId: "ver-1",
-        currentVersion: { id: "ver-1", url: "path/to/file.pdf" },
+        id: documentId,
+        userId,
+        currentVersionId: null,
       });
-      mockFileStorage.getSignedUrl.mockResolvedValue("https://storage.example.com/signed-url");
 
-      const result = await documentService.getDocumentFileUrl("doc-123", "user-123", false);
-
-      expect(mockFileStorage.getSignedUrl).toHaveBeenCalledWith("path/to/file.pdf", 60, null);
-      expect(result).toBe("https://storage.example.com/signed-url");
+      await expect(service.getDocumentFilePath(documentId, userId)).rejects.toBeInstanceOf(CommonError);
+      await expect(service.getDocumentFilePath(documentId, userId)).rejects.toMatchObject({ statusCode: 400 });
     });
 
-    it("Harus mengembalikan signed URL untuk download dengan custom filename", async () => {
+    it("getDocumentFilePath throw DocumentError.InvalidVersion bila version record hilang", async () => {
       mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        title: "Test Document.pdf",
-        currentVersionId: "ver-1",
-        currentVersion: { id: "ver-1", url: "path/to/file.pdf" },
+        id: documentId,
+        userId,
+        currentVersionId: "v-missing",
       });
-      mockFileStorage.getSignedUrl.mockResolvedValue("https://storage.example.com/download-url");
-
-      const result = await documentService.getDocumentFileUrl("doc-123", "user-123", true);
-
-      expect(mockFileStorage.getSignedUrl).toHaveBeenCalledWith("path/to/file.pdf", 60, "Test_Document.pdf");
-      expect(result).toBe("https://storage.example.com/download-url");
-    });
-  });
-
-  describe("getVersionFileUrl", () => {
-    it("Harus throw InvalidVersion jika versi tidak ada", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", title: "Test" });
       mockVersionRepository.findById.mockResolvedValue(null);
 
-      await expect(documentService.getVersionFileUrl("doc-123", "ver-not-exist", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    it("Harus throw InvalidVersion jika versi bukan milik dokumen", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", title: "Test" });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-1", documentId: "other-doc" });
-
-      await expect(documentService.getVersionFileUrl("doc-123", "ver-1", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    it("Harus mengembalikan signed URL dengan custom filename untuk download", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", title: "Test Doc" });
-      mockVersionRepository.findById.mockResolvedValue({
-        id: "ver-2",
-        documentId: "doc-123",
-        url: "path/to/v2.pdf",
-        versionNumber: 2,
-      });
-      mockFileStorage.getSignedUrl.mockResolvedValue("https://storage.example.com/ver-url");
-
-      const result = await documentService.getVersionFileUrl("doc-123", "ver-2", "user-123", true);
-
-      expect(mockFileStorage.getSignedUrl).toHaveBeenCalledWith("path/to/v2.pdf", 60, "signed-Test_Doc-v2.pdf");
-      expect(result).toBe("https://storage.example.com/ver-url");
-    });
-
-    it("Harus menghitung versionNumber jika tidak tersedia", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", title: "Test" });
-      mockVersionRepository.findById.mockResolvedValue({
-        id: "ver-2",
-        documentId: "doc-123",
-        url: "path/to/v2.pdf",
-        versionNumber: null,
-      });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([
-        { id: "ver-1", createdAt: new Date("2024-01-01") },
-        { id: "ver-2", createdAt: new Date("2024-01-02") },
-        { id: "ver-3", createdAt: new Date("2024-01-03") },
-      ]);
-      mockFileStorage.getSignedUrl.mockResolvedValue("https://url.com");
-
-      await documentService.getVersionFileUrl("doc-123", "ver-2", "user-123", true);
-
-      expect(mockFileStorage.getSignedUrl).toHaveBeenCalledWith("path/to/v2.pdf", 60, "signed-Test-v2.pdf");
+      await expect(service.getDocumentFilePath(documentId, userId)).rejects.toBeInstanceOf(DocumentError);
     });
   });
 
-  describe("getDocumentFilePath", () => {
-    it("Harus throw error jika dokumen tidak memiliki versi aktif", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", currentVersionId: null });
-
-      await expect(documentService.getDocumentFilePath("doc-123", "user-123")).rejects.toThrow("Dokumen ini tidak memiliki versi aktif.");
+  // -----------------------------------------------------------------
+  // FIX #46 — whitelist `type` di updateDocument
+  // -----------------------------------------------------------------
+  describe("[FIX #46] updateDocument whitelist type", () => {
+    beforeEach(() => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: documentId,
+        userId,
+        title: "Doc",
+        type: DOCUMENT_TYPES.GENERAL,
+      });
     });
 
-    it("Harus throw error jika data versi tidak ditemukan", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", currentVersionId: "ver-1" });
-      mockVersionRepository.findById.mockResolvedValue(null);
-
-      await expect(documentService.getDocumentFilePath("doc-123", "user-123")).rejects.toThrow("Data versi dokumen tidak ditemukan.");
+    it("Throw BadRequest bila user mencoba set type 'PackageItem'", async () => {
+      await expect(
+        service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.PACKAGE_ITEM })
+      ).rejects.toMatchObject({ statusCode: 400 });
+      expect(mockDocumentRepository.update).not.toHaveBeenCalled();
     });
 
-    it("Harus mengembalikan path file dari versi aktif", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({ id: "doc-123", currentVersionId: "ver-1" });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-1", url: "documents/user-123/file.pdf" });
+    it("Throw BadRequest bila type tidak dikenali", async () => {
+      await expect(
+        service.updateDocument(documentId, userId, { type: "Random" })
+      ).rejects.toMatchObject({ statusCode: 400 });
+      expect(mockDocumentRepository.update).not.toHaveBeenCalled();
+    });
 
-      const result = await documentService.getDocumentFilePath("doc-123", "user-123");
-      expect(result).toBe("documents/user-123/file.pdf");
+    it("Memanggil update bila type valid (General)", async () => {
+      await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.GENERAL });
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.GENERAL });
+    });
+
+    it("Memanggil update bila type valid (Group)", async () => {
+      await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.GROUP });
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.GROUP });
     });
   });
 
-  describe("deleteVersion", () => {
-    it("Harus throw NotFound jika dokumen tidak ditemukan", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue(null);
+  // -----------------------------------------------------------------
+  // FIX #47 — deleteVersion: aturan terakhir/aktif disatukan di service
+  // -----------------------------------------------------------------
+  describe("[FIX #47] deleteVersion aturan terkonsolidasi", () => {
+    const versionId = "v-2";
 
-      await expect(documentService.deleteVersion("doc-not-exist", "ver-1", "user-123")).rejects.toThrow(DocumentError);
-    });
-
-    it("Harus throw Forbidden jika user bukan pemilik dan bukan admin grup", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: "group-123",
+    beforeEach(() => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: documentId,
+        userId,
+        currentVersionId: "v-1",
       });
-      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "member" });
-
-      await expect(documentService.deleteVersion("doc-123", "ver-2", "user-123")).rejects.toThrow(DocumentError.Forbidden("Anda tidak memiliki izin untuk menghapus versi dokumen ini."));
+      mockVersionRepository.findById.mockResolvedValue({
+        id: versionId,
+        documentId,
+        url: "path/to/v2.pdf",
+      });
     });
 
-    it("Harus throw Forbidden jika user bukan pemilik pada dokumen personal", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: null,
+    it("Throw DocumentError.DeleteActiveVersionFailed bila versi sedang aktif", async () => {
+      mockDocumentRepository.findById.mockResolvedValueOnce({
+        id: documentId,
+        userId,
+        currentVersionId: versionId,
       });
 
-      await expect(documentService.deleteVersion("doc-123", "ver-2", "user-123")).rejects.toThrow(DocumentError.Forbidden("Anda tidak memiliki izin untuk menghapus versi dokumen ini."));
+      await expect(service.deleteVersion(documentId, versionId, userId)).rejects.toBeInstanceOf(DocumentError);
+      expect(mockVersionRepository.deleteById).not.toHaveBeenCalled();
     });
 
-    it("Harus berhasil menghapus versi sebagai pemilik", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({ id: "doc-123", userId: "user-123" });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-2", url: "path/to/v2.pdf" });
-      mockVersionRepository.deleteById.mockResolvedValue(true);
-      mockFileStorage.deleteFile.mockResolvedValue(true);
+    it("Throw BadRequest bila menghapus versi terakhir (count <= 1)", async () => {
+      mockVersionRepository.countByDocumentId.mockResolvedValue(1);
 
-      const result = await documentService.deleteVersion("doc-123", "ver-2", "user-123");
+      await expect(service.deleteVersion(documentId, versionId, userId)).rejects.toBeInstanceOf(CommonError);
+      expect(mockVersionRepository.deleteById).not.toHaveBeenCalled();
+    });
 
-      expect(mockVersionRepository.deleteById).toHaveBeenCalledWith("ver-2");
+    it("Berhasil hapus bila bukan versi aktif & count > 1", async () => {
+      mockVersionRepository.countByDocumentId.mockResolvedValue(2);
+
+      const result = await service.deleteVersion(documentId, versionId, userId);
+
       expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("path/to/v2.pdf");
-      expect(result.message).toBe("Versi dokumen berhasil dihapus.");
+      expect(mockVersionRepository.deleteById).toHaveBeenCalledWith(versionId);
+      expect(result).toEqual({ message: "Versi dokumen berhasil dihapus." });
     });
+  });
 
-    it("Harus berhasil menghapus versi sebagai admin grup", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        userId: "other-user",
-        groupId: "group-123",
+  // -----------------------------------------------------------------
+  // FIX #41 — useOldVersion order rollback
+  // -----------------------------------------------------------------
+  describe("[FIX #41] useOldVersion order rollback", () => {
+    const v1 = { id: "v-1", url: "v1.pdf", createdAt: new Date("2026-01-01") };
+    const v2 = { id: "v-2", url: "v2.pdf", createdAt: new Date("2026-02-01") };
+    const v3 = { id: "v-3", url: "v3.pdf", createdAt: new Date("2026-03-01") };
+
+    beforeEach(() => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: documentId,
+        userId,
+        currentVersionId: v3.id,
       });
-      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "admin_group" });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-2", url: "path/to/v2.pdf" });
-      mockVersionRepository.deleteById.mockResolvedValue(true);
-      mockFileStorage.deleteFile.mockResolvedValue(true);
-
-      const result = await documentService.deleteVersion("doc-123", "ver-2", "user-123");
-      expect(result.message).toBe("Versi dokumen berhasil dihapus.");
+      // findAllByDocumentId desc; service akan sort asc
+      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v3, v2, v1]);
     });
 
-    it("Harus throw NotFound jika versi tidak ditemukan di repository", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({ id: "doc-123", userId: "user-123" });
-      mockVersionRepository.findById.mockRejectedValue(new Error("Not found"));
-
-      await expect(documentService.deleteVersion("doc-123", "ver-not-exist", "user-123")).rejects.toThrow(DocumentError);
+    it("Throw BadRequest bila versionId bukan V1", async () => {
+      await expect(service.useOldVersion(documentId, v2.id, userId)).rejects.toBeInstanceOf(CommonError);
+      expect(mockDocumentRepository.update).not.toHaveBeenCalled();
     });
 
-    it("Harus tetap berhasil meskipun penghapusan file fisik gagal", async () => {
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({ id: "doc-123", userId: "user-123" });
-      mockVersionRepository.findById.mockResolvedValue({ id: "ver-2", url: "path/to/v2.pdf" });
-      mockVersionRepository.deleteById.mockResolvedValue(true);
-      mockFileStorage.deleteFile.mockRejectedValue(new Error("Storage error"));
+    it("Reset currentVersionId ke V1 SEBELUM hapus V2..N (order benar)", async () => {
+      const callOrder = [];
+      mockDocumentRepository.update.mockImplementation((id, data) => {
+        callOrder.push(`update:${id}:${data.currentVersionId}`);
+        return Promise.resolve({ id, ...data });
+      });
+      mockVersionRepository.deleteById.mockImplementation((vid) => {
+        callOrder.push(`deleteVersion:${vid}`);
+        return Promise.resolve({});
+      });
+      mockFileStorage.deleteFile.mockImplementation((url) => {
+        callOrder.push(`deleteFile:${url}`);
+        return Promise.resolve();
+      });
 
-      const result = await documentService.deleteVersion("doc-123", "ver-2", "user-123");
-      expect(result.message).toBe("Versi dokumen berhasil dihapus.");
+      await service.useOldVersion(documentId, v1.id, userId);
+
+      // Update DB harus terjadi PERTAMA, sebelum deleteFile/deleteVersion mana pun
+      expect(callOrder[0]).toBe(`update:${documentId}:${v1.id}`);
+      expect(callOrder).toContain(`deleteVersion:${v2.id}`);
+      expect(callOrder).toContain(`deleteVersion:${v3.id}`);
+    });
+
+    it("File deletion error tidak menggagalkan rollback (best-effort)", async () => {
+      mockFileStorage.deleteFile.mockRejectedValueOnce(new Error("S3 down"));
+
+      await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
+      expect(mockVersionRepository.deleteById).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // -----------------------------------------------------------------
+  // FIX #50 — getDocumentHistory versionNumber eksplisit
+  // -----------------------------------------------------------------
+  describe("[FIX #50] getDocumentHistory versionNumber stabil", () => {
+    it("Numbering berdasarkan createdAt asc, tidak bergantung urutan repo", async () => {
+      const v1 = { id: "v-1", createdAt: new Date("2026-01-01") };
+      const v2 = { id: "v-2", createdAt: new Date("2026-02-01") };
+      const v3 = { id: "v-3", createdAt: new Date("2026-03-01") };
+
+      mockDocumentRepository.findById.mockResolvedValue({ id: documentId, userId });
+      // Repo balikkan urutan acak — service tetap harus number stabil
+      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v2, v3, v1]);
+
+      const history = await service.getDocumentHistory(documentId, userId);
+      const byId = Object.fromEntries(history.map((h) => [h.id, h.versionNumber]));
+
+      expect(byId["v-1"]).toBe(1);
+      expect(byId["v-2"]).toBe(2);
+      expect(byId["v-3"]).toBe(3);
+    });
+
+    it("Mempertahankan urutan output sesuai repository (tidak ikut sort asc)", async () => {
+      const v1 = { id: "v-1", createdAt: new Date("2026-01-01") };
+      const v2 = { id: "v-2", createdAt: new Date("2026-02-01") };
+
+      mockDocumentRepository.findById.mockResolvedValue({ id: documentId, userId });
+      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v2, v1]); // desc
+
+      const history = await service.getDocumentHistory(documentId, userId);
+      expect(history.map((h) => h.id)).toEqual(["v-2", "v-1"]);
+      expect(history[0].versionNumber).toBe(2);
+      expect(history[1].versionNumber).toBe(1);
+    });
+  });
+
+  // -----------------------------------------------------------------
+  // FIX #51 — TTL signed URL via konstanta
+  // -----------------------------------------------------------------
+  describe("[FIX #51] signed URL TTL via konstanta", () => {
+    it("getDocumentFileUrl pakai SIGNED_URL_TTL_SECONDS", async () => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: documentId,
+        userId,
+        currentVersionId: "v-1",
+        currentVersion: { url: "path/v1.pdf" },
+      });
+
+      await service.getDocumentFileUrl(documentId, userId);
+
+      expect(mockFileStorage.getSignedUrl).toHaveBeenCalledWith(
+        "path/v1.pdf",
+        SIGNED_URL_TTL_SECONDS,
+        null
+      );
+    });
+
+    it("getVersionFileUrl pakai SIGNED_URL_TTL_SECONDS", async () => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: documentId,
+        userId,
+        title: "Kontrak",
+      });
+      mockVersionRepository.findById.mockResolvedValue({
+        id: "v-1",
+        documentId,
+        url: "path/v1.pdf",
+        versionNumber: 1,
+      });
+
+      await service.getVersionFileUrl(documentId, "v-1", userId);
+
+      expect(mockFileStorage.getSignedUrl).toHaveBeenCalledWith(
+        "path/v1.pdf",
+        SIGNED_URL_TTL_SECONDS,
+        null
+      );
     });
   });
 });

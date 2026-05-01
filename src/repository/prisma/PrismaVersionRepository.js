@@ -164,30 +164,23 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
+  /**
+   * Menghapus satu versi dokumen.
+   *
+   * [FIX #47] Aturan bisnis ("tidak boleh hapus versi terakhir / aktif")
+   * dipindah ke `documentService.deleteVersion`. Repository ini hanya
+   * bertanggung jawab terhadap operasi DB level (delete + handle missing).
+   */
   async deleteById(versionId) {
     try {
-      const versionToDelete = await this.prisma.documentVersion.findUnique({
-        where: { id: versionId },
-        select: { id: true, documentId: true },
-      });
-
-      if (!versionToDelete) {
-        throw CommonError.NotFound("Versi dokumen tidak ditemukan.");
-      }
-
-      const totalVersions = await this.prisma.documentVersion.count({
-        where: { documentId: versionToDelete.documentId },
-      });
-
-      if (totalVersions <= 1) {
-        throw CommonError.BadRequest("Anda tidak dapat menghapus versi asli (satu-satunya). Silakan hapus dokumen secara keseluruhan jika ingin menghapusnya.");
-      }
-
       return await this.prisma.documentVersion.delete({
         where: { id: versionId },
       });
     } catch (err) {
-      if (err instanceof CommonError) throw err;
+      // P2025 = "Record to delete does not exist."
+      if (err?.code === "P2025") {
+        throw CommonError.NotFound("Versi dokumen tidak ditemukan.");
+      }
       throw CommonError.DatabaseError(`Gagal menghapus versi dokumen: ${err.message}`);
     }
   }

@@ -1,6 +1,11 @@
 import DocumentError from "../errors/DocumentError.js";
 import CommonError from "../errors/CommonError.js";
-import { DOCUMENT_STATUS, DOCUMENT_TYPES } from "../config/constants.js";
+import {
+  DOCUMENT_STATUS,
+  DOCUMENT_TYPES,
+  USER_ALLOWED_DOCUMENT_TYPES,
+  SIGNED_URL_TTL_SECONDS,
+} from "../config/constants.js";
 import { sanitizeFilename } from "../utils/fileUtils.js";
 import { BaseDocumentService } from "./baseDocumentService.js";
 
@@ -60,7 +65,8 @@ export class DocumentService extends BaseDocumentService {
    * Mengambil semua dokumen personal milik user.
    */
   async getAllDocuments(userId, search = "", page = 1, limit = 10, status = "") {
-    if (!userId) throw new Error("ID user tidak ditemukan.");
+    // [FIX #48] error type yang benar (sebelumnya `throw new Error` -> 500 generic)
+    if (!userId) throw CommonError.BadRequest("ID user tidak ditemukan.");
     return this.documentRepository.findAllByUserId(userId, search, page, limit, status);
   }
 
@@ -88,7 +94,16 @@ export class DocumentService extends BaseDocumentService {
       dataToUpdate.title = updates.title;
     }
 
-    if (updates?.type) dataToUpdate.type = updates.type;
+    if (updates?.type !== undefined) {
+      // [FIX #46] whitelist tipe — user tidak boleh men-set `PackageItem`
+      // (membuat dokumen "hilang" dari listing `type: { not: 'PackageItem' }`).
+      if (!USER_ALLOWED_DOCUMENT_TYPES.includes(updates.type)) {
+        throw CommonError.BadRequest(
+          `Tipe dokumen '${updates.type}' tidak diizinkan. Gunakan salah satu dari: ${USER_ALLOWED_DOCUMENT_TYPES.join(", ")}.`
+        );
+      }
+      dataToUpdate.type = updates.type;
+    }
     if (!Object.keys(dataToUpdate).length) return document;
 
     return this.documentRepository.update(documentId, dataToUpdate);
@@ -141,12 +156,21 @@ export class DocumentService extends BaseDocumentService {
       throw DocumentError.InvalidVersion(versionId, documentId);
     }
 
-    // Tidak boleh hapus versi yg sedang aktif
+    // [FIX #47] Aturan bisnis disatukan di service-layer
+    // 1. Tidak boleh hapus versi yang sedang aktif
     if (document.currentVersionId === versionId) {
-      throw CommonError.BadRequest("Tidak dapat menghapus versi yang sedang aktif. Rollback ke versi lain terlebih dahulu.");
+      throw DocumentError.DeleteActiveVersionFailed();
+    }
+    // 2. Tidak boleh hapus versi terakhir (sebelumnya tersembunyi di repo,
+    //    sekarang dicek di sini agar repo cukup `delete` saja).
+    const totalVersions = await this.versionRepository.countByDocumentId(documentId);
+    if (totalVersions <= 1) {
+      throw CommonError.BadRequest(
+        "Tidak dapat menghapus versi terakhir. Hapus dokumen secara keseluruhan jika tidak diperlukan."
+      );
     }
 
-    // Hapus file fisik dari storage
+    // Hapus file fisik dari storage (best-effort)
     if (version.url) {
       try {
         await this.fileStorage.deleteFile(version.url);
@@ -155,7 +179,6 @@ export class DocumentService extends BaseDocumentService {
       }
     }
 
-    // Hapus record versi dari DB (repository sudah cek tidak boleh hapus versi terakhir)
     await this.versionRepository.deleteById(versionId);
 
     return { message: "Versi dokumen berhasil dihapus." };
@@ -172,9 +195,18 @@ export class DocumentService extends BaseDocumentService {
     const history = await this.versionRepository.findAllByDocumentId(document.id);
     
     // 3. Map values if needed (ensure they have version numbers)
-    return history.map((v, index) => ({
+    // [FIX #50] Numbering eksplisit berbasis `createdAt` ascending — tidak
+    // bergantung pada urutan desc dari repository (asumsi rapuh: bila order
+    // repo berubah, numbering ikut salah tanpa peringatan).
+    const sortedAsc = [...history].sort(
+      (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
+    );
+    const numberById = new Map();
+    sortedAsc.forEach((v, idx) => numberById.set(v.id, idx + 1));
+
+    return history.map((v) => ({
       ...v,
-      versionNumber: history.length - index, // V1 is oldest, length is newest
+      versionNumber: numberById.get(v.id),
     }));
   }
 
@@ -194,16 +226,27 @@ export class DocumentService extends BaseDocumentService {
 
     const v1 = allVersions[0];
 
-    for (let i = 1; i < allVersions.length; i++) {
-        if (allVersions[i].url) await this.fileStorage.deleteFile(allVersions[i].url);
-        await this.versionRepository.deleteById(allVersions[i].id);
-    }
-
-    return this.documentRepository.update(documentId, {
+    // [FIX #41] Reset `currentVersionId` ke V1 SEBELUM hapus V2..N — hindari
+    // FK constraint error / window state inkonsisten (pola sama dengan #2
+    // di `groupDocumentService.rollbackGroupDocument`).
+    const updatedDoc = await this.documentRepository.update(documentId, {
       currentVersionId: v1.id,
       status: DOCUMENT_STATUS.PENDING,
       signedFileUrl: null,
     });
+
+    for (let i = 1; i < allVersions.length; i++) {
+      if (allVersions[i].url) {
+        try {
+          await this.fileStorage.deleteFile(allVersions[i].url);
+        } catch (err) {
+          console.warn(`[Warning] Gagal menghapus file fisik ${allVersions[i].url}:`, err.message);
+        }
+      }
+      await this.versionRepository.deleteById(allVersions[i].id);
+    }
+
+    return updatedDoc;
   }
 
   /**
@@ -212,11 +255,17 @@ export class DocumentService extends BaseDocumentService {
   async getDocumentFileUrl(documentId, userId, isDownload = false) {
     const document = await this.getDocumentById(documentId, userId);
     if (!document.currentVersionId || !document.currentVersion) {
-      throw new Error("Dokumen tidak memiliki versi aktif.");
+      // [FIX #48] error type yang benar
+      throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
     }
 
     const customFilename = isDownload ? sanitizeFilename(document.title) : null;
-    return this.fileStorage.getSignedUrl(document.currentVersion.url, 60, customFilename);
+    // [FIX #51] TTL signed URL via konstanta, bukan magic number
+    return this.fileStorage.getSignedUrl(
+      document.currentVersion.url,
+      SIGNED_URL_TTL_SECONDS,
+      customFilename
+    );
   }
 
   /**
@@ -236,7 +285,8 @@ export class DocumentService extends BaseDocumentService {
       customFilename = sanitizeFilename(`signed-${document.title}-v${vNum}`);
     }
 
-    return this.fileStorage.getSignedUrl(version.url, 60, customFilename);
+    // [FIX #51] TTL via konstanta
+    return this.fileStorage.getSignedUrl(version.url, SIGNED_URL_TTL_SECONDS, customFilename);
   }
 
   /**
@@ -244,10 +294,13 @@ export class DocumentService extends BaseDocumentService {
    */
   async getDocumentFilePath(documentId, userId) {
     const document = await this.getDocumentById(documentId, userId);
-    if (!document.currentVersionId) throw new Error("Tidak ada versi aktif.");
+    // [FIX #48] error type yang benar (sebelumnya `throw new Error` -> 500 generic)
+    if (!document.currentVersionId) {
+      throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+    }
 
     const version = await this.versionRepository.findById(document.currentVersionId);
-    if (!version) throw new Error("Data versi tidak ditemukan.");
+    if (!version) throw DocumentError.InvalidVersion(document.currentVersionId, documentId);
 
     return version.url;
   }

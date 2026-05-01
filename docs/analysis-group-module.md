@@ -506,7 +506,7 @@ Tanggal review: 29 April 2026.
 | Frontend `utils/groupValidation.js` | Single source of truth untuk konstrain (name 100, title 200, file 20MB, role whitelist) |
 | Backend `groupDocumentController.uploadGroupDocument` | Izinkan `signerUserIds = []` → dokumen DRAFT (sinkron dengan janji UI) |
 
-### Document Module (Bagian D–F) — ⏳ Belum Dikerjakan
+### Document Module (Bagian D–F) — 🚧 In Progress
 
 | # | Lokasi | Issue | Severity | Status |
 |---|--------|-------|----------|--------|
@@ -520,17 +520,17 @@ Tanggal review: 29 April 2026.
 | 38 | `PrismaDocumentRepository.findById` | `console.log` debug aktif (non-prod) | Low | ⏳ Pending |
 | 39 | `PrismaDocumentRepository.deleteById` | Pakai `deleteMany` di PK unique | Low | ⏳ Pending |
 | 40 | `PrismaDocumentRepository.findById` & `PrismaVersionRepository.findAllByDocumentId` | Over-fetch nested include + tidak ada paginasi versi | Low–Medium | ⏳ Pending |
-| 41 | `documentService.useOldVersion` | Sama dengan #2 — order delete sebelum reset `currentVersionId` → potensi FK error | **High** | ⏳ Pending |
+| 41 | `documentService.useOldVersion` | Sama dengan #2 — order delete sebelum reset `currentVersionId` → potensi FK error | **High** | ✅ Fixed (reset `currentVersionId` sebelum loop delete + try/catch best-effort delete file) |
 | 42 | `baseDocumentService._verifyAccess` | `isPersonalSigner` tidak filter `signerId === userId` → false-positive akses bila pakai `findByIdSimple` | **High** | ⏳ Pending |
 | 43 | `documentService.createDocument` | Race condition hash duplicate + interaksi dengan fallback P2002 → state korup | **High** | ⏳ Pending |
 | 44 | `documentService.constructor` | Tidak inject `groupMemberRepository` → admin grup branch dead di `_verifyAccess` | Medium | ⏳ Pending |
 | 45 | `baseDocumentService` & `PrismaDocumentRepository` | Logic akses duplikat (dua sumber kebenaran) | Medium | ⏳ Pending |
-| 46 | `documentService.updateDocument` | `type` tidak di-whitelist (bisa diubah ke `PackageItem`) | Medium | ⏳ Pending |
-| 47 | `documentService.deleteVersion` | Aturan "tidak boleh hapus versi terakhir" tersebar di service & repo | Low–Medium | ⏳ Pending |
-| 48 | `documentService` (`getAllDocuments`/`getDocumentFileUrl`/`getDocumentFilePath`) | `throw new Error(...)` generik → 500 alih-alih HTTP code spesifik | Medium | ⏳ Pending |
+| 46 | `documentService.updateDocument` | `type` tidak di-whitelist (bisa diubah ke `PackageItem`) | Medium | ✅ Fixed (whitelist `USER_ALLOWED_DOCUMENT_TYPES` = General/Group) |
+| 47 | `documentService.deleteVersion` | Aturan "tidak boleh hapus versi terakhir" tersebar di service & repo | Low–Medium | ✅ Fixed (rule disatukan di service via `countByDocumentId`; repo `delete` + handle P2025) |
+| 48 | `documentService` (`getAllDocuments`/`getDocumentFileUrl`/`getDocumentFilePath`) | `throw new Error(...)` generik → 500 alih-alih HTTP code spesifik | Medium | ✅ Fixed (semua → `CommonError.BadRequest` / `DocumentError.InvalidVersion`) |
 | 49 | `documentService.useOldVersion` | Tidak hapus signatures terkait V2+ → orphan; tidak audit log | Medium | ⏳ Pending |
-| 50 | `documentService.getDocumentHistory` | `versionNumber` dihitung dari order array (rapuh) | Low | ⏳ Pending |
-| 51 | `documentService` signed URL | TTL hardcoded `60` (magic number) | Low | ⏳ Pending |
+| 50 | `documentService.getDocumentHistory` | `versionNumber` dihitung dari order array (rapuh) | Low | ✅ Fixed (numbering eksplisit berbasis `createdAt` ascending via `Map`) |
+| 51 | `documentService` signed URL | TTL hardcoded `60` (magic number) | Low | ✅ Fixed (`SIGNED_URL_TTL_SECONDS` di `config/constants.js`) |
 | 52 | `baseDocumentService._validateFile` | Asumsi `file.buffer` ada (multer memoryStorage) tanpa dokumentasi | Low | ⏳ Pending |
 | 53 | `baseDocumentService._getFileSizeLimit` | Dead code Premium (selalu return Bypass Mode) | Low | ⏳ Pending |
 | 54 | `documentController.createDocument` | Tidak validasi `req.file` & `title` → 500 | **High** | ⏳ Pending |
@@ -562,12 +562,20 @@ Tanggal review: 29 April 2026.
 
 **Statistik Group Module**: 23 dari 30 issue diperbaiki, 7 di-skip (alasan tercatat), 0 pending.
 
-### Document Module — ⏳ Belum Dikerjakan
+### Document Module — 🚧 Sedang Dikerjakan (Bertahap)
 
-Prioritas tinggi yang harus didahulukan saat lanjut:
-1. **Fix issue #41** (`useOldVersion` order rollback) — pola sama dengan #2 yang sudah dikerjakan di Group.
-2. **Fix issue #42** (`_verifyAccess` `isPersonalSigner` false-positive) — security latent.
-3. **Fix issue #43** (`createDocument` race + fallback P2002) — kombinasi dengan #32 di repo.
-4. **Fix issue #54** (`documentController.createDocument` validasi file/title) — pola sama dengan #21 di Group.
-5. **Fix issue #31 & #32** (authorization di repo + fallback P2002 silent) — perubahan arsitektur.
+#### PR-by-PR progress
+
+1. ✅ **PR Quick Wins DocumentService** — #41 (order rollback), #46 (whitelist `type`), #47 (rule terkonsolidasi `deleteVersion`), #48 (error type semantik), #50 (versionNumber stabil), #51 (TTL via konstanta).
+
+#### Sisa pekerjaan
+
+2. ⏳ **Security fix `_verifyAccess`** — #42, #44 (admin grup branch dead karena `groupMemberRepository` tidak di-inject).
+3. ⏳ **`useOldVersion` cleanup signatures + audit** — #49, #45 (logic akses duplikat).
+4. ⏳ **`createDocument` race + `VersionRepository.create` P2002** — #43, #32.
+5. ⏳ **Repository: authorization keluar dari `findById`** — #31, #34, #35, #38, #39 (refactor arsitektur, paling besar).
+6. ⏳ **`VersionRepository` methods** — #33, #36, #37, #40.
+7. ⏳ **`documentController` hardening** — #54–#64.
+
+**Statistik Document Module**: 6 dari 34 issue diperbaiki, 28 pending.
 

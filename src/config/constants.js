@@ -47,3 +47,20 @@ export const DOCUMENT_TYPES = {
   GROUP: "Group",
   PACKAGE_ITEM: "PackageItem",
 };
+
+/**
+ * Whitelist tipe dokumen yang boleh di-set user via API publik
+ * (tidak termasuk `PackageItem` — itu internal flag untuk dokumen di dalam
+ * paket; user yang me-set ini akan "menyembunyikan" dokumennya sendiri dari
+ * `findAllByUserId` yang memfilter `type: { not: 'PackageItem' }`).
+ */
+export const USER_ALLOWED_DOCUMENT_TYPES = Object.freeze([
+  DOCUMENT_TYPES.GENERAL,
+  DOCUMENT_TYPES.GROUP,
+]);
+
+/**
+ * TTL (detik) untuk signed URL view/download dokumen.
+ * Dipakai di `documentService.getDocumentFileUrl`/`getVersionFileUrl`.
+ */
+export const SIGNED_URL_TTL_SECONDS = 60;
