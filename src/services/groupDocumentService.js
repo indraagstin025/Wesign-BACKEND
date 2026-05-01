@@ -334,31 +334,36 @@ export class GroupDocumentService extends BaseDocumentService {
         throw CommonError.BadRequest("Dokumen yang sudah selesai tidak dapat di-rollback.");
     }
 
-    const allVersions = await this.versionRepository.findAllByDocumentId(documentId);
-    allVersions.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    // [FIX #40] Pakai light variant \u2014 hanya butuh `id`, `url`, `createdAt`
+    // untuk rollback (sudah di-order ASC dari repo, jadi tidak perlu sort lagi).
+    const allVersions = await this.versionRepository.findAllIdsByDocumentId(documentId);
 
     if (allVersions.length === 0 || allVersions[0].id !== versionId) {
       throw CommonError.BadRequest("Hanya dapat rollback ke versi asli (V1).");
     }
 
     const v1 = allVersions[0];
+    const versionsToRemove = allVersions.slice(1);
+    const removedVersionIds = versionsToRemove.map((v) => v.id);
 
     // [FIX #2] STEP 1: Reset currentVersionId ke V1 SEBELUM menghapus V2+.
     // Bila tidak, currentVersionId masih menunjuk versi yang akan dihapus
     // -> potensi FK constraint error / circular reference.
     await this.documentRepository.update(documentId, { currentVersionId: v1.id });
 
-    // STEP 2: Hapus V2+ (file fisik + DB record).
-    for (let i = 1; i < allVersions.length; i++) {
-        if (allVersions[i].url) {
-            try {
-                await this.fileStorage.deleteFile(allVersions[i].url);
-            } catch (err) {
-                console.warn(`[rollbackGroupDocument] Gagal hapus file ${allVersions[i].url}:`, err.message);
-            }
+    // [FIX #37] STEP 2: Loop file storage delete TETAP per-versi (tidak ada
+    // bulk API di FileStorage), namun DB delete dijalankan satu kali via
+    // `deleteManyByIds` (1 round-trip, bukan N).
+    for (const v of versionsToRemove) {
+      if (v.url) {
+        try {
+          await this.fileStorage.deleteFile(v.url);
+        } catch (err) {
+          console.warn(`[rollbackGroupDocument] Gagal hapus file ${v.url}:`, err.message);
         }
-        await this.versionRepository.deleteById(allVersions[i].id);
+      }
     }
+    await this.versionRepository.deleteManyByIds(removedVersionIds);
 
     // STEP 3: Reset signers status (kembali ke PENDING, signatureGroupId di-null-kan).
     await this.groupDocumentSignerRepository.resetSigners(documentId);

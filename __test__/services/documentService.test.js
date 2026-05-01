@@ -46,11 +46,14 @@ describe("DocumentService — Quick Wins", () => {
 
     mockVersionRepository = {
       findById: jest.fn(),
+      findByIdSimple: jest.fn(),
       findAllByDocumentId: jest.fn(),
+      findAllIdsByDocumentId: jest.fn(),
       findUrlsByDocumentId: jest.fn(),
       findByUserAndHash: jest.fn(),
       countByDocumentId: jest.fn(),
       deleteById: jest.fn().mockResolvedValue({}),
+      deleteManyByIds: jest.fn().mockResolvedValue({ count: 0 }),
     };
 
     mockSignatureRepository = {
@@ -122,7 +125,8 @@ describe("DocumentService — Quick Wins", () => {
         userId,
         currentVersionId: "v-missing",
       });
-      mockVersionRepository.findById.mockResolvedValue(null);
+      // [FIX #40] Service skrg pakai findByIdSimple (light variant)
+      mockVersionRepository.findByIdSimple.mockResolvedValue(null);
 
       await expect(service.getDocumentFilePath(documentId, userId)).rejects.toBeInstanceOf(DocumentError);
     });
@@ -178,7 +182,8 @@ describe("DocumentService — Quick Wins", () => {
         userId,
         currentVersionId: "v-1",
       });
-      mockVersionRepository.findById.mockResolvedValue({
+      // [FIX #40] Service deleteVersion skrg pakai findByIdSimple
+      mockVersionRepository.findByIdSimple.mockResolvedValue({
         id: versionId,
         documentId,
         url: "path/to/v2.pdf",
@@ -211,6 +216,8 @@ describe("DocumentService — Quick Wins", () => {
       expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("path/to/v2.pdf");
       expect(mockVersionRepository.deleteById).toHaveBeenCalledWith(versionId);
       expect(result).toEqual({ message: "Versi dokumen berhasil dihapus." });
+      // [FIX #40] deleteVersion sengaja TIDAK pakai bulk (hanya 1 versi)
+      expect(mockVersionRepository.deleteManyByIds).not.toHaveBeenCalled();
     });
   });
 
@@ -303,8 +310,9 @@ describe("DocumentService — Quick Wins", () => {
         userId,
         currentVersionId: v3.id,
       });
-      // findAllByDocumentId desc; service akan sort asc
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v3, v2, v1]);
+      // [FIX #40] Service skrg pakai findAllIdsByDocumentId (light variant, ASC).
+      // Mock berperilaku sama — sorted ASC dari repo.
+      mockVersionRepository.findAllIdsByDocumentId.mockResolvedValue([v1, v2, v3]);
     });
 
     it("Throw BadRequest bila versionId bukan V1", async () => {
@@ -318,9 +326,9 @@ describe("DocumentService — Quick Wins", () => {
         callOrder.push(`update:${id}:${data.currentVersionId}`);
         return Promise.resolve({ id, ...data });
       });
-      mockVersionRepository.deleteById.mockImplementation((vid) => {
-        callOrder.push(`deleteVersion:${vid}`);
-        return Promise.resolve({});
+      mockVersionRepository.deleteManyByIds.mockImplementation((ids) => {
+        callOrder.push(`deleteManyByIds:${ids.join(",")}`);
+        return Promise.resolve({ count: ids.length });
       });
       mockFileStorage.deleteFile.mockImplementation((url) => {
         callOrder.push(`deleteFile:${url}`);
@@ -329,17 +337,19 @@ describe("DocumentService — Quick Wins", () => {
 
       await service.useOldVersion(documentId, v1.id, userId);
 
-      // Update DB harus terjadi PERTAMA, sebelum deleteFile/deleteVersion mana pun
+      // Update DB harus terjadi PERTAMA, sebelum deleteFile/deleteManyByIds
       expect(callOrder[0]).toBe(`update:${documentId}:${v1.id}`);
-      expect(callOrder).toContain(`deleteVersion:${v2.id}`);
-      expect(callOrder).toContain(`deleteVersion:${v3.id}`);
+      // [FIX #37] DB delete sekali via bulk, BUKAN N kali via deleteById
+      expect(callOrder).toContain(`deleteManyByIds:${v2.id},${v3.id}`);
+      expect(mockVersionRepository.deleteById).not.toHaveBeenCalled();
     });
 
     it("File deletion error tidak menggagalkan rollback (best-effort)", async () => {
       mockFileStorage.deleteFile.mockRejectedValueOnce(new Error("S3 down"));
 
       await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
-      expect(mockVersionRepository.deleteById).toHaveBeenCalledTimes(2);
+      // [FIX #37] satu bulk call, dengan ID v2 dan v3
+      expect(mockVersionRepository.deleteManyByIds).toHaveBeenCalledWith([v2.id, v3.id]);
     });
   });
 
@@ -358,7 +368,8 @@ describe("DocumentService — Quick Wins", () => {
         title: "Kontrak A",
         currentVersionId: v3.id,
       });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v3, v2, v1]);
+      // [FIX #40] Service skrg pakai findAllIdsByDocumentId (light variant, ASC).
+      mockVersionRepository.findAllIdsByDocumentId.mockResolvedValue([v1, v2, v3]);
     });
 
     it("Memanggil signatureRepository.deleteBySignerAndVersion(null, versionId) untuk setiap versi yang dihapus", async () => {
@@ -373,8 +384,8 @@ describe("DocumentService — Quick Wins", () => {
       mockSignatureRepository.deleteBySignerAndVersion.mockRejectedValueOnce(new Error("DB blip"));
 
       await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
-      // Versi tetap dihapus walau cleanup signature gagal
-      expect(mockVersionRepository.deleteById).toHaveBeenCalledTimes(2);
+      // [FIX #37] Versi tetap dihapus via bulk walau cleanup signature gagal
+      expect(mockVersionRepository.deleteManyByIds).toHaveBeenCalledWith([v2.id, v3.id]);
     });
 
     it("Emit auditService.log('ROLLBACK_DOCUMENT_VERSION', ...) dengan req", async () => {
@@ -398,11 +409,12 @@ describe("DocumentService — Quick Wins", () => {
       const result = await service.useOldVersion(documentId, v1.id, userId);
 
       expect(result).toBeDefined();
-      // currentVersionId tetap di-update dan versi tetap di-cleanup
+      // currentVersionId tetap di-update dan versi tetap di-cleanup via bulk
       expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, expect.objectContaining({
         currentVersionId: v1.id,
       }));
-      expect(mockVersionRepository.deleteById).toHaveBeenCalledTimes(2);
+      // [FIX #37] satu bulk call alih-alih N deleteById
+      expect(mockVersionRepository.deleteManyByIds).toHaveBeenCalledWith([v2.id, v3.id]);
     });
 
     it("Tidak crash bila auditService null", async () => {
@@ -498,7 +510,8 @@ describe("DocumentService — Quick Wins", () => {
         userId,
         title: "Kontrak",
       });
-      mockVersionRepository.findById.mockResolvedValue({
+      // [FIX #40] Service skrg pakai findByIdSimple
+      mockVersionRepository.findByIdSimple.mockResolvedValue({
         id: "v-1",
         documentId,
         url: "path/v1.pdf",

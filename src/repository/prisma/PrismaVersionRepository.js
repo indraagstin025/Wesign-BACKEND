@@ -72,9 +72,28 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
+  /**
+   * @description Mengambil satu versi dokumen lengkap dengan relasi yang
+   * dibutuhkan flow signing/PDF generation.
+   *
+   * [FIX #36] Sebelumnya method ini melempar `CommonError.NotFound` saat
+   * record tidak ada — inkonsisten dengan konvensi `findById` (nullable)
+   * di repo lain (`PrismaDocumentRepository.findById`,
+   * `PrismaDocumentRepository.findByIdSimple`, dll). Caller tidak bisa
+   * membedakan "tidak ada" dari "DB error" tanpa parsing pesan/code.
+   * Sekarang: return `null` bila tidak ada; caller WAJIB cek `if (!version)`
+   * dan melempar error domain yang sesuai (`DocumentError.InvalidVersion` /
+   * `SignatureError.NotFound`). Semua caller existing sudah memiliki guard
+   * `if (!version)` di atas, jadi perubahan ini back-compatible.
+   *
+   * Catatan #40: include masih cukup berat (signaturesPersonal, signaturesGroup,
+   * packages) karena dibutuhkan oleh `signatureService.signDocument` dan
+   * `pdfService.generateSignedPdf`. Untuk kebutuhan light-fetch, gunakan
+   * `findByIdSimple` di bawah.
+   */
   async findById(versionId) {
     try {
-      const version = await this.prisma.documentVersion.findUnique({
+      return await this.prisma.documentVersion.findUnique({
         where: { id: versionId },
         include: {
           document: true,
@@ -94,14 +113,36 @@ export class PrismaVersionRepository extends VersionRepository {
           },
         },
       });
-
-      if (!version) {
-        throw CommonError.NotFound(`Versi dokumen dengan ID '${versionId}' tidak ditemukan.`);
-      }
-      return version;
     } catch (err) {
-      if (err instanceof CommonError) throw err;
       throw CommonError.DatabaseError(`Gagal mengambil versi dokumen: ${err.message}`);
+    }
+  }
+
+  /**
+   * @description [FIX #40] Variant light dari `findById` — hanya field dasar
+   * (tanpa relasi signaturesPersonal/signaturesGroup/packages). Cocok untuk
+   * caller yang hanya butuh metadata versi (mis. `documentService.deleteVersion`,
+   * `getVersionFileUrl`, `getDocumentFilePath`). Mengurangi over-fetch.
+   *
+   * @param {string} versionId
+   * @returns {Promise<{id: string, documentId: string, url: string, hash: string, createdAt: Date}|null>}
+   */
+  async findByIdSimple(versionId) {
+    try {
+      return await this.prisma.documentVersion.findUnique({
+        where: { id: versionId },
+        select: {
+          id: true,
+          documentId: true,
+          userId: true,
+          url: true,
+          hash: true,
+          signedFileHash: true,
+          createdAt: true,
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil versi dokumen (simple): ${err.message}`);
     }
   }
 
@@ -124,6 +165,32 @@ export class PrismaVersionRepository extends VersionRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil semua versi dokumen: ${err.message}`);
+    }
+  }
+
+  /**
+   * @description [FIX #40] Variant light dari `findAllByDocumentId` \u2014 hanya
+   * `id`, `url`, `createdAt`. Dipakai oleh flow rollback (`useOldVersion`,
+   * `rollbackGroupDocument`) yang hanya butuh meta versi untuk mengurutkan
+   * berdasarkan tanggal + menghapus file fisik. Mengurangi over-fetch
+   * signaturesPersonal/signaturesGroup/packages untuk skenario ini.
+   *
+   * @param {string} documentId
+   * @returns {Promise<Array<{id: string, url: string, createdAt: Date}>>}
+   */
+  async findAllIdsByDocumentId(documentId) {
+    try {
+      return await this.prisma.documentVersion.findMany({
+        where: { documentId },
+        orderBy: { createdAt: "asc" }, // ascending agar V1 selalu di index 0
+        select: {
+          id: true,
+          url: true,
+          createdAt: true,
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil ID versi dokumen: ${err.message}`);
     }
   }
 
@@ -169,9 +236,11 @@ export class PrismaVersionRepository extends VersionRepository {
   /**
    * Menghapus satu versi dokumen.
    *
-   * [FIX #47] Aturan bisnis ("tidak boleh hapus versi terakhir / aktif")
-   * dipindah ke `documentService.deleteVersion`. Repository ini hanya
-   * bertanggung jawab terhadap operasi DB level (delete + handle missing).
+   * [FIX #33, #47] Aturan bisnis ("tidak boleh hapus versi terakhir / aktif")
+   * sudah dipindah ke `documentService.deleteVersion` (tanggung jawab tunggal
+   * di service). Repository hanya bertanggung jawab terhadap operasi DB level
+   * (delete + handle P2025). Tidak ada lagi N+1 (findUnique + count + delete)
+   * yang sebelumnya ada di repo.
    */
   async deleteById(versionId) {
     try {
@@ -184,6 +253,27 @@ export class PrismaVersionRepository extends VersionRepository {
         throw CommonError.NotFound("Versi dokumen tidak ditemukan.");
       }
       throw CommonError.DatabaseError(`Gagal menghapus versi dokumen: ${err.message}`);
+    }
+  }
+
+  /**
+   * @description [FIX #37] Menghapus banyak versi dalam satu round-trip DB.
+   * Sebelumnya `useOldVersion` & `rollbackGroupDocument` looping `deleteById`
+   * sequential — N round-trip + N transaksi terpisah. Sekarang satu `deleteMany`.
+   *
+   * @param {string[]} versionIds - Array ID versi yang akan dihapus.
+   * @returns {Promise<{count: number}>} Jumlah baris yang dihapus.
+   */
+  async deleteManyByIds(versionIds) {
+    if (!Array.isArray(versionIds) || versionIds.length === 0) {
+      return { count: 0 };
+    }
+    try {
+      return await this.prisma.documentVersion.deleteMany({
+        where: { id: { in: versionIds } },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal menghapus banyak versi dokumen: ${err.message}`);
     }
   }
 }

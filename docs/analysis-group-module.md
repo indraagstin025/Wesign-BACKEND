@@ -512,14 +512,14 @@ Tanggal review: 29 April 2026.
 |---|--------|-------|----------|--------|
 | 31 | `PrismaDocumentRepository.findById` | Authorization di repository (anti-pattern); `null` = not found OR unauthorized | **High** | ✅ Fixed (auth dipindah ke service `getDocumentById` → `_verifyAccess`; repo hanya fetch data; null = not found, 403 = forbidden) |
 | 32 | `PrismaVersionRepository.create` | Fallback `P2002` return existing diam-diam → state inkonsisten di caller | **High** | ✅ Fixed (P2002 → throw `DocumentError.DuplicateVersion` 409 dengan meta `{documentId, hash}`; tidak ada lagi silent fallback) |
-| 33 | `PrismaVersionRepository.deleteById` | Business logic ("tidak boleh hapus versi asli") di repo + N+1 query (findUnique + count + delete) | Medium | ⏳ Pending |
+| 33 | `PrismaVersionRepository.deleteById` | Business logic ("tidak boleh hapus versi asli") di repo + N+1 query (findUnique + count + delete) | Medium | ✅ Fixed (business logic dipindah ke service via #47; repo `deleteById` skrg cukup `delete` + handle P2025; tidak ada lagi N+1) |
 | 34 | `PrismaDocumentRepository` | Tanpa try/catch wrapper di semua method → error mentah Prisma bocor | Medium | ✅ Fixed (try/catch + `CommonError.DatabaseError` di `findById`, `findFirst`, `findByIdSimple`, `findAllByUserId`, `update`, `deleteById`) |
 | 35 | `PrismaDocumentRepository.update` | Return `null` saat `P2025` tanpa logging — caller ambigu | Medium | ✅ Fixed (tetap return null untuk back-compat namun emit `console.warn` dengan documentId + code P2025) |
-| 36 | `PrismaVersionRepository.findById` | Throw `NotFound` (inkonsisten dengan konvensi nullable findById) | Low–Medium | ⏳ Pending |
-| 37 | `PrismaVersionRepository` | Tidak ada `deleteManyByDocumentId` → `rollbackGroupDocument` loop sequential lambat | Medium | ⏳ Pending |
+| 36 | `PrismaVersionRepository.findById` | Throw `NotFound` (inkonsisten dengan konvensi nullable findById) | Low–Medium | ✅ Fixed (return null bila tidak ada; semua caller existing sudah handle null) |
+| 37 | `PrismaVersionRepository` | Tidak ada `deleteManyByDocumentId` → `rollbackGroupDocument` loop sequential lambat | Medium | ✅ Fixed (tambah `deleteManyByIds(ids)`; `useOldVersion` & `rollbackGroupDocument` skrg satu round-trip DB delete, bukan N) |
 | 38 | `PrismaDocumentRepository.findById` | `console.log` debug aktif (non-prod) | Low | ✅ Fixed (`AuthDebug` log dihapus karena auth sudah pindah ke service) |
 | 39 | `PrismaDocumentRepository.deleteById` | Pakai `deleteMany` di PK unique | Low | ✅ Fixed (`prisma.document.delete` + handle P2025 idempotent; return `{count}` untuk back-compat) |
-| 40 | `PrismaDocumentRepository.findById` & `PrismaVersionRepository.findAllByDocumentId` | Over-fetch nested include + tidak ada paginasi versi | Low–Medium | ⏳ Pending |
+| 40 | `PrismaDocumentRepository.findById` & `PrismaVersionRepository.findAllByDocumentId` | Over-fetch nested include + tidak ada paginasi versi | Low–Medium | ✅ Fixed (tambah light variant `findByIdSimple` & `findAllIdsByDocumentId`; rollback flow + `deleteVersion`/`getVersionFileUrl`/`getDocumentFilePath` pakai variant ringan) |
 | 41 | `documentService.useOldVersion` | Sama dengan #2 — order delete sebelum reset `currentVersionId` → potensi FK error | **High** | ✅ Fixed (reset `currentVersionId` sebelum loop delete + try/catch best-effort delete file) |
 | 42 | `baseDocumentService._verifyAccess` | `isPersonalSigner` tidak filter `signerId === userId` → false-positive akses bila pakai `findByIdSimple` | **High** | ✅ Fixed (kedua cabang `.some()` filter `sig.signerId === userId`) |
 | 43 | `documentService.createDocument` | Race condition hash duplicate + interaksi dengan fallback P2002 → state korup | **High** | ✅ Fixed (cek dedup hash + judul dipindah ke dalam `$transaction` di `createWithFirstVersion`; service membungkus call dengan try/catch + best-effort cleanup storage) |
@@ -571,11 +571,11 @@ Tanggal review: 29 April 2026.
 3. ✅ **PR `useOldVersion` cleanup + audit** — #49 (cleanup eksplisit signaturePersonal per versi yang dihapus + audit log `ROLLBACK_DOCUMENT_VERSION` via `auditService`).
 4. ✅ **PR `createDocument` race + `VersionRepository.create` P2002** — #43 (cek dedup hash + judul di dalam `$transaction` + best-effort storage cleanup), #32 (P2002 sekarang throw `DocumentError.DuplicateVersion` 409 alih-alih return existing diam-diam).
 5. ✅ **PR Repository hardening + auth refactor** — #31, #45 (auth pindah dari repo `findById` ke service `_verifyAccess`), #34 (try/catch di semua method repo), #35 (log warning saat P2025), #38 (hapus `AuthDebug` log), #39 (`delete` + handle P2025 idempotent, ganti `deleteMany` di PK unique).
+6. ✅ **PR `VersionRepository` methods** — #33 (business logic dipindah ke service, tidak ada N+1 di repo), #36 (`findById` nullable konsisten), #37 (`deleteManyByIds` bulk delete; rollback flow 1 round-trip), #40 (`findByIdSimple` & `findAllIdsByDocumentId` light variants untuk mengurangi over-fetch).
 
 #### Sisa pekerjaan
 
-6. ⏳ **`VersionRepository` methods** — #33, #36, #37, #40.
 7. ⏳ **`documentController` hardening** — #54–#64.
 
-**Statistik Document Module**: 17 dari 34 issue diperbaiki, 17 pending.
+**Statistik Document Module**: 21 dari 34 issue diperbaiki, 13 pending.
 

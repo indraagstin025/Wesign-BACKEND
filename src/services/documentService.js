@@ -210,8 +210,9 @@ export class DocumentService extends BaseDocumentService {
     const document = await this.getDocumentById(documentId, userId);
     await this._verifyAccess(document, userId, "Anda tidak memiliki izin menghapus versi ini.");
 
-    // Ambil detail versi yang ingin dihapus
-    const version = await this.versionRepository.findById(versionId);
+    // [FIX #40] Pakai light variant — hanya butuh `url` + `documentId`,
+    // tidak perlu signaturesPersonal/Group/packages.
+    const version = await this.versionRepository.findByIdSimple(versionId);
     if (!version || version.documentId !== documentId) {
       throw DocumentError.InvalidVersion(versionId, documentId);
     }
@@ -277,15 +278,17 @@ export class DocumentService extends BaseDocumentService {
     const document = await this.getDocumentById(documentId, userId);
     await this._verifyAccess(document, userId, "Anda tidak memiliki akses membatalkan dokumen ini.");
 
-    const allVersions = await this.versionRepository.findAllByDocumentId(documentId);
-    allVersions.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    // [FIX #40] Pakai light variant — hanya butuh `id`, `url`, `createdAt`
+    // untuk rollback (sudah di-order ASC dari repo, jadi tidak perlu sort lagi).
+    const allVersions = await this.versionRepository.findAllIdsByDocumentId(documentId);
 
     if (allVersions.length === 0 || allVersions[0].id !== versionId) {
       throw CommonError.BadRequest("Hanya dapat melakukan rollback ke versi Asli (V1).");
     }
 
     const v1 = allVersions[0];
-    const removedVersionIds = allVersions.slice(1).map((v) => v.id);
+    const versionsToRemove = allVersions.slice(1);
+    const removedVersionIds = versionsToRemove.map((v) => v.id);
 
     // [FIX #41] Reset `currentVersionId` ke V1 SEBELUM hapus V2..N — hindari
     // FK constraint error / window state inkonsisten (pola sama dengan #2
@@ -296,12 +299,15 @@ export class DocumentService extends BaseDocumentService {
       signedFileUrl: null,
     });
 
-    for (let i = 1; i < allVersions.length; i++) {
-      if (allVersions[i].url) {
+    // [FIX #37] Loop file storage delete + signature cleanup TETAP per-versi
+    // (tidak ada bulk API), tapi DB delete dijalankan satu kali via
+    // `deleteManyByIds` (1 round-trip, bukan N).
+    for (const v of versionsToRemove) {
+      if (v.url) {
         try {
-          await this.fileStorage.deleteFile(allVersions[i].url);
+          await this.fileStorage.deleteFile(v.url);
         } catch (err) {
-          console.warn(`[Warning] Gagal menghapus file fisik ${allVersions[i].url}:`, err.message);
+          console.warn(`[Warning] Gagal menghapus file fisik ${v.url}:`, err.message);
         }
       }
 
@@ -310,17 +316,18 @@ export class DocumentService extends BaseDocumentService {
       // membuat intent jelas dan tahan banting bila cascade dihapus di masa depan.
       if (this.signatureRepository?.deleteBySignerAndVersion) {
         try {
-          await this.signatureRepository.deleteBySignerAndVersion(null, allVersions[i].id);
+          await this.signatureRepository.deleteBySignerAndVersion(null, v.id);
         } catch (err) {
           console.warn(
-            `[Warning] Gagal cleanup signaturePersonal untuk versi ${allVersions[i].id}:`,
+            `[Warning] Gagal cleanup signaturePersonal untuk versi ${v.id}:`,
             err.message
           );
         }
       }
-
-      await this.versionRepository.deleteById(allVersions[i].id);
     }
+
+    // [FIX #37] Bulk DB delete — satu round-trip, satu transaksi.
+    await this.versionRepository.deleteManyByIds(removedVersionIds);
 
     // [FIX #49] Audit log rollback. Dijalankan setelah seluruh state DB
     // konsisten — kegagalan log tidak boleh membatalkan rollback yang sudah
@@ -367,7 +374,8 @@ export class DocumentService extends BaseDocumentService {
    */
   async getVersionFileUrl(documentId, versionId, userId, isDownload = false) {
     const document = await this.getDocumentById(documentId, userId);
-    const version = await this.versionRepository.findById(versionId);
+    // [FIX #40] Light variant — hanya butuh `url` + `documentId`.
+    const version = await this.versionRepository.findByIdSimple(versionId);
 
     if (!version || version.documentId !== documentId) {
       throw DocumentError.InvalidVersion(versionId, documentId);
@@ -393,7 +401,8 @@ export class DocumentService extends BaseDocumentService {
       throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
     }
 
-    const version = await this.versionRepository.findById(document.currentVersionId);
+    // [FIX #40] Light variant — hanya butuh `url`.
+    const version = await this.versionRepository.findByIdSimple(document.currentVersionId);
     if (!version) throw DocumentError.InvalidVersion(document.currentVersionId, documentId);
 
     return version.url;
