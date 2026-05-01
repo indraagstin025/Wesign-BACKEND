@@ -14,12 +14,14 @@ export class GroupService {
    * @param {Object} io - Socket.IO instance.
    * @param {Object} userService
    */
-  constructor(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService) {
+  constructor(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, groupDocumentSignerRepository = null) {
     this.groupRepository = groupRepository;
     this.groupMemberRepository = groupMemberRepository;
     this.groupInvitationRepository = groupInvitationRepository;
     this.io = io;
     this.userService = userService;
+    // [FIX #1] Inject signer repo agar removeMember bisa cleanup pending signers.
+    this.groupDocumentSignerRepository = groupDocumentSignerRepository;
   }
 
   async _isPremium(userId) {
@@ -135,6 +137,16 @@ export class GroupService {
     if (group.adminId === userIdToRemove) throw GroupError.BadRequest("Tidak bisa mengeluarkan pemilik grup.");
 
     await this.groupMemberRepository.deleteById(target.id);
+
+    // [FIX #1] Cleanup pending signer requests milik user yang dikeluarkan,
+    // agar dokumen tidak mandek di status PENDING karena signer tak lagi anggota grup.
+    if (this.groupDocumentSignerRepository) {
+      try {
+        await this.groupDocumentSignerRepository.deletePendingSignersByGroupAndUser(groupId, userIdToRemove);
+      } catch (err) {
+        console.warn(`[groupService.removeMember] Gagal cleanup pending signers user ${userIdToRemove}:`, err.message);
+      }
+    }
 
     if (this.io) {
       this.io.to(`group_${groupId}`).emit("group_member_update", {

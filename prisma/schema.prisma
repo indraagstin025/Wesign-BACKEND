@@ -103,8 +103,8 @@ model Document {
   signedFileUrl    String?               @map("signed_file_url")
   type             String?               @default("General") @map("document_type")
   versions         DocumentVersion[]
-  currentVersion   DocumentVersion?      @relation("CurrentVersion", fields: [currentVersionId], references: [id])
-  group            Group?                @relation(fields: [groupId], references: [id])
+  currentVersion   DocumentVersion?      @relation("CurrentVersion", fields: [currentVersionId], references: [id], onDelete: SetNull)
+  group            Group?                @relation(fields: [groupId], references: [id], onDelete: SetNull)
   owner            User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   signerRequests   GroupDocumentSigner[]
 
@@ -276,9 +276,9 @@ model GroupMember {
   group     Group           @relation(fields: [groupId], references: [id], onDelete: Cascade)
   user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@unique([groupId, userId], name: "unique_member_per_group")
   @@index([groupId])
   @@index([userId])
-  @@index([groupId, userId])
   @@map("group_members")
 }
 

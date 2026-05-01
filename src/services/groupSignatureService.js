@@ -37,22 +37,34 @@ export class GroupSignatureService {
 
     /**
      * [DRAFT] Menyimpan Draft Tanda Tangan Group (Auto-save Drag & Drop).
+     * [FIX #3] Validasi authoritative:
+     *   - User HARUS terdaftar sebagai signer PENDING di dokumen ini.
+     *   - Client tidak bisa lagi menentukan `id` signature (backend yang putuskan).
+     *   - Dokumen harus dalam status PENDING (bukan DRAFT/COMPLETED).
      */
     async saveDraft(userId, documentId, signatureData) {
         const safeUserId = String(userId);
 
         const document = await this.documentRepository.findByIdSimple(documentId);
         if (!document) throw CommonError.NotFound("Dokumen tidak ditemukan.");
-
-        let targetId = signatureData.id;
-        const existingDraft = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, document.currentVersionId);
-
-        if (existingDraft) {
-            targetId = existingDraft.id;
+        if (!document.currentVersionId) {
+            throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+        }
+        if (document.status !== "pending") {
+            throw CommonError.BadRequest("Tanda tangan hanya dapat disimpan untuk dokumen yang sedang menunggu (pending).");
         }
 
+        // [FIX #3] Validasi signer eligibility — user harus pending signer di doc ini.
+        const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
+        if (!signerRequest) {
+            throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan dokumen ini, atau sudah selesai menandatangani.");
+        }
+
+        const existingDraft = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, document.currentVersionId);
+
+        // [FIX #11] JANGAN trust client `signatureData.id`. Pakai existingDraft.id bila ada,
+        // selain itu biarkan repo generate UUID baru di create.
         const payload = {
-            id: targetId,
             userId: safeUserId,
             documentVersionId: document.currentVersionId,
             status: "draft",
@@ -65,9 +77,11 @@ export class GroupSignatureService {
             height: signatureData.height || 0,
         };
 
-        const result = existingDraft ? await this.groupSignatureRepository.update(targetId, payload) : await this.groupSignatureRepository.create(payload);
+        const result = existingDraft
+            ? await this.groupSignatureRepository.update(existingDraft.id, payload)
+            : await this.groupSignatureRepository.create(payload);
 
-        // ✅ HUBUNGKAN: Pastikan SignerRequest di-link ke ID tanda tangan ini (Penting untuk Sinkronisasi Awal)
+        // Hubungkan SignerRequest ke ID tanda tangan (sinkronisasi awal).
         await this.groupDocumentSignerRepository.updateSignatureId(documentId, safeUserId, result.id);
 
         this._emitToGroup(document.groupId, "group_document_update", {
@@ -81,13 +95,16 @@ export class GroupSignatureService {
 
     /**
      * [UPDATE POSITION] Update posisi draft group (Drag/Resize).
+     * [FIX #4] Hanya bisa diubah bila status masih 'draft' (bukan 'final').
      */
     async updateDraftPosition(userId, signatureId, positionData) {
-        // ✅ Security: Verifikasi kepemilikan draft
         const existing = await this.groupSignatureRepository.findById(signatureId);
         if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
         if (String(existing.signerId) !== String(userId)) {
             throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
+        }
+        if (existing.status !== "draft") {
+            throw CommonError.BadRequest("Tanda tangan final tidak dapat diubah posisinya.");
         }
 
         const updated = await this.groupSignatureRepository.update(signatureId, {
@@ -102,13 +119,16 @@ export class GroupSignatureService {
 
     /**
      * [DELETE] Hapus Draft Group.
+     * [FIX #4] Hanya draft yang boleh dihapus; signature 'final' bagian dari audit trail.
      */
     async deleteDraft(userId, signatureId) {
-        // ✅ Security: Verifikasi kepemilikan draft
         const existing = await this.groupSignatureRepository.findById(signatureId);
         if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
         if (String(existing.signerId) !== String(userId)) {
             throw CommonError.Forbidden("Anda tidak memiliki izin menghapus tanda tangan ini.");
+        }
+        if (existing.status !== "draft") {
+            throw CommonError.BadRequest("Tanda tangan final tidak dapat dihapus.");
         }
 
         const result = await this.groupSignatureRepository.delete(signatureId);
@@ -117,24 +137,35 @@ export class GroupSignatureService {
 
     /**
      * [USER ACTION] Menandatangani Dokumen (Finalisasi Tanda Tangan Individu).
+     * [FIX #8]  Validasi document status PENDING & memiliki currentVersion.
+     * [FIX #10] Reset `accessCode` agar tidak terbawa dari draft.
+     * [FIX #11] Tidak trust client `signatureData.id` — pakai existingSignature.id atau biarkan auto.
      */
     async signDocument(userId, documentId, signatureData, auditData, req = null) {
         const safeUserId = String(userId);
 
-        // 1. Cek Hak Akses
+        // 1. Cek Hak Akses (signer eligible & belum SIGNED).
         const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
         if (!signerRequest) throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
 
         const document = await this.documentRepository.findByIdSimple(documentId);
         if (!document) throw CommonError.NotFound();
 
+        // [FIX #8] Validasi document state.
+        if (!document.currentVersionId) {
+            throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+        }
+        if (document.status !== "pending") {
+            throw CommonError.BadRequest("Dokumen tidak dalam status pending — tidak bisa ditandatangani.");
+        }
+
         const currentVersionId = document.currentVersionId;
 
         // 2. Simpan Tanda Tangan
         const existingSignature = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, currentVersionId);
-        
+
+        // [FIX #11] Tidak pakai signatureData.id dari client.
         const payload = {
-            id: signatureData.id,
             userId: safeUserId,
             documentVersionId: currentVersionId,
             status: "final",
@@ -147,10 +178,12 @@ export class GroupSignatureService {
             height: signatureData.height || 0,
             ipAddress: auditData.ipAddress,
             userAgent: auditData.userAgent,
+            // [FIX #10] Reset accessCode draft. accessCode resmi diisi ulang saat finalize PDF (oleh pdfService).
+            accessCode: null,
             signedAt: new Date(),
         };
 
-        const finalSignature = existingSignature 
+        const finalSignature = existingSignature
             ? await this.groupSignatureRepository.update(existingSignature.id, payload)
             : await this.groupSignatureRepository.create(payload);
 

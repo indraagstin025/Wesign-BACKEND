@@ -226,10 +226,6 @@ export class GroupDocumentService extends BaseDocumentService {
     }));
 
     const verificationUrl = `${(process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "")}/verify/${allSignatures[0].id}`;
-    
-    console.log("[GroupDocumentService] Finalize - signaturesPayload:", signaturesPayload.length, "signatures");
-    console.log("[GroupDocumentService] Finalize - verificationUrl:", verificationUrl);
-    console.log("[GroupDocumentService] Finalize - sample signer:", signaturesPayload[0]?.signerName, signaturesPayload[0]?.signerEmail);
 
     const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(
       document.currentVersionId, 
@@ -274,7 +270,19 @@ export class GroupDocumentService extends BaseDocumentService {
     const document = await this.documentRepository.findByIdSimple(documentId);
     if (!document || !document.groupId) throw DocumentError.NotFound();
 
-    await this._verifyAccess(document, userId);
+    // [FIX SECURITY] Otorisasi strict untuk delete: hanya OWNER (uploader) atau
+    // ADMIN GRUP. `_verifyAccess` dari baseService terlalu permissive (signer
+    // pun lolos), tidak boleh dipakai untuk operasi destructive.
+    const sUserId = String(userId);
+    const isOwner = String(document.userId) === sUserId;
+    let isAdmin = false;
+    if (!isOwner && this.groupMemberRepository) {
+      const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
+      isAdmin = !!(member && member.role === "admin_group");
+    }
+    if (!isOwner && !isAdmin) {
+      throw DocumentError.Forbidden("Hanya pengunggah atau admin grup yang dapat menghapus dokumen ini.");
+    }
 
     // 1. Ambil semua URL versi sebelum dihapus dari DB untuk cleanup storage
     const allVersions = await this.versionRepository.findUrlsByDocumentId(documentId);
@@ -331,17 +339,28 @@ export class GroupDocumentService extends BaseDocumentService {
 
     const v1 = allVersions[0];
 
-    // Hapus V2+
+    // [FIX #2] STEP 1: Reset currentVersionId ke V1 SEBELUM menghapus V2+.
+    // Bila tidak, currentVersionId masih menunjuk versi yang akan dihapus
+    // -> potensi FK constraint error / circular reference.
+    await this.documentRepository.update(documentId, { currentVersionId: v1.id });
+
+    // STEP 2: Hapus V2+ (file fisik + DB record).
     for (let i = 1; i < allVersions.length; i++) {
-        if (allVersions[i].url) await this.fileStorage.deleteFile(allVersions[i].url);
+        if (allVersions[i].url) {
+            try {
+                await this.fileStorage.deleteFile(allVersions[i].url);
+            } catch (err) {
+                console.warn(`[rollbackGroupDocument] Gagal hapus file ${allVersions[i].url}:`, err.message);
+            }
+        }
         await this.versionRepository.deleteById(allVersions[i].id);
     }
 
-    // Reset signers status
+    // STEP 3: Reset signers status (kembali ke PENDING, signatureGroupId di-null-kan).
     await this.groupDocumentSignerRepository.resetSigners(documentId);
 
+    // STEP 4: Update status & signedFileUrl.
     const updatedDoc = await this.documentRepository.update(documentId, {
-      currentVersionId: v1.id,
       status: DOCUMENT_STATUS.PENDING,
       signedFileUrl: null,
     });

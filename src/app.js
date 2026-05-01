@@ -282,7 +282,7 @@ const groupDocumentService = new GroupDocumentService(
   io,
 );
 
-const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService);
+const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, groupDocumentSignerRepository);
 
 const packageService = new PackageService(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService, fileStorage);
 

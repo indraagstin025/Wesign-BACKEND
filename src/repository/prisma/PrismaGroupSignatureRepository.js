@@ -88,10 +88,23 @@ export class PrismaGroupSignatureRepository {
 
     /**
      * [UPDATE]
-     * [FIXED] Update ipAddress, userAgent, accessCode dan WAKTU (signedAt).
+     * [FIX #15] Logika `signedAt` dibuat eksplisit:
+     *   - Jika caller memberikan `signedAt`, pakai itu.
+     *   - Jika status diset ke 'final' dan caller tidak memberikan `signedAt`, set ke `new Date()`.
+     *   - Selain itu, biarkan undefined (tidak menggeser nilai existing).
+     * Tidak lagi men-trigger update `signedAt` hanya berdasarkan kehadiran `ipAddress`.
      */
     async update(id, data) {
         try {
+            let signedAtValue;
+            if (data.signedAt !== undefined) {
+                signedAtValue = data.signedAt;
+            } else if (data.status === "final") {
+                signedAtValue = new Date();
+            } else {
+                signedAtValue = undefined;
+            }
+
             return await this.prisma.signatureGroup.update({
                 where: { id },
                 data: {
@@ -108,8 +121,7 @@ export class PrismaGroupSignatureRepository {
                     accessCode: data.accessCode,
                     retryCount: data.retryCount,
                     lockedUntil: data.lockedUntil,
-                    // ✅ Use signedAt from payload if provided, otherwise set on final/ipAddress
-                    signedAt: data.signedAt || ((data.status === 'final' || data.ipAddress) ? new Date() : undefined)
+                    signedAt: signedAtValue,
                 },
                 include: {
                     signer: { select: { id: true, name: true, email: true } },
@@ -122,12 +134,19 @@ export class PrismaGroupSignatureRepository {
     }
 
     /**
-     * [DELETE] Single
+     * [DELETE] Single by PK.
+     * [FIX #18] Memakai `delete` (bukan `deleteMany`) karena `id` adalah PK unik.
+     * Mengembalikan `{ count: 1 }` saat sukses, `{ count: 0 }` saat record tidak ditemukan,
+     * agar kompatibel dengan caller existing yang membaca `result.count`.
      */
     async delete(id) {
-        return this.prisma.signatureGroup.deleteMany({
-            where: { id },
-        });
+        try {
+            await this.prisma.signatureGroup.delete({ where: { id } });
+            return { count: 1 };
+        } catch (err) {
+            if (err.code === "P2025") return { count: 0 };
+            throw err;
+        }
     }
 
     /**

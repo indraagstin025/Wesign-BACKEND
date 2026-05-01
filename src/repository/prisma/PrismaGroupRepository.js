@@ -21,7 +21,6 @@ export class PrismaGroupRepository extends GroupRepository {
    */
   async createWithAdmin(adminId, name) {
     try {
-      const start = Date.now();
       const result = await this.prisma.$transaction(async (tx) => {
         const group = await tx.group.create({
           data: {
@@ -47,16 +46,12 @@ export class PrismaGroupRepository extends GroupRepository {
 
   /**
    * @description Mencari satu grup berdasarkan ID-nya (INT).
-   * @param {number} groupId - ID grup (Ingat, ini adalah INT).
-   * @returns {Promise<object>} Objek grup, termasuk admin dan anggotanya.
-   */
-  /**
-   * @description Mencari satu grup berdasarkan ID-nya (INT).
-   * [UPDATED] Mengambil status Admin dan Member untuk validasi Limit di Frontend.
+   * Mengambil data lengkap: admin, members, documents (beserta signerRequests + signatureGroup).
+   * @param {number} groupId - ID grup (INT).
+   * @returns {Promise<object|null>} Objek grup detail atau null jika tidak ditemukan.
    */
   async findById(groupId) {
     try {
-      const start = Date.now();
       const result = await this.prisma.group.findUnique({
         where: { id: groupId },
         include: {
@@ -115,7 +110,6 @@ export class PrismaGroupRepository extends GroupRepository {
 
   async countByAdminId(adminId) {
     try {
-      const start = Date.now();
       const result = await this.prisma.group.count({
         where: { adminId: adminId },
       });

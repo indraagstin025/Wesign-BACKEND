@@ -4,6 +4,66 @@
  */
 
 import AuthError from "../errors/AuthError.js";
+import GroupError from "../errors/GroupError.js";
+
+/**
+ * Memvalidasi & meng-konversi groupId dari URL parameter (string) ke integer.
+ * Dipakai bersama oleh controller Group & GroupDocument agar konsisten (DRY).
+ *
+ * @param {string} idParam - Nilai dari `req.params.groupId`.
+ * @returns {number} groupId dalam bentuk integer.
+ * @throws {GroupError.BadRequest} Bila bukan integer valid.
+ */
+export const parseGroupId = (idParam) => {
+  const groupId = parseInt(idParam, 10);
+  if (Number.isNaN(groupId)) {
+    throw GroupError.BadRequest("Format ID Grup tidak valid. Harap gunakan Angka.");
+  }
+  return groupId;
+};
+
+/**
+ * Aman parse JSON dari string (mis. payload multipart yang menggabungkan array sebagai string).
+ * Throw GroupError.BadRequest dengan pesan ramah bila malformed.
+ *
+ * @param {string|any} value - Nilai yang ingin diparse. Bila bukan string, dikembalikan apa adanya.
+ * @param {string} fieldName - Nama field untuk pesan error.
+ * @returns {any} Hasil parse.
+ */
+export const safeJsonParse = (value, fieldName = "data") => {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw GroupError.BadRequest(`Format ${fieldName} tidak valid. Harus JSON yang benar.`);
+  }
+};
+
+/**
+ * Memvalidasi bahwa nilai bertipe finite number (atau bisa diparse menjadi finite number).
+ *
+ * @param {any} value
+ * @param {string} fieldName
+ * @param {{ min?: number, max?: number, optional?: boolean }} [opts]
+ * @returns {number|undefined}
+ */
+export const validateFiniteNumber = (value, fieldName, opts = {}) => {
+  if (value === undefined || value === null || value === "") {
+    if (opts.optional) return undefined;
+    throw GroupError.BadRequest(`Field '${fieldName}' wajib diisi.`);
+  }
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num)) {
+    throw GroupError.BadRequest(`Field '${fieldName}' harus berupa angka.`);
+  }
+  if (opts.min !== undefined && num < opts.min) {
+    throw GroupError.BadRequest(`Field '${fieldName}' minimal ${opts.min}.`);
+  }
+  if (opts.max !== undefined && num > opts.max) {
+    throw GroupError.BadRequest(`Field '${fieldName}' maksimal ${opts.max}.`);
+  }
+  return num;
+};
 
 /**
  * Memvalidasi kekuatan password berdasarkan kebijakan keamanan standar.

@@ -11,7 +11,6 @@ export class PrismaGroupDocumentSignerRepository {
    */
   async createSigners(documentId, userIds) {
     try {
-      const start = Date.now();
       const data = userIds.map((userId) => ({
         documentId,
         userId,
@@ -52,7 +51,6 @@ export class PrismaGroupDocumentSignerRepository {
    */
   async findPendingByUser(userId) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupDocumentSigner.findMany({
         where: {
           userId,
@@ -100,6 +98,8 @@ export class PrismaGroupDocumentSignerRepository {
 
   /**
    * [BARU] Menghubungkan ID tanda tangan ke signer request (tahap draft).
+   * [FIX #14] Hanya update signer yang masih PENDING agar tidak menggeser
+   * signatureGroupId milik signer yang sudah SIGNED.
    */
   async updateSignatureId(documentId, userId, signatureGroupId) {
     try {
@@ -107,6 +107,7 @@ export class PrismaGroupDocumentSignerRepository {
         where: {
           documentId: documentId,
           userId: userId,
+          status: "PENDING",
         },
         data: {
           signatureGroupId: signatureGroupId,
@@ -121,14 +122,17 @@ export class PrismaGroupDocumentSignerRepository {
    * Menghitung berapa orang yang BELUM tanda tangan di dokumen ini.
    */
   async countPendingSigners(documentId) {
-    const start = Date.now();
-    const result = await this.prisma.groupDocumentSigner.count({
-      where: {
-        documentId,
-        status: "PENDING",
-      },
-    });
-    return result;
+    try {
+      const result = await this.prisma.groupDocumentSigner.count({
+        where: {
+          documentId,
+          status: "PENDING",
+        },
+      });
+      return result;
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal menghitung pending signers: ${err.message}`);
+    }
   }
 
   async deleteByDocumentId(documentId) {
@@ -173,11 +177,18 @@ export class PrismaGroupDocumentSignerRepository {
     }
   }
 
+  /**
+   * [FIX #13] Tandai HANYA signer yang masih PENDING menjadi SIGNED.
+   * Mencegah override status signer yang sudah valid (audit trail tetap akurat).
+   * Catatan: dipakai untuk skenario "force complete" oleh admin.
+   */
   async markAllAsSigned(documentId) {
     try {
-      // Update semua signer di dokumen ini menjadi SIGNED
       return await this.prisma.groupDocumentSigner.updateMany({
-        where: { documentId: documentId },
+        where: {
+          documentId: documentId,
+          status: "PENDING",
+        },
         data: { status: "SIGNED" },
       });
     } catch (err) {

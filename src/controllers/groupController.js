@@ -1,21 +1,12 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import { formatAvatarUrl } from "../utils/urlHelper.js";
+import { parseGroupId } from "../utils/validationUtils.js";
 import GroupError from "../errors/GroupError.js";
 
-/**
- * @description Helper internal untuk memvalidasi dan mengonversi ID Grup dari string (params) ke integer.
- * @param {string} idParam - ID yang didapat dari URL parameter.
- * @returns {number} ID Grup dalam bentuk Integer.
- * @throws {GroupError.BadRequest} Jika ID bukan angka valid.
- */
-const validateAndParseGroupId = (idParam) => {
-  const groupId = parseInt(idParam, 10);
-  if (isNaN(groupId)) {
-    throw GroupError.BadRequest("Format ID Grup tidak valid. Harap gunakan Angka.");
-  }
-  return groupId;
-};
+// [FIX #28] Whitelist role yang diperbolehkan untuk invitation.
+const ALLOWED_INVITATION_ROLES = ["member", "admin_group", "viewer"];
+const MAX_GROUP_NAME_LENGTH = 100;
 
 /**
  * Membuat instance GroupController dengan dependency injection.
@@ -31,7 +22,16 @@ export const createGroupController = (groupService) => {
       const { name } = req.body;
       const adminId = req.user?.id;
 
-      const newGroup = await groupService.createGroup(adminId, name);
+      // [FIX #28] Validasi panjang nama grup di controller.
+      const trimmedName = typeof name === "string" ? name.trim() : "";
+      if (!trimmedName) {
+        throw GroupError.BadRequest("Nama grup tidak boleh kosong.");
+      }
+      if (trimmedName.length > MAX_GROUP_NAME_LENGTH) {
+        throw GroupError.BadRequest(`Nama grup maksimal ${MAX_GROUP_NAME_LENGTH} karakter.`);
+      }
+
+      const newGroup = await groupService.createGroup(adminId, trimmedName);
 
       return sendSuccess(res, "Grup berhasil dibuat.", newGroup, 201);
     }),
@@ -50,7 +50,7 @@ export const createGroupController = (groupService) => {
      * @description Mengambil detail spesifik sebuah grup (termasuk daftar anggota dan dokumen).
      */
     getGroupById: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
 
       const group = await groupService.getGroupById(groupId, userId);
@@ -92,15 +92,19 @@ export const createGroupController = (groupService) => {
      * @description Mengubah nama grup yang sudah ada.
      */
     updateGroup: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
       const { name } = req.body;
 
-      if (!name) {
+      const trimmedName = typeof name === "string" ? name.trim() : "";
+      if (!trimmedName) {
         throw GroupError.BadRequest("Properti 'name' wajib diisi.");
       }
+      if (trimmedName.length > MAX_GROUP_NAME_LENGTH) {
+        throw GroupError.BadRequest(`Nama grup maksimal ${MAX_GROUP_NAME_LENGTH} karakter.`);
+      }
 
-      const updatedGroup = await groupService.updateGroup(groupId, userId, name);
+      const updatedGroup = await groupService.updateGroup(groupId, userId, trimmedName);
 
       return sendSuccess(res, "Nama grup berhasil diperbarui.", updatedGroup);
     }),
@@ -109,7 +113,7 @@ export const createGroupController = (groupService) => {
      * @description Menghapus grup secara permanen.
      */
     deleteGroup: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
 
       await groupService.deleteGroup(groupId, userId);
@@ -121,12 +125,15 @@ export const createGroupController = (groupService) => {
      * @description Membuat tautan undangan (invitation link) untuk bergabung ke grup.
      */
     createInvitation: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const inviterId = req.user?.id;
       const { role } = req.body;
 
-      if (!role) {
-        throw GroupError.BadRequest("Properti 'role' wajib diisi.");
+      // [FIX #28] Whitelist role.
+      if (!role || !ALLOWED_INVITATION_ROLES.includes(role)) {
+        throw GroupError.BadRequest(
+          `Properti 'role' wajib diisi dan harus salah satu dari: ${ALLOWED_INVITATION_ROLES.join(", ")}.`
+        );
       }
 
       const invitation = await groupService.createInvitation(groupId, inviterId, role);
@@ -150,10 +157,9 @@ export const createGroupController = (groupService) => {
 
       const newMember = await groupService.acceptInvitation(token, userId);
 
-      // Normalisasi foto profil member baru
-      if (newMember?.user) {
-        newMember.user.profilePictureUrl = formatAvatarUrl(newMember.user.profilePictureUrl);
-      }
+      // [FIX #26] Normalisasi avatar dihapus karena `createFromInvitation` tidak meng-include
+      // relasi `user` (selalu undefined). Bila kelak service mulai include user,
+      // tambahkan kembali normalisasi di sini.
 
       return sendSuccess(res, "Berhasil bergabung dengan grup.", newMember, 201);
     }),
@@ -162,9 +168,14 @@ export const createGroupController = (groupService) => {
      * @description Mengeluarkan anggota dari grup (Kick Member).
      */
     removeMember: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const adminId = req.user?.id;
       const { userIdToRemove } = req.params;
+
+      // [FIX #28] Validasi minimal: userIdToRemove harus string non-empty.
+      if (typeof userIdToRemove !== "string" || !userIdToRemove.trim()) {
+        throw GroupError.BadRequest("User ID yang akan dikeluarkan wajib diisi.");
+      }
 
       await groupService.removeMember(groupId, adminId, userIdToRemove);
 

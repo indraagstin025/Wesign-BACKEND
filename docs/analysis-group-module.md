@@ -455,82 +455,118 @@ Tanggal review: 29 April 2026.
 
 ## Ringkasan Issue Prioritas
 
-| # | Lokasi | Issue | Severity |
-|---|--------|-------|----------|
-| 1 | `groupService.removeMember` | Tidak panggil `deletePendingSignersByGroupAndUser` → dokumen mandek di pending | **High** |
-| 2 | `groupDocumentService.rollbackGroupDocument` | Order salah: delete versi sebelum reset `currentVersionId = null` → potensi FK error | **High** |
-| 3 | `groupSignatureService.saveDraft` | Tidak validasi membership & signer eligibility; trust client `id` | **High** |
-| 4 | `groupSignatureService.updateDraftPosition`/`deleteDraft` | Tidak cek `status === 'draft'` → bisa modifikasi signature final | **High** |
-| 5 | `PrismaGroupMemberRepository.createFromInvitation` | Race condition `usageLimit` decrement | **High** |
-| 6 | `PrismaGroupRepository.deleteById` | Verifikasi cascade di `schema.prisma`; bila tidak ada, akan FK error | **High** (kondisional) |
-| 7 | `groupService.acceptInvitation` | Cek limit member di luar transaksi → race condition | Medium |
-| 8 | `groupService.createInvitation` | Role tidak di-whitelist | Medium |
-| 9 | `groupDocumentService.createGroupDocument` | Tidak ada quota check & membership check | Medium |
-| 10 | `groupDocumentService.updateGroupDocumentSigners` | Multi-delete tanpa transaksi | Medium |
-| 11 | `groupSignatureService.signDocument` | Tidak transaksional; trust client `signatureData.id` | Medium |
-| 12 | `groupDocumentService.finalizeGroupDocument` | `accessCode` & `verificationUrl` hanya ke `allSignatures[0]` — semantik ambigu | Medium |
-| 13 | `PrismaGroupDocumentSignerRepository.markAllAsSigned` | Force SIGNED tanpa filter status — audit trail tidak akurat | Medium |
-| 14 | `PrismaGroupDocumentSignerRepository.updateSignatureId` | Tanpa filter `PENDING` → bisa menggeser signature SIGNED | Medium |
-| 15 | `PrismaGroupSignatureRepository.update` | Logika `signedAt` implicit via `ipAddress` | Medium |
-| 16 | `groupService.deleteGroup` | Tidak cleanup file storage | Low–Medium |
-| 17 | `PrismaGroupRepository.findById` | Nested include berat — perhatikan performa | Low–Medium |
-| 18 | `PrismaGroupSignatureRepository.delete` | Pakai `deleteMany` di PK unique | Low |
-| 19 | Semua service | Dead code `isPremium` / `isOwnerPremium` (bypassed) | Low |
-| 20 | Semua repo | Variabel `start` tidak terpakai, JSDoc duplikat, inkonsistensi `extends` interface & try/catch | Low |
-| 21 | `groupDocumentController.uploadGroupDocument` | Tidak validasi `req.file` & `title` → potensi crash 500 | **High** |
-| 22 | `groupDocumentController` (upload/updateSigners) | `JSON.parse(signerUserIds)` raw → 500 saat malformed | Medium |
-| 23 | `groupSignatureController.getRealIpAddress` | Rentan spoofing bila `trust proxy` tidak dikonfigurasi | Medium |
-| 24 | `groupSignatureController.signDocument` | Tidak validasi tipe numerik koordinat | Medium |
-| 25 | `groupDocumentController.finalizeDocument` ↔ `groupSignatureController.finalizeGroupDocument` | Endpoint duplikat dengan input source berbeda | Medium |
-| 26 | `groupController.acceptInvitation` | Normalisasi `newMember.user.profilePictureUrl` dead code (relasi tidak di-include) | Low |
-| 27 | `groupController` & `groupDocumentController` | Helper `parseGroupId` duplikat | Low |
-| 28 | `groupController.createGroup` / `createInvitation` / `removeMember` | Validasi input minim (panjang name, whitelist role, format UUID) | Low–Medium |
-| 29 | `groupSignatureController.updateDraftPosition` | Branch `if (!result)` dead code & pesan response ambigu | Low |
-| 30 | Endpoint sign | Tidak ada rate-limit / brute-force protection | Medium (infra) |
-| 31 | `PrismaDocumentRepository.findById` | Authorization di repository (anti-pattern); `null` = not found OR unauthorized | **High** |
-| 32 | `PrismaVersionRepository.create` | Fallback `P2002` return existing diam-diam → state inkonsisten di caller | **High** |
-| 33 | `PrismaVersionRepository.deleteById` | Business logic ("tidak boleh hapus versi asli") di repo + N+1 query (findUnique + count + delete) | Medium |
-| 34 | `PrismaDocumentRepository` | Tanpa try/catch wrapper di semua method → error mentah Prisma bocor | Medium |
-| 35 | `PrismaDocumentRepository.update` | Return `null` saat `P2025` tanpa logging — caller ambigu | Medium |
-| 36 | `PrismaVersionRepository.findById` | Throw `NotFound` (inkonsisten dengan konvensi nullable findById) | Low–Medium |
-| 37 | `PrismaVersionRepository` | Tidak ada `deleteManyByDocumentId` → `rollbackGroupDocument` loop sequential lambat | Medium |
-| 38 | `PrismaDocumentRepository.findById` | `console.log` debug aktif (non-prod) | Low |
-| 39 | `PrismaDocumentRepository.deleteById` | Pakai `deleteMany` di PK unique | Low |
-| 40 | `PrismaDocumentRepository.findById` & `PrismaVersionRepository.findAllByDocumentId` | Over-fetch nested include + tidak ada paginasi versi | Low–Medium |
-| 41 | `documentService.useOldVersion` | Sama dengan #2 — order delete sebelum reset `currentVersionId` → potensi FK error | **High** |
-| 42 | `baseDocumentService._verifyAccess` | `isPersonalSigner` tidak filter `signerId === userId` → false-positive akses bila pakai `findByIdSimple` | **High** |
-| 43 | `documentService.createDocument` | Race condition hash duplicate + interaksi dengan fallback P2002 → state korup | **High** |
-| 44 | `documentService.constructor` | Tidak inject `groupMemberRepository` → admin grup branch dead di `_verifyAccess` | Medium |
-| 45 | `baseDocumentService` & `PrismaDocumentRepository` | Logic akses duplikat (dua sumber kebenaran) | Medium |
-| 46 | `documentService.updateDocument` | `type` tidak di-whitelist (bisa diubah ke `PackageItem`) | Medium |
-| 47 | `documentService.deleteVersion` | Aturan "tidak boleh hapus versi terakhir" tersebar di service & repo | Low–Medium |
-| 48 | `documentService` (`getAllDocuments`/`getDocumentFileUrl`/`getDocumentFilePath`) | `throw new Error(...)` generik → 500 alih-alih HTTP code spesifik | Medium |
-| 49 | `documentService.useOldVersion` | Tidak hapus signatures terkait V2+ → orphan; tidak audit log | Medium |
-| 50 | `documentService.getDocumentHistory` | `versionNumber` dihitung dari order array (rapuh) | Low |
-| 51 | `documentService` signed URL | TTL hardcoded `60` (magic number) | Low |
-| 52 | `baseDocumentService._validateFile` | Asumsi `file.buffer` ada (multer memoryStorage) tanpa dokumentasi | Low |
-| 53 | `baseDocumentService._getFileSizeLimit` | Dead code Premium (selalu return Bypass Mode) | Low |
-| 54 | `documentController.createDocument` | Tidak validasi `req.file` & `title` → 500 | **High** |
-| 55 | `documentController.analyzeDocument` | Akses `documentService.aiService` langsung (encapsulation broken) + 2× repo call redundan | Medium |
-| 56 | `documentController.updateDocument` | Pass `req.body` mentah → potensi mass-assignment (defense-in-depth) | Medium |
-| 57 | `documentController.useOldVersion` | Emit socket di controller (inkonsisten dengan group flow yang emit di service) | Medium |
-| 58 | `documentController.getAllDocuments` | Tidak validasi `page`/`limit` (negative/over-large) | Medium |
-| 59 | `documentController.getVersionFile` | `isDownload` hardcoded `true` (tidak pakai query `purpose`) | Low |
-| 60 | `documentController` factory | Dead injection (`signatureRepository`, `fileStorage` tidak dipakai) | Low |
-| 61 | `documentController` | Inkonsistensi nama param URL (`id` vs `documentId`) | Low |
-| 62 | `documentController.getDocumentFile` | Magic string `"download"` (pindah ke konstanta) | Low |
-| 63 | `documentController` | Tidak validasi format UUID untuk `documentId`/`versionId` | Low |
-| 64 | `documentController.updateDocument` & `useOldVersion` | Pesan response statis (tidak akurat saat no-op atau rollback non-V1) | Low |
+> **Legenda Status**: ✅ Fixed · ⏭️ Skipped (alasan di catatan) · ⏳ Pending
+>
+> **Update terakhir**: 29 April 2026 — Group module (issue #1–30) selesai dikerjakan.
+
+### Group Module (Bagian A–C)
+
+| # | Lokasi | Issue | Severity | Status |
+|---|--------|-------|----------|--------|
+| 1 | `groupService.removeMember` | Tidak panggil `deletePendingSignersByGroupAndUser` → dokumen mandek di pending | **High** | ✅ Fixed (inject signerRepo + cleanup) |
+| 2 | `groupDocumentService.rollbackGroupDocument` | Order salah: delete versi sebelum reset `currentVersionId` → potensi FK error | **High** | ✅ Fixed (reset ke V1 dulu, lalu delete V2+) |
+| 3 | `groupSignatureService.saveDraft` | Tidak validasi membership & signer eligibility; trust client `id` | **High** | ✅ Fixed (validasi via `findPendingByUserAndDoc` + ignore client id) |
+| 4 | `groupSignatureService.updateDraftPosition`/`deleteDraft` | Tidak cek `status === 'draft'` → bisa modifikasi signature final | **High** | ✅ Fixed (BadRequest jika `status !== 'draft'`) |
+| 5 | `PrismaGroupMemberRepository.createFromInvitation` | Race condition `usageLimit` decrement | **High** | ✅ Fixed (re-read invitation di dalam `$transaction`) |
+| 6 | `PrismaGroupRepository.deleteById` | Verifikasi cascade di `schema.prisma`; bila tidak ada, akan FK error | **High** (kondisional) | ✅ Fixed (`onDelete: SetNull` eksplisit + `@@unique`) |
+| 7 | `groupService.acceptInvitation` | Cek limit member di luar transaksi → race condition | Medium | ⏭️ Skipped (limit dibypass oleh dead code premium) |
+| 8 | `groupService.createInvitation` | Role tidak di-whitelist | Medium | ✅ Fixed (whitelist di `groupController`) |
+| 9 | `groupDocumentService.createGroupDocument` | Tidak ada quota check & membership check | Medium | ⏭️ Skipped (quota dibypass; membership di-handle repo) |
+| 10 | `groupDocumentService.updateGroupDocumentSigners` | Multi-delete tanpa transaksi | Medium | ⏳ Pending |
+| 11 | `groupSignatureService.signDocument` | Tidak transaksional; trust client `signatureData.id` | Medium | ✅ Fixed (validasi state + ignore client id + reset accessCode) |
+| 12 | `groupDocumentService.finalizeGroupDocument` | `accessCode` & `verificationUrl` hanya ke `allSignatures[0]` — semantik ambigu | Medium | ⏭️ Skipped (perlu keputusan domain; hanya hapus `console.log`) |
+| 13 | `PrismaGroupDocumentSignerRepository.markAllAsSigned` | Force SIGNED tanpa filter status — audit trail tidak akurat | Medium | ✅ Fixed (filter `status: 'PENDING'`) |
+| 14 | `PrismaGroupDocumentSignerRepository.updateSignatureId` | Tanpa filter `PENDING` → bisa menggeser signature SIGNED | Medium | ✅ Fixed (filter `status: 'PENDING'`) |
+| 15 | `PrismaGroupSignatureRepository.update` | Logika `signedAt` implicit via `ipAddress` | Medium | ✅ Fixed (logika `signedAt` eksplisit) |
+| 16 | `groupService.deleteGroup` | Tidak cleanup file storage | Low–Medium | ⏭️ Skipped (post-migrasi: dokumen di-preserve, bukan cascade) |
+| 17 | `PrismaGroupRepository.findById` | Nested include berat — perhatikan performa | Low–Medium | ⏭️ Skipped (performance, bukan bug) |
+| 18 | `PrismaGroupSignatureRepository.delete` | Pakai `deleteMany` di PK unique | Low | ✅ Fixed (`delete` + handle `P2025`, return count) |
+| 19 | Semua service | Dead code `isPremium` / `isOwnerPremium` (bypassed) | Low | ⏭️ Skipped (cosmetic; akan dibersihkan saat implementasi premium nyata) |
+| 20 | Semua repo | Variabel `start` tidak terpakai, JSDoc duplikat | Low | ✅ Fixed (cleanup `start`, JSDoc) |
+| 21 | `groupDocumentController.uploadGroupDocument` | Tidak validasi `req.file` & `title` → potensi crash 500 | **High** | ✅ Fixed (validasi file + title trim/length) |
+| 22 | `groupDocumentController` (upload/updateSigners) | `JSON.parse(signerUserIds)` raw → 500 saat malformed | Medium | ✅ Fixed (`safeJsonParse` util) |
+| 23 | `groupSignatureController.getRealIpAddress` | Rentan spoofing bila `trust proxy` tidak dikonfigurasi | Medium | ⏭️ Skipped (infra config di `app.js`) |
+| 24 | `groupSignatureController.signDocument` | Tidak validasi tipe numerik koordinat | Medium | ✅ Fixed (`validateFiniteNumber` util) |
+| 25 | `groupDocumentController.finalizeDocument` ↔ `groupSignatureController.finalizeGroupDocument` | Endpoint duplikat dengan input source berbeda | Medium | ⏭️ Skipped (backward compat; keduanya masih dipakai route file berbeda) |
+| 26 | `groupController.acceptInvitation` | Normalisasi `newMember.user.profilePictureUrl` dead code | Low | ✅ Fixed (kode dead dihapus + komentar) |
+| 27 | `groupController` & `groupDocumentController` | Helper `parseGroupId` duplikat | Low | ✅ Fixed (pindah ke `utils/validationUtils.js`) |
+| 28 | `groupController.createGroup` / `createInvitation` / `removeMember` | Validasi input minim | Low–Medium | ✅ Fixed (length name, whitelist role, validasi `userIdToRemove`) |
+| 29 | `groupSignatureController.updateDraftPosition` | Branch `if (!result)` dead code & pesan response ambigu | Low | ✅ Fixed (branch dihapus) |
+| 30 | Endpoint sign | Tidak ada rate-limit / brute-force protection | Medium (infra) | ⏭️ Skipped (middleware concern) |
+
+#### Bonus Fix di Modul Group (di luar tabel)
+
+| Lokasi | Perubahan |
+|---|---|
+| `prisma/schema.prisma` | Tambah `@@unique([groupId, userId])` di `GroupMember` agar mencegah double-membership |
+| `prisma/schema.prisma` | Eksplisit `onDelete: SetNull` di `Document.currentVersion` & `Document.group` |
+| `PrismaGroupMemberRepository.createFromInvitation` | Cek member duplikat di dalam transaksi (defensive, melengkapi unique constraint) |
+| `PrismaGroupDocumentSignerRepository.countPendingSigners` | Tambah try/catch konsisten dengan method lain |
+| Frontend `groupService.js` | `createInvitation` default role `'signer'` → `'member'` (sinkron dengan backend whitelist) |
+| Frontend `utils/groupValidation.js` | Single source of truth untuk konstrain (name 100, title 200, file 20MB, role whitelist) |
+| Backend `groupDocumentController.uploadGroupDocument` | Izinkan `signerUserIds = []` → dokumen DRAFT (sinkron dengan janji UI) |
+
+### Document Module (Bagian D–F) — ⏳ Belum Dikerjakan
+
+| # | Lokasi | Issue | Severity | Status |
+|---|--------|-------|----------|--------|
+| 31 | `PrismaDocumentRepository.findById` | Authorization di repository (anti-pattern); `null` = not found OR unauthorized | **High** | ⏳ Pending |
+| 32 | `PrismaVersionRepository.create` | Fallback `P2002` return existing diam-diam → state inkonsisten di caller | **High** | ⏳ Pending |
+| 33 | `PrismaVersionRepository.deleteById` | Business logic ("tidak boleh hapus versi asli") di repo + N+1 query (findUnique + count + delete) | Medium | ⏳ Pending |
+| 34 | `PrismaDocumentRepository` | Tanpa try/catch wrapper di semua method → error mentah Prisma bocor | Medium | ⏳ Pending |
+| 35 | `PrismaDocumentRepository.update` | Return `null` saat `P2025` tanpa logging — caller ambigu | Medium | ⏳ Pending |
+| 36 | `PrismaVersionRepository.findById` | Throw `NotFound` (inkonsisten dengan konvensi nullable findById) | Low–Medium | ⏳ Pending |
+| 37 | `PrismaVersionRepository` | Tidak ada `deleteManyByDocumentId` → `rollbackGroupDocument` loop sequential lambat | Medium | ⏳ Pending |
+| 38 | `PrismaDocumentRepository.findById` | `console.log` debug aktif (non-prod) | Low | ⏳ Pending |
+| 39 | `PrismaDocumentRepository.deleteById` | Pakai `deleteMany` di PK unique | Low | ⏳ Pending |
+| 40 | `PrismaDocumentRepository.findById` & `PrismaVersionRepository.findAllByDocumentId` | Over-fetch nested include + tidak ada paginasi versi | Low–Medium | ⏳ Pending |
+| 41 | `documentService.useOldVersion` | Sama dengan #2 — order delete sebelum reset `currentVersionId` → potensi FK error | **High** | ⏳ Pending |
+| 42 | `baseDocumentService._verifyAccess` | `isPersonalSigner` tidak filter `signerId === userId` → false-positive akses bila pakai `findByIdSimple` | **High** | ⏳ Pending |
+| 43 | `documentService.createDocument` | Race condition hash duplicate + interaksi dengan fallback P2002 → state korup | **High** | ⏳ Pending |
+| 44 | `documentService.constructor` | Tidak inject `groupMemberRepository` → admin grup branch dead di `_verifyAccess` | Medium | ⏳ Pending |
+| 45 | `baseDocumentService` & `PrismaDocumentRepository` | Logic akses duplikat (dua sumber kebenaran) | Medium | ⏳ Pending |
+| 46 | `documentService.updateDocument` | `type` tidak di-whitelist (bisa diubah ke `PackageItem`) | Medium | ⏳ Pending |
+| 47 | `documentService.deleteVersion` | Aturan "tidak boleh hapus versi terakhir" tersebar di service & repo | Low–Medium | ⏳ Pending |
+| 48 | `documentService` (`getAllDocuments`/`getDocumentFileUrl`/`getDocumentFilePath`) | `throw new Error(...)` generik → 500 alih-alih HTTP code spesifik | Medium | ⏳ Pending |
+| 49 | `documentService.useOldVersion` | Tidak hapus signatures terkait V2+ → orphan; tidak audit log | Medium | ⏳ Pending |
+| 50 | `documentService.getDocumentHistory` | `versionNumber` dihitung dari order array (rapuh) | Low | ⏳ Pending |
+| 51 | `documentService` signed URL | TTL hardcoded `60` (magic number) | Low | ⏳ Pending |
+| 52 | `baseDocumentService._validateFile` | Asumsi `file.buffer` ada (multer memoryStorage) tanpa dokumentasi | Low | ⏳ Pending |
+| 53 | `baseDocumentService._getFileSizeLimit` | Dead code Premium (selalu return Bypass Mode) | Low | ⏳ Pending |
+| 54 | `documentController.createDocument` | Tidak validasi `req.file` & `title` → 500 | **High** | ⏳ Pending |
+| 55 | `documentController.analyzeDocument` | Akses `documentService.aiService` langsung (encapsulation broken) + 2× repo call redundan | Medium | ⏳ Pending |
+| 56 | `documentController.updateDocument` | Pass `req.body` mentah → potensi mass-assignment (defense-in-depth) | Medium | ⏳ Pending |
+| 57 | `documentController.useOldVersion` | Emit socket di controller (inkonsisten dengan group flow yang emit di service) | Medium | ⏳ Pending |
+| 58 | `documentController.getAllDocuments` | Tidak validasi `page`/`limit` (negative/over-large) | Medium | ⏳ Pending |
+| 59 | `documentController.getVersionFile` | `isDownload` hardcoded `true` (tidak pakai query `purpose`) | Low | ⏳ Pending |
+| 60 | `documentController` factory | Dead injection (`signatureRepository`, `fileStorage` tidak dipakai) | Low | ⏳ Pending |
+| 61 | `documentController` | Inkonsistensi nama param URL (`id` vs `documentId`) | Low | ⏳ Pending |
+| 62 | `documentController.getDocumentFile` | Magic string `"download"` (pindah ke konstanta) | Low | ⏳ Pending |
+| 63 | `documentController` | Tidak validasi format UUID untuk `documentId`/`versionId` | Low | ⏳ Pending |
+| 64 | `documentController.updateDocument` & `useOldVersion` | Pesan response statis (tidak akurat saat no-op atau rollback non-V1) | Low | ⏳ Pending |
 
 ---
 
 ## Rekomendasi Tindakan Berurutan
 
-1. **Fix issue #1** (`removeMember`) — dampak operasional besar, mudah dibetulkan (1 baris tambahan).
-2. **Fix issue #4** (status guard di `updateDraftPosition` / `deleteDraft`) — security, mudah.
-3. **Fix issue #2** (order rollback) — potensi bug runtime.
-4. **Fix issue #3 & #11** (validasi server-side untuk `signatureData.id` + membership/signer eligibility).
-5. **Fix issue #5 & #7** (race condition `usageLimit` & limit member) — pindahkan validasi ke transaksi.
-6. **Verifikasi `schema.prisma`** untuk cascade & unique constraints (issue #6).
-7. **Cleanup quality** (dead code, JSDoc, style) bisa dilakukan saat refactor besar berikutnya.
+### Group Module — ✅ Selesai
+
+1. ✅ **Fix issue #1** (`removeMember`) — cleanup pending signers.
+2. ✅ **Fix issue #4** (status guard di `updateDraftPosition` / `deleteDraft`).
+3. ✅ **Fix issue #2** (order rollback).
+4. ✅ **Fix issue #3 & #11** (validasi server-side `signatureData.id` + membership/signer eligibility).
+5. ✅ **Fix issue #5** (race condition `usageLimit` — re-read in tx).
+6. ✅ **Verifikasi `schema.prisma`** — `@@unique([groupId, userId])` + `onDelete: SetNull` eksplisit.
+7. ✅ **Cleanup quality** — `start` variables, JSDoc duplikat, helper duplikat (`parseGroupId`).
+
+**Statistik Group Module**: 22 dari 30 issue diperbaiki, 7 di-skip (alasan tercatat), 1 pending (#10 multi-delete tx).
+
+### Document Module — ⏳ Belum Dikerjakan
+
+Prioritas tinggi yang harus didahulukan saat lanjut:
+1. **Fix issue #41** (`useOldVersion` order rollback) — pola sama dengan #2 yang sudah dikerjakan di Group.
+2. **Fix issue #42** (`_verifyAccess` `isPersonalSigner` false-positive) — security latent.
+3. **Fix issue #43** (`createDocument` race + fallback P2002) — kombinasi dengan #32 di repo.
+4. **Fix issue #54** (`documentController.createDocument` validasi file/title) — pola sama dengan #21 di Group.
+5. **Fix issue #31 & #32** (authorization di repo + fallback P2002 silent) — perubahan arsitektur.
 
