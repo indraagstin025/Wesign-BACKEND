@@ -2,6 +2,7 @@
  * @description Implementasi Repository untuk model 'Document' menggunakan Prisma.
  */
 import CommonError from "../../errors/CommonError.js";
+import DocumentError from "../../errors/DocumentError.js";
 
 export class PrismaDocumentRepository {
   constructor(prisma) {
@@ -10,14 +11,45 @@ export class PrismaDocumentRepository {
 
   /**
    * @description Membuat Dokumen baru beserta Versi pertamanya dalam satu transaksi.
+   *   [FIX #43] Cek duplikasi hash & judul dilakukan DI DALAM transaksi (bukan
+   *   hanya di service). Pre-check di service tetap dipertahankan sebagai
+   *   fast-path/UX, namun pengecekan transactional di sini memutus race window
+   *   antara cek dengan create.
    * @param {string} userId - ID pemilik.
    * @param {string} title - Judul dokumen.
    * @param {string} url - URL file untuk versi pertama.
    * @param {string} hash - Hash file untuk versi pertama
    * @returns {Promise<object>} Objek dokumen yang baru dibuat, termasuk data versi pertamanya.
+   * @throws {DocumentError} `AlreadyExists` bila hash sudah ada di dokumen personal user;
+   *   `DuplicateTitle` bila judul sudah dipakai user.
    */
   async createWithFirstVersion(userId, title, url, hash, type = "General") {
     return this.prisma.$transaction(async (tx) => {
+      // [FIX #43] Race-safe dedup hash. Scope identik dengan
+      // `findByUserAndHash` di `PrismaVersionRepository`: dokumen personal
+      // user yang bukan `PackageItem`.
+      const dupHash = await tx.documentVersion.findFirst({
+        where: {
+          hash,
+          document: {
+            userId,
+            groupId: null,
+            type: { not: "PackageItem" },
+          },
+        },
+      });
+      if (dupHash) {
+        throw DocumentError.AlreadyExists();
+      }
+
+      // [FIX #43] Race-safe dedup judul.
+      const dupTitle = await tx.document.findFirst({
+        where: { userId, title, groupId: null },
+      });
+      if (dupTitle) {
+        throw DocumentError.DuplicateTitle(title);
+      }
+
       const initialStatus = type === "General" ? "pending" : "draft";
 
       const document = await tx.document.create({

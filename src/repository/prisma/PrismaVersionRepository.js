@@ -1,5 +1,6 @@
 import { VersionRepository } from "../interface/VersionRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import DocumentError from "../../errors/DocumentError.js";
 
 /**
  * @description Implementasi Repository untuk model 'DocumentVersion' menggunakan Prisma.
@@ -23,12 +24,13 @@ export class PrismaVersionRepository extends VersionRepository {
         },
       });
     } catch (err) {
+      // [FIX #32] Sebelumnya: catch P2002 -> findFirst -> return existing diam-diam.
+      // Itu menyembunyikan bug race / replay: caller mengira berhasil membuat versi
+      // baru, padahal mendapat versi lama. Sekarang lempar error eksplisit
+      // (`DOCUMENT_VERSION_ALREADY_EXISTS`, 409) supaya caller bisa mengambil
+      // keputusan yang benar (re-fetch / surface ke user / abort transaksi).
       if (err.code === "P2002") {
-        console.warn("[PrismaVersionRepository] Versi duplikat terdeteksi. Mengembalikan versi yang sudah ada...");
-        const existingVersion = await this.prisma.documentVersion.findFirst({
-          where: { documentId: data.documentId, hash: data.hash },
-        });
-        if (existingVersion) return existingVersion;
+        throw DocumentError.DuplicateVersion(data.documentId, data.hash);
       }
       throw CommonError.DatabaseError(`Gagal membuat versi baru: ${err.message}`);
     }

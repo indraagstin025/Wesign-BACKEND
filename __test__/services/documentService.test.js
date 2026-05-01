@@ -215,6 +215,81 @@ describe("DocumentService — Quick Wins", () => {
   });
 
   // -----------------------------------------------------------------
+  // FIX #43 — createDocument race + transactional dedup
+  // -----------------------------------------------------------------
+  describe("[FIX #43] createDocument race-safe transaction", () => {
+    let serviceWithFastPath;
+    const file = { originalname: "k.pdf", buffer: Buffer.from("fake"), mimetype: "application/pdf" };
+
+    beforeEach(() => {
+      // Patch _processDocumentUpload supaya test tidak menyentuh real validator.
+      serviceWithFastPath = service;
+      jest
+        .spyOn(serviceWithFastPath, "_processDocumentUpload")
+        .mockResolvedValue({ hash: "h-1", filePath: "user/doc.pdf" });
+    });
+
+    it("Cleanup storage saat fast-path dedup hash menemukan duplikat", async () => {
+      mockVersionRepository.findByUserAndHash.mockResolvedValue({ id: "old-v" });
+
+      await expect(serviceWithFastPath.createDocument(userId, file, "Kontrak"))
+        .rejects.toBeInstanceOf(Error);
+
+      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("user/doc.pdf");
+      expect(mockDocumentRepository.createWithFirstVersion).not.toHaveBeenCalled();
+    });
+
+    it("Cleanup storage saat fast-path dedup judul menemukan duplikat", async () => {
+      mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
+      mockDocumentRepository.findFirst.mockResolvedValue({ id: "old-doc" });
+
+      await expect(serviceWithFastPath.createDocument(userId, file, "Kontrak"))
+        .rejects.toBeInstanceOf(Error);
+
+      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("user/doc.pdf");
+      expect(mockDocumentRepository.createWithFirstVersion).not.toHaveBeenCalled();
+    });
+
+    it("Cleanup storage saat transaction throw (race window — pre-check lolos tapi transactional cek menolak)", async () => {
+      mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
+      mockDocumentRepository.findFirst.mockResolvedValue(null);
+      // Simulasikan transaction throw karena race-loser detect duplikat
+      mockDocumentRepository.createWithFirstVersion.mockRejectedValue(new Error("dup"));
+
+      await expect(serviceWithFastPath.createDocument(userId, file, "Kontrak"))
+        .rejects.toThrow("dup");
+
+      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("user/doc.pdf");
+    });
+
+    it("Storage cleanup error tidak menutupi error asli (tetap rethrow error transaksi)", async () => {
+      mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
+      mockDocumentRepository.findFirst.mockResolvedValue(null);
+      mockDocumentRepository.createWithFirstVersion.mockRejectedValue(new Error("transaction failed"));
+      mockFileStorage.deleteFile.mockRejectedValue(new Error("S3 down"));
+
+      await expect(serviceWithFastPath.createDocument(userId, file, "Kontrak"))
+        .rejects.toThrow("transaction failed");
+    });
+
+    it("Happy path: pre-check lolos, transaction sukses → tidak panggil cleanup", async () => {
+      mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
+      mockDocumentRepository.findFirst.mockResolvedValue(null);
+      mockDocumentRepository.createWithFirstVersion.mockResolvedValue({
+        id: "doc-new",
+        userId,
+        title: "Kontrak",
+        currentVersionId: "v-new",
+      });
+
+      const result = await serviceWithFastPath.createDocument(userId, file, "Kontrak");
+
+      expect(result.id).toBe("doc-new");
+      expect(mockFileStorage.deleteFile).not.toHaveBeenCalled();
+    });
+  });
+
+  // -----------------------------------------------------------------
   // FIX #41 — useOldVersion order rollback
   // -----------------------------------------------------------------
   describe("[FIX #41] useOldVersion order rollback", () => {

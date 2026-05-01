@@ -56,26 +56,55 @@ export class DocumentService extends BaseDocumentService {
   async createDocument(userId, file, title, manualType) {
     // 1. Jalankan pipeline upload (Validasi + Hashing + Upload Storage)
     const { hash, filePath } = await this._processDocumentUpload(userId, file);
-    
-    // 2. Cek duplikasi hash di lingkup personal
+
+    // 2. [FAST-PATH] Cek duplikasi hash & judul di luar transaksi.
+    //    Memberikan UX yang baik (tolak sebelum sempat masuk transaksi),
+    //    namun TIDAK race-safe — guard sebenarnya ada di
+    //    `createWithFirstVersion` (#43).
     const existingVersion = await this.versionRepository.findByUserAndHash(userId, hash);
     if (existingVersion) {
-      // Jika error, kita hapus file yang baru saja diupload (Opsional tapi bagus untuk kebersihan storage)
-      await this.fileStorage.deleteFile(filePath);
+      await this._safeDeleteUploadedFile(filePath);
       throw DocumentError.AlreadyExists();
     }
 
-    // 3. Cek duplikasi judul
     const existingTitleDoc = await this.documentRepository.findFirst({
       where: { userId, title, groupId: null },
     });
     if (existingTitleDoc) {
-      await this.fileStorage.deleteFile(filePath);
+      await this._safeDeleteUploadedFile(filePath);
       throw DocumentError.DuplicateTitle(title);
     }
 
+    // 3. [RACE-SAFE PATH] Transaction sudah punya cek dedup di dalamnya
+    //    (FIX #43). Bila race menang setelah pre-check di atas, transaction
+    //    throw -> kita bersihkan storage agar file orphan tidak menumpuk.
     const finalType = manualType || DOCUMENT_TYPES.GENERAL;
-    return this.documentRepository.createWithFirstVersion(userId, title, filePath, hash, finalType);
+    try {
+      return await this.documentRepository.createWithFirstVersion(
+        userId,
+        title,
+        filePath,
+        hash,
+        finalType
+      );
+    } catch (err) {
+      await this._safeDeleteUploadedFile(filePath);
+      throw err;
+    }
+  }
+
+  /**
+   * @internal
+   * Best-effort cleanup file storage; tidak melempar error.
+   * Dipakai oleh `createDocument` saat dedup pre-check / transaction gagal.
+   */
+  async _safeDeleteUploadedFile(filePath) {
+    if (!filePath) return;
+    try {
+      await this.fileStorage.deleteFile(filePath);
+    } catch (e) {
+      console.warn(`[Warning] Gagal cleanup file storage ${filePath}:`, e.message);
+    }
   }
 
   /**

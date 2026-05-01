@@ -511,7 +511,7 @@ Tanggal review: 29 April 2026.
 | # | Lokasi | Issue | Severity | Status |
 |---|--------|-------|----------|--------|
 | 31 | `PrismaDocumentRepository.findById` | Authorization di repository (anti-pattern); `null` = not found OR unauthorized | **High** | ⏳ Pending |
-| 32 | `PrismaVersionRepository.create` | Fallback `P2002` return existing diam-diam → state inkonsisten di caller | **High** | ⏳ Pending |
+| 32 | `PrismaVersionRepository.create` | Fallback `P2002` return existing diam-diam → state inkonsisten di caller | **High** | ✅ Fixed (P2002 → throw `DocumentError.DuplicateVersion` 409 dengan meta `{documentId, hash}`; tidak ada lagi silent fallback) |
 | 33 | `PrismaVersionRepository.deleteById` | Business logic ("tidak boleh hapus versi asli") di repo + N+1 query (findUnique + count + delete) | Medium | ⏳ Pending |
 | 34 | `PrismaDocumentRepository` | Tanpa try/catch wrapper di semua method → error mentah Prisma bocor | Medium | ⏳ Pending |
 | 35 | `PrismaDocumentRepository.update` | Return `null` saat `P2025` tanpa logging — caller ambigu | Medium | ⏳ Pending |
@@ -522,7 +522,7 @@ Tanggal review: 29 April 2026.
 | 40 | `PrismaDocumentRepository.findById` & `PrismaVersionRepository.findAllByDocumentId` | Over-fetch nested include + tidak ada paginasi versi | Low–Medium | ⏳ Pending |
 | 41 | `documentService.useOldVersion` | Sama dengan #2 — order delete sebelum reset `currentVersionId` → potensi FK error | **High** | ✅ Fixed (reset `currentVersionId` sebelum loop delete + try/catch best-effort delete file) |
 | 42 | `baseDocumentService._verifyAccess` | `isPersonalSigner` tidak filter `signerId === userId` → false-positive akses bila pakai `findByIdSimple` | **High** | ✅ Fixed (kedua cabang `.some()` filter `sig.signerId === userId`) |
-| 43 | `documentService.createDocument` | Race condition hash duplicate + interaksi dengan fallback P2002 → state korup | **High** | ⏳ Pending |
+| 43 | `documentService.createDocument` | Race condition hash duplicate + interaksi dengan fallback P2002 → state korup | **High** | ✅ Fixed (cek dedup hash + judul dipindah ke dalam `$transaction` di `createWithFirstVersion`; service membungkus call dengan try/catch + best-effort cleanup storage) |
 | 44 | `documentService.constructor` | Tidak inject `groupMemberRepository` → admin grup branch dead di `_verifyAccess` | Medium | ✅ Fixed (constructor & wiring di `app.js` di-update untuk meneruskan `groupMemberRepository` ke `super()`) |
 | 45 | `baseDocumentService` & `PrismaDocumentRepository` | Logic akses duplikat (dua sumber kebenaran) | Medium | ⏳ Pending |
 | 46 | `documentService.updateDocument` | `type` tidak di-whitelist (bisa diubah ke `PackageItem`) | Medium | ✅ Fixed (whitelist `USER_ALLOWED_DOCUMENT_TYPES` = General/Group) |
@@ -569,13 +569,13 @@ Tanggal review: 29 April 2026.
 1. ✅ **PR Quick Wins DocumentService** — #41 (order rollback), #46 (whitelist `type`), #47 (rule terkonsolidasi `deleteVersion`), #48 (error type semantik), #50 (versionNumber stabil), #51 (TTL via konstanta).
 2. ✅ **PR Security `_verifyAccess`** — #42 (filter `signerId === userId` pada kedua cabang `.some()`), #44 (`DocumentService` inject `groupMemberRepository` ke base class agar admin-grup branch aktif).
 3. ✅ **PR `useOldVersion` cleanup + audit** — #49 (cleanup eksplisit signaturePersonal per versi yang dihapus + audit log `ROLLBACK_DOCUMENT_VERSION` via `auditService`).
+4. ✅ **PR `createDocument` race + `VersionRepository.create` P2002** — #43 (cek dedup hash + judul di dalam `$transaction` + best-effort storage cleanup), #32 (P2002 sekarang throw `DocumentError.DuplicateVersion` 409 alih-alih return existing diam-diam).
 
 #### Sisa pekerjaan
 
-4. ⏳ **`createDocument` race + `VersionRepository.create` P2002** — #43, #32.
 5. ⏳ **Repository: authorization keluar dari `findById` + logic akses duplikat** — #31, #34, #35, #38, #39, #45.
 6. ⏳ **`VersionRepository` methods** — #33, #36, #37, #40.
 7. ⏳ **`documentController` hardening** — #54–#64.
 
-**Statistik Document Module**: 9 dari 34 issue diperbaiki, 25 pending.
+**Statistik Document Module**: 11 dari 34 issue diperbaiki, 23 pending.
 
