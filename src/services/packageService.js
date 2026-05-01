@@ -53,6 +53,12 @@ export class PackageService extends BaseDocumentService {
     for (let i = 0; i < docs.length; i++) {
         const doc = docs[i];
         if (!doc) throw DocumentError.NotFound(`Dokumen dengan ID '${documentIds[i]}' tidak ditemukan.`);
+        // [FIX #31, #45] Repo tidak lagi melakukan auth check sendiri (return doc
+        // apa adanya), jadi kita harus eksplisit verify access di service.
+        // Sebelumnya `findById` mengembalikan `null` untuk dokumen yg user tidak
+        // berwenang -> diatur sebagai NotFound; sekarang `_verifyAccess` melempar
+        // Forbidden 403 yang lebih akurat secara semantik.
+        await this._verifyAccess(doc, userId, `Anda tidak memiliki izin atas dokumen '${doc.title}'.`);
         if (!doc.currentVersionId) throw DocumentError.InvalidVersion("Dokumen tidak memiliki versi aktif.", doc.id);
         if (doc.status === "completed") throw CommonError.BadRequest(`Dokumen '${doc.title}' sudah selesai.`);
         docVersionIds.push(doc.currentVersionId);

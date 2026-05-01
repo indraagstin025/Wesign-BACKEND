@@ -117,11 +117,25 @@ export class DocumentService extends BaseDocumentService {
   }
 
   /**
-   * Mengambil satu dokumen berdasarkan ID (Internal check ownership).
+   * Mengambil satu dokumen berdasarkan ID + cek akses user di service layer.
+   *
+   * [FIX #31, #45] Sebelumnya `documentRepository.findById` melakukan auth
+   * sendiri dan return `null` baik untuk "tidak ada" maupun "tidak berwenang"
+   * — caller tidak bisa membedakan, dan rule akses tersebar di repo + service
+   * (#45 dua sumber kebenaran). Sekarang:
+   *   - repo `findById` HANYA mengambil data
+   *   - service `getDocumentById` melempar `NotFound` (404) bila record tidak ada
+   *   - service `_verifyAccess` melempar `Forbidden` (403) bila user tidak berwenang
+   *
+   * Semua method `documentService` yang lewat `getDocumentById`
+   * (`updateDocument`, `analyzeDocument`, `getDocumentFileUrl`,
+   * `getVersionFileUrl`, `getDocumentFilePath`, `useOldVersion`,
+   * `deleteVersion`) ikut otomatis terlindungi oleh `_verifyAccess`.
    */
   async getDocumentById(documentId, userId) {
     const document = await this.documentRepository.findById(documentId, userId);
     if (!document) throw DocumentError.NotFound(documentId);
+    await this._verifyAccess(document, userId);
     return document;
   }
 

@@ -514,4 +514,73 @@ describe("DocumentService — Quick Wins", () => {
       );
     });
   });
+
+  // -----------------------------------------------------------------
+  // FIX #31, #45 — getDocumentById: auth pindah ke service via _verifyAccess
+  // -----------------------------------------------------------------
+  describe("[FIX #31, #45] getDocumentById delegates auth ke _verifyAccess", () => {
+    it("Throw NotFound 404 bila repo return null (record tidak ada)", async () => {
+      mockDocumentRepository.findById.mockResolvedValue(null);
+
+      await expect(service.getDocumentById(documentId, userId))
+        .rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it("Throw Forbidden 403 bila user bukan owner/member/signer (repo skrg return doc apa adanya)", async () => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: documentId,
+        userId: "other-owner",
+        signerRequests: [],
+        versions: [],
+        currentVersion: { signaturesPersonal: [], packages: [] },
+      });
+
+      await expect(service.getDocumentById(documentId, userId))
+        .rejects.toMatchObject({ statusCode: 403 });
+    });
+
+    it("Owner lolos _verifyAccess dan return doc", async () => {
+      const doc = {
+        id: documentId,
+        userId,
+        signerRequests: [],
+        versions: [],
+        currentVersion: { signaturesPersonal: [], packages: [] },
+      };
+      mockDocumentRepository.findById.mockResolvedValue(doc);
+
+      const result = await service.getDocumentById(documentId, userId);
+      expect(result).toBe(doc);
+    });
+
+    it("Group signer lolos _verifyAccess (sebelumnya repo memutuskan ini, sekarang service)", async () => {
+      const doc = {
+        id: documentId,
+        userId: "owner-x",
+        signerRequests: [{ userId, status: "PENDING" }],
+        versions: [],
+        currentVersion: { signaturesPersonal: [], packages: [] },
+      };
+      mockDocumentRepository.findById.mockResolvedValue(doc);
+
+      const result = await service.getDocumentById(documentId, userId);
+      expect(result).toBe(doc);
+    });
+
+    it("Personal signer (ada di signaturesPersonal versi sebelumnya) lolos _verifyAccess", async () => {
+      const doc = {
+        id: documentId,
+        userId: "owner-x",
+        signerRequests: [],
+        versions: [
+          { id: "v-1", signaturesPersonal: [{ id: "sig-1", signerId: userId }] },
+        ],
+        currentVersion: { signaturesPersonal: [], packages: [] },
+      };
+      mockDocumentRepository.findById.mockResolvedValue(doc);
+
+      const result = await service.getDocumentById(documentId, userId);
+      expect(result).toBe(doc);
+    });
+  });
 });

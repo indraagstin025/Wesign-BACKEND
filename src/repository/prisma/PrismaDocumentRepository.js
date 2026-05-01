@@ -84,6 +84,7 @@ export class PrismaDocumentRepository {
 
   /**
    * @description Mengambil semua dokumen milik user, beserta detail versi terkininya DAN tanda tangannya (dengan paginasi).
+   *   [FIX #34] try/catch wrapper konsisten dengan repo lain.
    */
   async findAllByUserId(userId, search = "", page = 1, limit = 10, status = "") {
     const skip = (page - 1) * limit;
@@ -111,122 +112,130 @@ export class PrismaDocumentRepository {
       ],
     };
 
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.document.findMany({
-        where: whereClause,
-        skip,
-        take: limit,
-        select: {
-          id: true,
-          title: true,
-          status: true,
-          type: true,
-          createdAt: true,
-          userId: true,
-          signerRequests: {
-            where: { userId: userId },
-            select: { status: true },
+    try {
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.document.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            title: true,
+            status: true,
+            type: true,
+            createdAt: true,
+            userId: true,
+            signerRequests: {
+              where: { userId: userId },
+              select: { status: true },
+            },
+            group: {
+              select: {
+                id: true,
+                name: true,
+              }
+            },
           },
+          orderBy: { createdAt: "desc" },
+        }),
+        this.prisma.document.count({ where: whereClause })
+      ]);
+
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit)
+        }
+      };
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil daftar dokumen: ${err.message}`);
+    }
+  }
+
+  /**
+   * @description Mengambil satu dokumen lengkap dengan relasi yang dibutuhkan
+   *   layer service untuk autorisasi (_verifyAccess) dan rendering UI.
+   *
+   *   [FIX #31, #45] Otorisasi DIPINDAH ke service layer (`baseDocumentService._verifyAccess`).
+   *   Repo dulunya melakukan auth check dan mengembalikan `null` baik untuk
+   *   "tidak ditemukan" maupun "tidak berwenang" — ambigu untuk caller. Sekarang:
+   *     - return `doc` bila record ada (terlepas dari otorisasi)
+   *     - return `null` HANYA bila record tidak ada
+   *
+   *   Caller WAJIB memanggil `_verifyAccess(doc, userId)` setelah ini bila
+   *   resource bersifat user-scoped.
+   *
+   *   [FIX #38] `console.log` debug AuthDebug dihapus (sudah pindah ke service).
+   *   [FIX #34] try/catch wrapper konsisten dengan repo lain.
+   *
+   *   `userId` masih dipakai untuk memfilter relasi yang user-scoped (members,
+   *   signaturesPersonal, packages.signatures) supaya payload tidak membocorkan
+   *   data signer/member lain ke caller.
+   *
+   * @param {string} documentId
+   * @param {string} userId - Hanya dipakai untuk filter relasi (lihat include di bawah).
+   * @returns {Promise<object|null>}
+   */
+  async findById(documentId, userId) {
+    try {
+      return await this.prisma.document.findUnique({
+        where: { id: documentId },
+        include: {
           group: {
             select: {
               id: true,
               name: true,
-            }
-          },
-        },
-        orderBy: { createdAt: "desc" },
-      }),
-      this.prisma.document.count({ where: whereClause })
-    ]);
-
-    return {
-      data,
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit)
-      }
-    };
-  }
-
-  async findById(documentId, userId) {
-    const doc = await this.prisma.document.findUnique({
-      where: { id: documentId },
-      include: {
-        group: {
-          select: {
-            id: true,
-            name: true,
-            members: {
-              where: { userId: userId },
-              select: { role: true },
-            },
-          },
-        },
-        signerRequests: { include: { user: true } },
-        versions: {
-          select: {
-            id: true,
-            signaturesPersonal: {
-              where: { signerId: userId },
-              select: { id: true }
-            }
-          }
-        },
-        currentVersion: {
-          include: {
-            signaturesPersonal: true,
-            signaturesGroup: {
-              include: {
-                signer: {
-                  select: { id: true, name: true, email: true },
-                },
+              members: {
+                where: { userId: userId },
+                select: { role: true },
               },
-              orderBy: { signedAt: "asc" },
             },
-            packages: {
-              include: {
-                package: {
-                  select: { userId: true }
-                },
-                signatures: {
-                  where: { signerId: userId }
-                }
+          },
+          signerRequests: { include: { user: true } },
+          versions: {
+            select: {
+              id: true,
+              signaturesPersonal: {
+                where: { signerId: userId },
+                select: { id: true, signerId: true }
               }
+            }
+          },
+          currentVersion: {
+            include: {
+              // currentVersion.signaturesPersonal TIDAK difilter di sini karena
+              // frontend butuh seluruh daftar signer pada versi aktif. Filter
+              // berbasis user dilakukan di service `_verifyAccess` (in-memory
+              // `matchesUserSig`).
+              signaturesPersonal: true,
+              signaturesGroup: {
+                include: {
+                  signer: {
+                    select: { id: true, name: true, email: true },
+                  },
+                },
+                orderBy: { signedAt: "asc" },
+              },
+              packages: {
+                include: {
+                  package: {
+                    select: { userId: true }
+                  },
+                  signatures: {
+                    where: { signerId: userId }
+                  }
+                }
+              },
             },
           },
         },
-      },
-    });
-
-    if (!doc) return null;
-
-    const sUserId = String(userId);
-    const isOwner = String(doc.userId) === sUserId;
-    const isMember = doc.group && doc.group.members.length > 0;
-    const isGroupSigner = doc.signerRequests && doc.signerRequests.some(req => String(req.userId) === sUserId);
-    
-    // Personal Signer check (Deep: Check across ALL versions)
-    const isPersonalSigner = doc.versions?.some(v => v.signaturesPersonal?.length > 0);
-    
-    // Package Signer check (Full: Signer OR Package Owner)
-    const isPackageSigner = doc.currentVersion?.packages?.some(pkgDoc => 
-      (pkgDoc.package && String(pkgDoc.package.userId) === sUserId) || 
-      (pkgDoc.signatures && pkgDoc.signatures.length > 0)
-    );
-
-    const isAuthorized = isOwner || isMember || isGroupSigner || isPersonalSigner || isPackageSigner;
-    
-    if (process.env.NODE_ENV !== "production") {
-      console.log(`[AuthDebug] User ${sUserId} Access to ${documentId}:`, {
-        isOwner, isMember, isGroupSigner, isPersonalSigner, isPackageSigner, isAuthorized
       });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil dokumen: ${err.message}`);
     }
-
-    if (isAuthorized) return doc;
-
-    return null;
   }
 
   /**
@@ -307,9 +316,17 @@ export class PrismaDocumentRepository {
         },
       });
     } catch (err) {
-      // Jika record sedang dihapus atau sudah hilang, abaikan dengan aman
-      if (err.code === "P2025") return null;
-      throw err;
+      // [FIX #35] Sebelumnya: P2025 silently `return null` tanpa log apa pun,
+      // membuat caller bingung: "document not found" atau "baris hilang setelah
+      // pre-check"? Sekarang kita tetap return null (untuk back-compat) namun
+      // log warning supaya operator melihatnya bila terjadi di prod.
+      if (err.code === "P2025") {
+        console.warn(
+          `[PrismaDocumentRepository.update] Dokumen '${documentId}' tidak ditemukan saat update (P2025). Mungkin race delete atau ID salah.`
+        );
+        return null;
+      }
+      throw CommonError.DatabaseError(`Gagal memperbarui dokumen '${documentId}': ${err.message}`);
     }
   }
 
@@ -319,22 +336,31 @@ export class PrismaDocumentRepository {
    * @param {object} query - Objek query Prisma findFirst (misal: { where: { ... } }).
    * @returns {Promise<object|null>}
    */
+  // [FIX #34] try/catch wrapper konsisten dengan repo lain.
   async findFirst(query) {
-    return this.prisma.document.findFirst(query);
+    try {
+      return await this.prisma.document.findFirst(query);
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari dokumen: ${err.message}`);
+    }
   }
 
   /**
    * [BARU] Mencari dokumen hanya berdasarkan ID tanpa cek kepemilikan.
    * Digunakan oleh Service untuk validasi delete manual.
    */
+  // [FIX #34] try/catch wrapper konsisten dengan repo lain.
   async findByIdSimple(documentId) {
-    return this.prisma.document.findUnique({
-      where: { id: documentId },
-
-      include: {
-        group: true,
-      },
-    });
+    try {
+      return await this.prisma.document.findUnique({
+        where: { id: documentId },
+        include: {
+          group: true,
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil dokumen (simple): ${err.message}`);
+    }
   }
 
   async countByGroupId(groupId) {
@@ -348,12 +374,27 @@ export class PrismaDocumentRepository {
   }
 
   /**
-   * [UPDATE] Menghapus dokumen murni berdasarkan ID.
-   * Menggunakan deleteMany agar tidak throw error P2025 jika record sudah hilang.
+   * @description Menghapus dokumen berdasarkan ID.
+   *
+   * [FIX #39] Sebelumnya pakai `deleteMany({ where: { id } })` di PK unique
+   * dengan alasan "agar tidak throw P2025". `deleteMany` di kolom unique adalah
+   * pemanfaatan API yang salah (lebih lambat, tidak idiomatik) dan menutupi
+   * sinyal yang valid. Sekarang pakai `delete` + tangkap P2025 secara eksplisit.
+   *
+   * @param {string} documentId
+   * @returns {Promise<{count: number}>} `count: 1` bila berhasil, `count: 0`
+   *   bila record tidak ditemukan (idempotent — caller boleh percaya delete sukses).
    */
   async deleteById(documentId) {
-    return this.prisma.document.deleteMany({
-      where: { id: documentId },
-    });
+    try {
+      await this.prisma.document.delete({ where: { id: documentId } });
+      return { count: 1 };
+    } catch (err) {
+      if (err.code === "P2025") {
+        // Idempotent: anggap delete sukses bila record sudah tidak ada.
+        return { count: 0 };
+      }
+      throw CommonError.DatabaseError(`Gagal menghapus dokumen '${documentId}': ${err.message}`);
+    }
   }
 }
