@@ -169,11 +169,15 @@ export class GroupDocumentService extends BaseDocumentService {
       if (s?.status === "SIGNED") throw CommonError.BadRequest(`User ${s.user?.name} sudah tanda tangan.`);
     }
 
-    if (toRemove.length > 0) {
-      await Promise.all(toRemove.map(rid => this.groupDocumentSignerRepository.deleteSpecificSigner(documentId, rid)));
+    // [FIX #10] Gabungkan delete + create dalam satu transaksi atomik
+    // (sebelumnya `Promise.all(deleteSpecificSigner)` + `createSigners` terpisah,
+    // bila salah satu gagal -> state inkonsisten).
+    if (toRemove.length > 0 || toAdd.length > 0) {
+      await this.groupDocumentSignerRepository.replacePendingSigners(documentId, toRemove, toAdd);
     }
     if (toAdd.length > 0) {
-      await this.groupDocumentSignerRepository.createSigners(documentId, toAdd);
+      // Notifikasi di luar transaksi DB — kegagalan kirim email tidak boleh
+      // mengubah state signer di database.
       await this.notificationService.notifySigners(toAdd, document.title, document.group?.name);
     }
 

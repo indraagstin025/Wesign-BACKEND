@@ -163,6 +163,59 @@ export class PrismaGroupDocumentSignerRepository {
     }
   }
 
+  /**
+   * [FIX #10] Mengganti daftar signer PENDING dalam satu transaksi atomik.
+   *
+   * Sebelumnya `groupDocumentService.updateGroupDocumentSigners` memanggil
+   * `Promise.all(toRemove.map(deleteSpecificSigner))` lalu `createSigners(toAdd)`
+   * secara terpisah — bila salah satu gagal di tengah jalan, signer berakhir
+   * pada keadaan tidak konsisten (sebagian dihapus, sebagian belum / belum dibuat).
+   *
+   * Menggabungkan delete + create menjadi single `$transaction` + memakai
+   * `deleteMany` dengan `userId: { in: ... }` jauh lebih aman dan efisien.
+   *
+   * @param {string} documentId
+   * @param {string[]} userIdsToRemove - signer PENDING yang akan dihapus.
+   * @param {string[]} userIdsToAdd - signer baru yang akan ditambahkan.
+   * @returns {Promise<{ removed: number, added: number }>}
+   */
+  async replacePendingSigners(documentId, userIdsToRemove = [], userIdsToAdd = []) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        let removed = 0;
+        let added = 0;
+
+        if (userIdsToRemove.length > 0) {
+          const result = await tx.groupDocumentSigner.deleteMany({
+            where: {
+              documentId,
+              userId: { in: userIdsToRemove },
+              status: "PENDING", // Safety: jangan pernah hapus signer SIGNED
+            },
+          });
+          removed = result.count;
+        }
+
+        if (userIdsToAdd.length > 0) {
+          const data = userIdsToAdd.map((userId) => ({
+            documentId,
+            userId,
+            status: "PENDING",
+          }));
+          const result = await tx.groupDocumentSigner.createMany({
+            data,
+            skipDuplicates: true,
+          });
+          added = result.count;
+        }
+
+        return { removed, added };
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengganti daftar penanda tangan: ${err.message}`);
+    }
+  }
+
   async resetSigners(documentId) {
     try {
       return await this.prisma.groupDocumentSigner.updateMany({

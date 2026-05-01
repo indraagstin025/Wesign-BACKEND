@@ -472,7 +472,7 @@ Tanggal review: 29 April 2026.
 | 7 | `groupService.acceptInvitation` | Cek limit member di luar transaksi → race condition | Medium | ⏭️ Skipped (limit dibypass oleh dead code premium) |
 | 8 | `groupService.createInvitation` | Role tidak di-whitelist | Medium | ✅ Fixed (whitelist di `groupController`) |
 | 9 | `groupDocumentService.createGroupDocument` | Tidak ada quota check & membership check | Medium | ⏭️ Skipped (quota dibypass; membership di-handle repo) |
-| 10 | `groupDocumentService.updateGroupDocumentSigners` | Multi-delete tanpa transaksi | Medium | ⏳ Pending |
+| 10 | `groupDocumentService.updateGroupDocumentSigners` | Multi-delete tanpa transaksi | Medium | ✅ Fixed (single `$transaction` + `deleteMany`/`createMany` via `replacePendingSigners`) |
 | 11 | `groupSignatureService.signDocument` | Tidak transaksional; trust client `signatureData.id` | Medium | ✅ Fixed (validasi state + ignore client id + reset accessCode) |
 | 12 | `groupDocumentService.finalizeGroupDocument` | `accessCode` & `verificationUrl` hanya ke `allSignatures[0]` — semantik ambigu | Medium | ⏭️ Skipped (perlu keputusan domain; hanya hapus `console.log`) |
 | 13 | `PrismaGroupDocumentSignerRepository.markAllAsSigned` | Force SIGNED tanpa filter status — audit trail tidak akurat | Medium | ✅ Fixed (filter `status: 'PENDING'`) |
@@ -558,8 +558,9 @@ Tanggal review: 29 April 2026.
 5. ✅ **Fix issue #5** (race condition `usageLimit` — re-read in tx).
 6. ✅ **Verifikasi `schema.prisma`** — `@@unique([groupId, userId])` + `onDelete: SetNull` eksplisit.
 7. ✅ **Cleanup quality** — `start` variables, JSDoc duplikat, helper duplikat (`parseGroupId`).
+8. ✅ **Fix issue #10** (`updateGroupDocumentSigners`) — single `$transaction` + `deleteMany`/`createMany` via `replacePendingSigners`.
 
-**Statistik Group Module**: 22 dari 30 issue diperbaiki, 7 di-skip (alasan tercatat), 1 pending (#10 multi-delete tx).
+**Statistik Group Module**: 23 dari 30 issue diperbaiki, 7 di-skip (alasan tercatat), 0 pending.
 
 ### Document Module — ⏳ Belum Dikerjakan
 
