@@ -270,7 +270,19 @@ const groupSignatureService = new GroupSignatureService(prismaGroupSignatureRepo
 
 // [FIX #44] Inject `groupMemberRepository` agar `_verifyAccess` admin-grup branch aktif.
 // [FIX #49] Inject `auditService` agar `useOldVersion` dapat mencatat rollback.
-const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService, groupMemberRepository, auditService);
+// [FIX #57] Inject `io` agar `useOldVersion` dapat emit realtime ke room grup
+//   tanpa controller perlu tahu (pola sama dengan groupDocumentService).
+const documentService = new DocumentService(
+  documentRepository,
+  versionRepository,
+  signatureRepository,
+  fileStorage,
+  userService,
+  aiService,
+  groupMemberRepository,
+  auditService,
+  io
+);
 const groupDocumentService = new GroupDocumentService(
   documentRepository,
   versionRepository,
@@ -302,7 +314,10 @@ const paymentService = new PaymentService();
 const authController = createAuthController(authService);
 const userController = createUserController(userService);
 const adminController = createAdminController(adminService);
-const documentController = createDocumentController(documentService, signatureRepository, fileStorage, io);
+// [FIX #60] Tidak meneruskan `signatureRepository`/`fileStorage`/`io` ke factory
+//   karena tidak digunakan controller (signatureRepository & fileStorage adalah
+//   dead injection lama; io sudah pindah ke service di FIX #57).
+const documentController = createDocumentController(documentService);
 const groupDocumentController = createGroupDocumentController(groupDocumentService, io);
 const groupSignatureController = createGroupSignatureController(groupSignatureService, groupDocumentService, io);
 const signatureController = createSignatureController(signatureService, verificationService);

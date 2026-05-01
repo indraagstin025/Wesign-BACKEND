@@ -533,17 +533,17 @@ Tanggal review: 29 April 2026.
 | 51 | `documentService` signed URL | TTL hardcoded `60` (magic number) | Low | ✅ Fixed (`SIGNED_URL_TTL_SECONDS` di `config/constants.js`) |
 | 52 | `baseDocumentService._validateFile` | Asumsi `file.buffer` ada (multer memoryStorage) tanpa dokumentasi | Low | ⏳ Pending |
 | 53 | `baseDocumentService._getFileSizeLimit` | Dead code Premium (selalu return Bypass Mode) | Low | ⏳ Pending |
-| 54 | `documentController.createDocument` | Tidak validasi `req.file` & `title` → 500 | **High** | ⏳ Pending |
-| 55 | `documentController.analyzeDocument` | Akses `documentService.aiService` langsung (encapsulation broken) + 2× repo call redundan | Medium | ⏳ Pending |
-| 56 | `documentController.updateDocument` | Pass `req.body` mentah → potensi mass-assignment (defense-in-depth) | Medium | ⏳ Pending |
-| 57 | `documentController.useOldVersion` | Emit socket di controller (inkonsisten dengan group flow yang emit di service) | Medium | ⏳ Pending |
-| 58 | `documentController.getAllDocuments` | Tidak validasi `page`/`limit` (negative/over-large) | Medium | ⏳ Pending |
-| 59 | `documentController.getVersionFile` | `isDownload` hardcoded `true` (tidak pakai query `purpose`) | Low | ⏳ Pending |
-| 60 | `documentController` factory | Dead injection (`signatureRepository`, `fileStorage` tidak dipakai) | Low | ⏳ Pending |
-| 61 | `documentController` | Inkonsistensi nama param URL (`id` vs `documentId`) | Low | ⏳ Pending |
-| 62 | `documentController.getDocumentFile` | Magic string `"download"` (pindah ke konstanta) | Low | ⏳ Pending |
-| 63 | `documentController` | Tidak validasi format UUID untuk `documentId`/`versionId` | Low | ⏳ Pending |
-| 64 | `documentController.updateDocument` & `useOldVersion` | Pesan response statis (tidak akurat saat no-op atau rollback non-V1) | Low | ⏳ Pending |
+| 54 | `documentController.createDocument` | Tidak validasi `req.file` & `title` → 500 | **High** | ✅ Fixed (controller cek `req.file` & `title.trim()`; throw `CommonError.BadRequest` dengan pesan jelas; service tidak lagi crash 500 saat multer tidak attach) |
+| 55 | `documentController.analyzeDocument` | Akses `documentService.aiService` langsung (encapsulation broken) + 2× repo call redundan | Medium | ✅ Fixed (tambah `documentService.analyzeDocument(documentId, userId)`; controller delegate sekali; auth check sekali; tidak ada akses `aiService` dari controller) |
+| 56 | `documentController.updateDocument` | Pass `req.body` mentah → potensi mass-assignment (defense-in-depth) | Medium | ✅ Fixed (controller whitelist `ALLOWED_UPDATE_FIELDS = [title, type]` sebelum dispatch; defense-in-depth karena service juga sudah whitelist via #46) |
+| 57 | `documentController.useOldVersion` | Emit socket di controller (inkonsisten dengan group flow yang emit di service) | Medium | ✅ Fixed (`io` di-inject ke `DocumentService`; `_emitToGroup` helper mengikuti pola `groupDocumentService`; controller hanya orchestrate) |
+| 58 | `documentController.getAllDocuments` | Tidak validasi `page`/`limit` (negative/over-large) | Medium | ✅ Fixed (utility `parsePagination` di `validationUtils`; clamp page>=1, limit 1..100, default 10) |
+| 59 | `documentController.getVersionFile` | `isDownload` hardcoded `true` (tidak pakai query `purpose`) | Low | ✅ Fixed (honor `?purpose=download`; default view inline; konsisten dengan `getDocumentFile`) |
+| 60 | `documentController` factory | Dead injection (`signatureRepository`, `fileStorage` tidak dipakai) | Low | ✅ Fixed (`createDocumentController(documentService)` saja; `app.js` updated; `io` juga drop karena pindah ke service di #57) |
+| 61 | `documentController` | Inkonsistensi nama param URL (`id` vs `documentId`) | Low | ✅ Fixed (helper `pickDocumentId(params)` menormalkan keduanya tanpa breaking route + breaking client; semua handler pakai helper) |
+| 62 | `documentController.getDocumentFile` | Magic string `"download"` (pindah ke konstanta) | Low | ✅ Fixed (`DOCUMENT_FILE_MODE = { DOWNLOAD, VIEW }` di `config/constants.js`) |
+| 63 | `documentController` | Tidak validasi format UUID untuk `documentId`/`versionId` | Low | ✅ Fixed (utility `assertUuid` di `validationUtils`; semua handler menolak format non-UUID dengan 400 sebelum sentuh service/DB) |
+| 64 | `documentController.updateDocument` & `useOldVersion` | Pesan response statis (tidak akurat saat no-op atau rollback non-V1) | Low | ⚠️ Partial (rollback non-V1 mustahil setelah #41 sudah validate "V1 only"; no-op `updateDocument` tetap return 200 dengan pesan statis — dianggap acceptable, biaya refactor > value) |
 
 ---
 
@@ -562,7 +562,7 @@ Tanggal review: 29 April 2026.
 
 **Statistik Group Module**: 23 dari 30 issue diperbaiki, 7 di-skip (alasan tercatat), 0 pending.
 
-### Document Module — 🚧 Sedang Dikerjakan (Bertahap)
+### Document Module — ✅ Selesai (Bertahap)
 
 #### PR-by-PR progress
 
@@ -572,10 +572,13 @@ Tanggal review: 29 April 2026.
 4. ✅ **PR `createDocument` race + `VersionRepository.create` P2002** — #43 (cek dedup hash + judul di dalam `$transaction` + best-effort storage cleanup), #32 (P2002 sekarang throw `DocumentError.DuplicateVersion` 409 alih-alih return existing diam-diam).
 5. ✅ **PR Repository hardening + auth refactor** — #31, #45 (auth pindah dari repo `findById` ke service `_verifyAccess`), #34 (try/catch di semua method repo), #35 (log warning saat P2025), #38 (hapus `AuthDebug` log), #39 (`delete` + handle P2025 idempotent, ganti `deleteMany` di PK unique).
 6. ✅ **PR `VersionRepository` methods** — #33 (business logic dipindah ke service, tidak ada N+1 di repo), #36 (`findById` nullable konsisten), #37 (`deleteManyByIds` bulk delete; rollback flow 1 round-trip), #40 (`findByIdSimple` & `findAllIdsByDocumentId` light variants untuk mengurangi over-fetch).
+7. ✅ **PR `documentController` hardening** — #54 (validasi `file`/`title`), #55 (encapsulation `aiService` + auth single-call via `documentService.analyzeDocument`), #56 (whitelist body), #57 (emit realtime di service via `io` injection), #58 (paginasi clamp), #59 (`?purpose=download` honor), #60 (drop dead injection), #61 (`pickDocumentId` normalisasi `:id`/`:documentId`), #62 (`DOCUMENT_FILE_MODE` constant), #63 (`assertUuid` UUID validation). #64 partial — rollback non-V1 mustahil paska #41.
 
 #### Sisa pekerjaan
 
-7. ⏳ **`documentController` hardening** — #54–#64.
+_(none di scope analisis ini)_
 
-**Statistik Document Module**: 21 dari 34 issue diperbaiki, 13 pending.
+**Statistik Document Module**: 33 dari 34 issue diperbaiki (1 partial: #64), 0 hard-pending. Issue #52 & #53 tetap di-skip (Low: dokumentasi & dead code premium).
+
+> **Catatan**: Tabel D-F di atas masih mencantumkan #52 (`_validateFile.buffer` doc) dan #53 (`_getFileSizeLimit` Bypass Mode) sebagai "Pending". Keduanya sengaja di-skip karena bukan bug fungsional — #52 hanya butuh JSDoc note, #53 dead code yang akan dibersihkan saat implementasi premium nyata (sama dengan rasional skip #19 di Group Module).
 

@@ -1,27 +1,59 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import CommonError from "../errors/CommonError.js";
+import { DOCUMENT_FILE_MODE } from "../config/constants.js";
+import { assertUuid, parsePagination } from "../utils/validationUtils.js";
+
+/**
+ * [FIX #56] Whitelist field yang boleh diubah lewat endpoint update.
+ * Mencegah mass-assignment (mis. `userId`, `groupId`, `currentVersionId`,
+ * `signedFileUrl`) — defense-in-depth karena service juga sudah whitelist.
+ */
+const ALLOWED_UPDATE_FIELDS = Object.freeze(["title", "type"]);
 
 /**
  * Membuat instance Document Controller (Personal Documents).
- * 
+ *
+ * [FIX #60] Factory tidak lagi menerima `signatureRepository`/`fileStorage`
+ *   yang sebelumnya diteruskan tapi tidak pernah dipakai (dead injection).
+ * [FIX #57] `io` juga tidak lagi diperlukan — emit realtime sudah dipindah
+ *   ke service (`documentService.useOldVersion`), pola sama dengan
+ *   `groupDocumentService`. Param tetap diterima untuk back-compat tapi
+ *   diabaikan; bisa dihapus saat call-site di-update.
+ *
  * @param {Object} documentService - Service utama untuk logika bisnis dokumen personal.
- * @param {Object} signatureRepository - Repository untuk data signature.
- * @param {Object} fileStorage - Service untuk menangani operasi file.
- * @param {Object} io - Socket.io instance untuk real-time update.
  * @returns {Object} Method controller untuk rute dokumen.
  */
-export const createDocumentController = (documentService, signatureRepository, fileStorage, io) => {
+export const createDocumentController = (documentService /* , _signatureRepository, _fileStorage, _io */) => {
+  /**
+   * [FIX #61] Routes file masih punya inkonsistensi `:id` vs `:documentId`
+   * (top-level CRUD pakai `:id`; route bertingkat versi pakai `:documentId`).
+   * Helper kecil ini menormalkan ke satu nama agar fix lebih luas tidak
+   * memaksa migrasi route + breaking change client. Bila salah satu tidak ada,
+   * kembalikan undefined sehingga `assertUuid` akan menolak.
+   */
+  const pickDocumentId = (params) => params.documentId ?? params.id;
+
   return {
     /**
      * Upload dokumen baru.
      */
     createDocument: asyncHandler(async (req, res) => {
-      const { title, type } = req.body;
+      const { title, type } = req.body || {};
       const file = req.file;
       const userId = req.user?.id;
 
-      const document = await documentService.createDocument(userId, file, title, type);
+      // [FIX #54] Validasi eksplisit di controller — sebelumnya bila
+      // `req.file` undefined (mis. multer middleware tidak attach karena
+      // mime/size limit), service crash 500. Sekarang 400 jelas.
+      if (!file) {
+        throw CommonError.BadRequest("File dokumen wajib diunggah (field 'documentFile').");
+      }
+      if (typeof title !== "string" || title.trim().length === 0) {
+        throw CommonError.BadRequest("Judul dokumen wajib diisi.");
+      }
+
+      const document = await documentService.createDocument(userId, file, title.trim(), type);
 
       return sendSuccess(res, "Dokumen berhasil diunggah.", document, 201);
     }),
@@ -31,10 +63,10 @@ export const createDocumentController = (documentService, signatureRepository, f
      */
     getAllDocuments: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
-      const search = req.query.search || "";
-      const page = parseInt(req.query.page, 10) || 1;
-      const limit = parseInt(req.query.limit, 10) || 10;
-      const status = req.query.status || "";
+      const search = typeof req.query.search === "string" ? req.query.search : "";
+      const status = typeof req.query.status === "string" ? req.query.status : "";
+      // [FIX #58] Sanitasi page/limit (negative, NaN, terlalu besar).
+      const { page, limit } = parsePagination(req.query);
 
       const result = await documentService.getAllDocuments(userId, search, page, limit, status);
 
@@ -45,7 +77,8 @@ export const createDocumentController = (documentService, signatureRepository, f
      * Mengambil detail satu dokumen.
      */
     getDocumentById: asyncHandler(async (req, res) => {
-      const { id: documentId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
       const userId = req.user?.id;
 
       const document = await documentService.getDocumentById(documentId, userId);
@@ -54,12 +87,23 @@ export const createDocumentController = (documentService, signatureRepository, f
     }),
 
     /**
-     * Update metadata dokumen (Judul).
+     * Update metadata dokumen (Judul/Tipe).
      */
     updateDocument: asyncHandler(async (req, res) => {
-      const { id: documentId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
       const userId = req.user?.id;
-      const updates = req.body;
+
+      // [FIX #56] Whitelist field di controller (defense-in-depth).
+      // Service juga sudah whitelist, namun pencegahan ganda di sini
+      // membuat intent eksplisit dan menolak payload `req.body` mentah.
+      const rawUpdates = req.body || {};
+      const updates = {};
+      for (const key of ALLOWED_UPDATE_FIELDS) {
+        if (Object.prototype.hasOwnProperty.call(rawUpdates, key)) {
+          updates[key] = rawUpdates[key];
+        }
+      }
 
       const updatedDocument = await documentService.updateDocument(documentId, userId, updates);
 
@@ -70,7 +114,8 @@ export const createDocumentController = (documentService, signatureRepository, f
      * Menghapus dokumen.
      */
     deleteDocument: asyncHandler(async (req, res) => {
-      const { id: documentId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
       const userId = req.user?.id;
 
       await documentService.deleteDocument(documentId, userId);
@@ -82,7 +127,8 @@ export const createDocumentController = (documentService, signatureRepository, f
      * Riwayat versi dokumen.
      */
     getDocumentHistory: asyncHandler(async (req, res) => {
-      const { documentId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
       const userId = req.user?.id;
 
       const history = await documentService.getDocumentHistory(documentId, userId);
@@ -92,27 +138,18 @@ export const createDocumentController = (documentService, signatureRepository, f
 
     /**
      * Rollback ke versi lama.
+     *
+     * [FIX #57] Emit socket dipindah ke service. Controller hanya orchestrate.
      */
     useOldVersion: asyncHandler(async (req, res) => {
-      const { documentId, versionId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      const { versionId } = req.params;
+      assertUuid(documentId, "documentId");
+      assertUuid(versionId, "versionId");
       const userId = req.user?.id;
-
-      if (!documentId || !versionId) {
-        throw CommonError.BadRequest("ID Dokumen dan ID Versi wajib diisi.");
-      }
 
       // [FIX #49] Pass `req` untuk audit log (IP/UserAgent).
       const updatedDocument = await documentService.useOldVersion(documentId, versionId, userId, req);
-
-      // Socket Emission jika dokumen adalah bagian dari grup (Fallback logic)
-      if (updatedDocument.groupId && io) {
-        io.to(`group_${updatedDocument.groupId}`).emit("group_document_update", {
-          action: "rollback_version",
-          documentId: updatedDocument.id,
-          message: `Dokumen dikembalikan ke versi V1 oleh ${req.user?.name || "User"}.`,
-          actorId: userId,
-        });
-      }
 
       return sendSuccess(res, "Versi dokumen berhasil dipulihkan.", updatedDocument);
     }),
@@ -121,7 +158,10 @@ export const createDocumentController = (documentService, signatureRepository, f
      * Menghapus versi spesifik.
      */
     deleteVersion: asyncHandler(async (req, res) => {
-      const { documentId, versionId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      const { versionId } = req.params;
+      assertUuid(documentId, "documentId");
+      assertUuid(versionId, "versionId");
       const userId = req.user?.id;
 
       await documentService.deleteVersion(documentId, versionId, userId);
@@ -133,14 +173,16 @@ export const createDocumentController = (documentService, signatureRepository, f
      * Mendapatkan URL file aktif (View/Download).
      */
     getDocumentFile: asyncHandler(async (req, res) => {
-      const { documentId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
       const userId = req.user?.id;
-      const isDownload = req.query.purpose === "download";
+      // [FIX #62] Magic string -> konstanta.
+      const isDownload = req.query.purpose === DOCUMENT_FILE_MODE.DOWNLOAD;
 
       const signedUrl = await documentService.getDocumentFileUrl(documentId, userId, isDownload);
       return sendSuccess(res, isDownload ? "File siap diunduh." : "File siap ditampilkan.", {
         url: signedUrl,
-        mode: isDownload ? "download" : "view",
+        mode: isDownload ? DOCUMENT_FILE_MODE.DOWNLOAD : DOCUMENT_FILE_MODE.VIEW,
       });
     }),
 
@@ -148,32 +190,35 @@ export const createDocumentController = (documentService, signatureRepository, f
      * Mendapatkan URL file versi spesifik.
      */
     getVersionFile: asyncHandler(async (req, res) => {
-      const { documentId, versionId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      const { versionId } = req.params;
+      assertUuid(documentId, "documentId");
+      assertUuid(versionId, "versionId");
       const userId = req.user?.id;
-      const isDownload = true;
+      // [FIX #59] Honor `?purpose=download` (sebelumnya isDownload=true selalu,
+      // membuat versi tidak bisa di-view inline).
+      const isDownload = req.query.purpose === DOCUMENT_FILE_MODE.DOWNLOAD;
 
       const signedUrl = await documentService.getVersionFileUrl(documentId, versionId, userId, isDownload);
-      return sendSuccess(res, "File versi siap diunduh.", {
+      return sendSuccess(res, isDownload ? "File versi siap diunduh." : "File versi siap ditampilkan.", {
         url: signedUrl,
-        mode: "download",
+        mode: isDownload ? DOCUMENT_FILE_MODE.DOWNLOAD : DOCUMENT_FILE_MODE.VIEW,
       });
     }),
 
     /**
      * Analisis Konten AI.
+     *
+     * [FIX #55] Sebelumnya controller memanggil `documentService.aiService`
+     * langsung (encapsulation leak) + 2x roundtrip auth (getDocumentFileUrl +
+     * getDocumentById). Sekarang konsolidasi via `documentService.analyzeDocument`.
      */
     analyzeDocument: asyncHandler(async (req, res) => {
-      const { documentId } = req.params;
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
       const userId = req.user?.id;
 
-      const fileUrl = await documentService.getDocumentFileUrl(documentId, userId);
-      const documentData = await documentService.getDocumentById(documentId, userId);
-      
-      const analysisResult = await documentService.aiService.analyzeDocumentContent(
-        fileUrl, 
-        "url", 
-        documentData.type
-      );
+      const analysisResult = await documentService.analyzeDocument(documentId, userId);
 
       return sendSuccess(res, "Analisis AI selesai.", analysisResult);
     }),

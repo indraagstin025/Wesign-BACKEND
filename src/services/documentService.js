@@ -24,6 +24,10 @@ export class DocumentService extends BaseDocumentService {
    * @param {object} [groupMemberRepository] - Optional. Diperlukan agar `_verifyAccess`
    *   bisa mengevaluasi cabang admin grup untuk dokumen bertipe `Group`.
    * @param {object} [auditService] - Optional. Untuk mencatat aksi penting (rollback dll).
+   * @param {object} [io] - Optional. Socket.io instance. Bila tersedia, service akan
+   *   memancarkan event realtime ke room grup pada flow yang menyentuh dokumen grup
+   *   (mis. `useOldVersion` rollback). [FIX #57] Sebelumnya emit dilakukan di controller
+   *   (inkonsisten dengan flow group yang sudah emit di service). Disatukan di service.
    */
   constructor(
     documentRepository,
@@ -33,7 +37,8 @@ export class DocumentService extends BaseDocumentService {
     userService,
     aiService,
     groupMemberRepository = null,
-    auditService = null
+    auditService = null,
+    io = null
   ) {
     // [FIX #44] Inject `groupMemberRepository` ke base class supaya cabang
     // admin grup di `_verifyAccess` (line ~117) tidak dead. Sebelumnya
@@ -47,6 +52,19 @@ export class DocumentService extends BaseDocumentService {
     this.aiService = aiService;
     // [FIX #49] auditService dipakai oleh `useOldVersion` untuk mencatat rollback.
     this.auditService = auditService;
+    // [FIX #57] io dipakai untuk emit realtime ke room grup; null-safe.
+    this.io = io;
+  }
+
+  /**
+   * @internal
+   * [FIX #57] Helper realtime emit ke room grup. Pola sama dengan
+   * `groupDocumentService._emitToGroup`. Aman dipanggil tanpa `io`.
+   */
+  _emitToGroup(groupId, event, data) {
+    if (this.io && groupId) {
+      this.io.to(`group_${groupId}`).emit(event, data);
+    }
   }
 
   /**
@@ -347,7 +365,39 @@ export class DocumentService extends BaseDocumentService {
       }
     }
 
+    // [FIX #57] Emit realtime untuk dokumen grup. Sebelumnya dilakukan di
+    // controller (inkonsisten dengan groupDocumentService yang emit di service).
+    if (updatedDoc.groupId) {
+      this._emitToGroup(updatedDoc.groupId, "group_document_update", {
+        action: "rollback_version",
+        documentId: updatedDoc.id,
+        message: `Dokumen "${document.title || updatedDoc.id}" dikembalikan ke versi V1.`,
+        actorId: userId,
+      });
+    }
+
     return updatedDoc;
+  }
+
+  /**
+   * [FIX #55] Analisis konten dokumen via AI.
+   * Sebelumnya logic ini ada di controller dengan 2x roundtrip ke service
+   * (`getDocumentFileUrl` + `getDocumentById`) -> 2x auth check redundan +
+   * controller mengakses `documentService.aiService` langsung (encapsulation
+   * leak). Sekarang konsolidasi di service: 1x fetch dokumen, 1x signed URL.
+   */
+  async analyzeDocument(documentId, userId) {
+    const document = await this.getDocumentById(documentId, userId);
+    if (!document.currentVersionId || !document.currentVersion) {
+      throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+    }
+
+    const fileUrl = await this.fileStorage.getSignedUrl(
+      document.currentVersion.url,
+      SIGNED_URL_TTL_SECONDS
+    );
+
+    return this.aiService.analyzeDocumentContent(fileUrl, "url", document.type);
   }
 
   /**

@@ -4,7 +4,53 @@
  */
 
 import AuthError from "../errors/AuthError.js";
+import CommonError from "../errors/CommonError.js";
 import GroupError from "../errors/GroupError.js";
+import { DOCUMENT_PAGINATION } from "../config/constants.js";
+
+/**
+ * [FIX #63] Regex format UUID v1-v5 (RFC 4122). Dokumen & versi
+ * dokumen di-schema sebagai UUID; controller harus menolak format
+ * non-UUID di parameter URL agar tidak menyentuh DB.
+ */
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Memastikan nilai berformat UUID. Bila bukan, lempar `CommonError.BadRequest`
+ * dengan pesan yang menyebut nama field.
+ *
+ * @param {string|undefined|null} value
+ * @param {string} fieldName
+ * @throws {CommonError}
+ */
+export const assertUuid = (value, fieldName = "id") => {
+  if (typeof value !== "string" || !UUID_REGEX.test(value)) {
+    throw CommonError.BadRequest(`Format '${fieldName}' tidak valid.`);
+  }
+};
+
+/**
+ * [FIX #58] Parse & sanitasi `page`/`limit` dari query string.
+ * - `page`: clamp >= 1
+ * - `limit`: clamp 1..MAX_LIMIT (default 10)
+ * - Input non-angka/negative -> default
+ *
+ * @param {{ page?: any, limit?: any }} query
+ * @returns {{ page: number, limit: number }}
+ */
+export const parsePagination = (query = {}) => {
+  const rawPage = parseInt(query.page, 10);
+  const rawLimit = parseInt(query.limit, 10);
+
+  const page =
+    Number.isFinite(rawPage) && rawPage > 0 ? rawPage : DOCUMENT_PAGINATION.DEFAULT_PAGE;
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(rawLimit, DOCUMENT_PAGINATION.MAX_LIMIT)
+      : DOCUMENT_PAGINATION.DEFAULT_LIMIT;
+
+  return { page, limit };
+};
 
 /**
  * Memvalidasi & meng-konversi groupId dari URL parameter (string) ke integer.

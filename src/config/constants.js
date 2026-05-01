@@ -64,3 +64,23 @@ export const USER_ALLOWED_DOCUMENT_TYPES = Object.freeze([
  * Dipakai di `documentService.getDocumentFileUrl`/`getVersionFileUrl`.
  */
 export const SIGNED_URL_TTL_SECONDS = 60;
+
+/**
+ * [FIX #62] Mode akses file dokumen (download vs view inline).
+ * Sebelumnya "download" ditulis sebagai magic string di beberapa controller.
+ */
+export const DOCUMENT_FILE_MODE = Object.freeze({
+  DOWNLOAD: "download",
+  VIEW: "view",
+});
+
+/**
+ * [FIX #58] Default & batas paginasi dokumen — dipakai oleh controller
+ * `getAllDocuments` agar input liar (negative, NaN, terlalu besar) tidak
+ * lolos ke service/DB.
+ */
+export const DOCUMENT_PAGINATION = Object.freeze({
+  DEFAULT_PAGE: 1,
+  DEFAULT_LIMIT: 10,
+  MAX_LIMIT: 100,
+});
