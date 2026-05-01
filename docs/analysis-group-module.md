@@ -521,9 +521,9 @@ Tanggal review: 29 April 2026.
 | 39 | `PrismaDocumentRepository.deleteById` | Pakai `deleteMany` di PK unique | Low | ⏳ Pending |
 | 40 | `PrismaDocumentRepository.findById` & `PrismaVersionRepository.findAllByDocumentId` | Over-fetch nested include + tidak ada paginasi versi | Low–Medium | ⏳ Pending |
 | 41 | `documentService.useOldVersion` | Sama dengan #2 — order delete sebelum reset `currentVersionId` → potensi FK error | **High** | ✅ Fixed (reset `currentVersionId` sebelum loop delete + try/catch best-effort delete file) |
-| 42 | `baseDocumentService._verifyAccess` | `isPersonalSigner` tidak filter `signerId === userId` → false-positive akses bila pakai `findByIdSimple` | **High** | ⏳ Pending |
+| 42 | `baseDocumentService._verifyAccess` | `isPersonalSigner` tidak filter `signerId === userId` → false-positive akses bila pakai `findByIdSimple` | **High** | ✅ Fixed (kedua cabang `.some()` filter `sig.signerId === userId`) |
 | 43 | `documentService.createDocument` | Race condition hash duplicate + interaksi dengan fallback P2002 → state korup | **High** | ⏳ Pending |
-| 44 | `documentService.constructor` | Tidak inject `groupMemberRepository` → admin grup branch dead di `_verifyAccess` | Medium | ⏳ Pending |
+| 44 | `documentService.constructor` | Tidak inject `groupMemberRepository` → admin grup branch dead di `_verifyAccess` | Medium | ✅ Fixed (constructor & wiring di `app.js` di-update untuk meneruskan `groupMemberRepository` ke `super()`) |
 | 45 | `baseDocumentService` & `PrismaDocumentRepository` | Logic akses duplikat (dua sumber kebenaran) | Medium | ⏳ Pending |
 | 46 | `documentService.updateDocument` | `type` tidak di-whitelist (bisa diubah ke `PackageItem`) | Medium | ✅ Fixed (whitelist `USER_ALLOWED_DOCUMENT_TYPES` = General/Group) |
 | 47 | `documentService.deleteVersion` | Aturan "tidak boleh hapus versi terakhir" tersebar di service & repo | Low–Medium | ✅ Fixed (rule disatukan di service via `countByDocumentId`; repo `delete` + handle P2025) |
@@ -567,15 +567,15 @@ Tanggal review: 29 April 2026.
 #### PR-by-PR progress
 
 1. ✅ **PR Quick Wins DocumentService** — #41 (order rollback), #46 (whitelist `type`), #47 (rule terkonsolidasi `deleteVersion`), #48 (error type semantik), #50 (versionNumber stabil), #51 (TTL via konstanta).
+2. ✅ **PR Security `_verifyAccess`** — #42 (filter `signerId === userId` pada kedua cabang `.some()`), #44 (`DocumentService` inject `groupMemberRepository` ke base class agar admin-grup branch aktif).
 
 #### Sisa pekerjaan
 
-2. ⏳ **Security fix `_verifyAccess`** — #42, #44 (admin grup branch dead karena `groupMemberRepository` tidak di-inject).
 3. ⏳ **`useOldVersion` cleanup signatures + audit** — #49, #45 (logic akses duplikat).
 4. ⏳ **`createDocument` race + `VersionRepository.create` P2002** — #43, #32.
 5. ⏳ **Repository: authorization keluar dari `findById`** — #31, #34, #35, #38, #39 (refactor arsitektur, paling besar).
 6. ⏳ **`VersionRepository` methods** — #33, #36, #37, #40.
 7. ⏳ **`documentController` hardening** — #54–#64.
 
-**Statistik Document Module**: 6 dari 34 issue diperbaiki, 28 pending.
+**Statistik Document Module**: 8 dari 34 issue diperbaiki, 26 pending.
 

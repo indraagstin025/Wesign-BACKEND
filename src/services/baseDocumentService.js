@@ -98,9 +98,19 @@ export class BaseDocumentService {
     const isGroupSigner = document.signerRequests && document.signerRequests.some(req => String(req.userId) === sUserId);
     if (isGroupSigner) return;
 
-    // Cek pada Personal Signatures (Deep Check: Signer di versi mana pun)
-    const isPersonalSigner = document.versions?.some(v => v.signaturesPersonal?.length > 0) || 
-                            document.currentVersion?.signaturesPersonal?.some(sig => String(sig.signerId) === sUserId);
+    // Cek pada Personal Signatures (Deep Check: Signer di versi mana pun).
+    //
+    // [FIX #42] Sebelumnya: `document.versions?.some(v => v.signaturesPersonal?.length > 0)`
+    // tidak memfilter `signerId === userId`. Konsekuensi: bila caller pakai
+    // `findByIdSimple` (atau include yang tidak pre-filter `where: { signerId: userId }`),
+    // SIAPA PUN bisa lolos sebagai "personal signer" hanya karena dokumen tersebut
+    // pernah ditandatangani oleh user lain. Bug security latent.
+    //
+    // Sekarang: kedua cabang `.some()` HARUS memfilter `sig.signerId === userId`.
+    const matchesUserSig = (sig) => String(sig.signerId) === sUserId;
+    const isPersonalSigner =
+      document.versions?.some((v) => v.signaturesPersonal?.some(matchesUserSig)) ||
+      document.currentVersion?.signaturesPersonal?.some(matchesUserSig);
     if (isPersonalSigner) return;
 
     // Cek pada Package Signatures (Full: Signer atau Pemilik Paket)

@@ -268,7 +268,8 @@ const signatureService = new SignatureService(signatureRepository, documentRepos
 
 const groupSignatureService = new GroupSignatureService(prismaGroupSignatureRepository, groupDocumentSignerRepository, documentRepository, versionRepository, groupMemberRepository, auditService, io, notificationService);
 
-const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService);
+// [FIX #44] Inject `groupMemberRepository` agar `_verifyAccess` admin-grup branch aktif.
+const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService, groupMemberRepository);
 const groupDocumentService = new GroupDocumentService(
   documentRepository,
   versionRepository,

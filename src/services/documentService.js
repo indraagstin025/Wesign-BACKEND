@@ -21,11 +21,24 @@ export class DocumentService extends BaseDocumentService {
    * @param {object} fileStorage
    * @param {object} userService
    * @param {object} aiService
+   * @param {object} [groupMemberRepository] - Optional. Diperlukan agar `_verifyAccess`
+   *   bisa mengevaluasi cabang admin grup untuk dokumen bertipe `Group`.
    */
-  constructor(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService) {
-    // Memanggil constructor Base dengan dependencies yang dibutuhkan untuk pengolahan file
-    super(fileStorage, userService);
-    
+  constructor(
+    documentRepository,
+    versionRepository,
+    signatureRepository,
+    fileStorage,
+    userService,
+    aiService,
+    groupMemberRepository = null
+  ) {
+    // [FIX #44] Inject `groupMemberRepository` ke base class supaya cabang
+    // admin grup di `_verifyAccess` (line ~117) tidak dead. Sebelumnya
+    // `super(fileStorage, userService)` tidak meneruskan repo ini -> admin
+    // grup tidak bisa akses dokumen group via flow personal.
+    super(fileStorage, userService, groupMemberRepository);
+
     this.documentRepository = documentRepository;
     this.versionRepository = versionRepository;
     this.signatureRepository = signatureRepository;
