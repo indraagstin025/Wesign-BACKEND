@@ -101,7 +101,8 @@ export const createDocumentController = (documentService, signatureRepository, f
         throw CommonError.BadRequest("ID Dokumen dan ID Versi wajib diisi.");
       }
 
-      const updatedDocument = await documentService.useOldVersion(documentId, versionId, userId);
+      // [FIX #49] Pass `req` untuk audit log (IP/UserAgent).
+      const updatedDocument = await documentService.useOldVersion(documentId, versionId, userId, req);
 
       // Socket Emission jika dokumen adalah bagian dari grup (Fallback logic)
       if (updatedDocument.groupId && io) {

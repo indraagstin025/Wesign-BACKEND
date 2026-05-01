@@ -528,7 +528,7 @@ Tanggal review: 29 April 2026.
 | 46 | `documentService.updateDocument` | `type` tidak di-whitelist (bisa diubah ke `PackageItem`) | Medium | ✅ Fixed (whitelist `USER_ALLOWED_DOCUMENT_TYPES` = General/Group) |
 | 47 | `documentService.deleteVersion` | Aturan "tidak boleh hapus versi terakhir" tersebar di service & repo | Low–Medium | ✅ Fixed (rule disatukan di service via `countByDocumentId`; repo `delete` + handle P2025) |
 | 48 | `documentService` (`getAllDocuments`/`getDocumentFileUrl`/`getDocumentFilePath`) | `throw new Error(...)` generik → 500 alih-alih HTTP code spesifik | Medium | ✅ Fixed (semua → `CommonError.BadRequest` / `DocumentError.InvalidVersion`) |
-| 49 | `documentService.useOldVersion` | Tidak hapus signatures terkait V2+ → orphan; tidak audit log | Medium | ⏳ Pending |
+| 49 | `documentService.useOldVersion` | Tidak hapus signatures terkait V2+ → orphan; tidak audit log | Medium | ✅ Fixed (cleanup eksplisit `signatureRepository.deleteBySignerAndVersion(null, vid)` + `auditService.log('ROLLBACK_DOCUMENT_VERSION', ...)`) |
 | 50 | `documentService.getDocumentHistory` | `versionNumber` dihitung dari order array (rapuh) | Low | ✅ Fixed (numbering eksplisit berbasis `createdAt` ascending via `Map`) |
 | 51 | `documentService` signed URL | TTL hardcoded `60` (magic number) | Low | ✅ Fixed (`SIGNED_URL_TTL_SECONDS` di `config/constants.js`) |
 | 52 | `baseDocumentService._validateFile` | Asumsi `file.buffer` ada (multer memoryStorage) tanpa dokumentasi | Low | ⏳ Pending |
@@ -568,14 +568,14 @@ Tanggal review: 29 April 2026.
 
 1. ✅ **PR Quick Wins DocumentService** — #41 (order rollback), #46 (whitelist `type`), #47 (rule terkonsolidasi `deleteVersion`), #48 (error type semantik), #50 (versionNumber stabil), #51 (TTL via konstanta).
 2. ✅ **PR Security `_verifyAccess`** — #42 (filter `signerId === userId` pada kedua cabang `.some()`), #44 (`DocumentService` inject `groupMemberRepository` ke base class agar admin-grup branch aktif).
+3. ✅ **PR `useOldVersion` cleanup + audit** — #49 (cleanup eksplisit signaturePersonal per versi yang dihapus + audit log `ROLLBACK_DOCUMENT_VERSION` via `auditService`).
 
 #### Sisa pekerjaan
 
-3. ⏳ **`useOldVersion` cleanup signatures + audit** — #49, #45 (logic akses duplikat).
 4. ⏳ **`createDocument` race + `VersionRepository.create` P2002** — #43, #32.
-5. ⏳ **Repository: authorization keluar dari `findById`** — #31, #34, #35, #38, #39 (refactor arsitektur, paling besar).
+5. ⏳ **Repository: authorization keluar dari `findById` + logic akses duplikat** — #31, #34, #35, #38, #39, #45.
 6. ⏳ **`VersionRepository` methods** — #33, #36, #37, #40.
 7. ⏳ **`documentController` hardening** — #54–#64.
 
-**Statistik Document Module**: 8 dari 34 issue diperbaiki, 26 pending.
+**Statistik Document Module**: 9 dari 34 issue diperbaiki, 25 pending.
 

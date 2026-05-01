@@ -269,7 +269,8 @@ const signatureService = new SignatureService(signatureRepository, documentRepos
 const groupSignatureService = new GroupSignatureService(prismaGroupSignatureRepository, groupDocumentSignerRepository, documentRepository, versionRepository, groupMemberRepository, auditService, io, notificationService);
 
 // [FIX #44] Inject `groupMemberRepository` agar `_verifyAccess` admin-grup branch aktif.
-const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService, groupMemberRepository);
+// [FIX #49] Inject `auditService` agar `useOldVersion` dapat mencatat rollback.
+const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService, groupMemberRepository, auditService);
 const groupDocumentService = new GroupDocumentService(
   documentRepository,
   versionRepository,

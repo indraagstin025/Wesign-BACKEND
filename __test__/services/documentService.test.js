@@ -27,6 +27,8 @@ describe("DocumentService — Quick Wins", () => {
   let mockFileStorage;
   let mockUserService;
   let mockAiService;
+  let mockGroupMemberRepository;
+  let mockAuditService;
 
   const userId = "user-1";
   const documentId = "doc-1";
@@ -51,7 +53,9 @@ describe("DocumentService — Quick Wins", () => {
       deleteById: jest.fn().mockResolvedValue({}),
     };
 
-    mockSignatureRepository = {};
+    mockSignatureRepository = {
+      deleteBySignerAndVersion: jest.fn().mockResolvedValue({ count: 0 }),
+    };
 
     mockFileStorage = {
       uploadDocument: jest.fn(),
@@ -61,6 +65,8 @@ describe("DocumentService — Quick Wins", () => {
 
     mockUserService = {};
     mockAiService = {};
+    mockGroupMemberRepository = { findByGroupAndUser: jest.fn() };
+    mockAuditService = { log: jest.fn().mockResolvedValue(undefined) };
 
     service = new DocumentService(
       mockDocumentRepository,
@@ -68,7 +74,9 @@ describe("DocumentService — Quick Wins", () => {
       mockSignatureRepository,
       mockFileStorage,
       mockUserService,
-      mockAiService
+      mockAiService,
+      mockGroupMemberRepository,
+      mockAuditService
     );
   });
 
@@ -257,6 +265,99 @@ describe("DocumentService — Quick Wins", () => {
 
       await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
       expect(mockVersionRepository.deleteById).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // -----------------------------------------------------------------
+  // FIX #49 — useOldVersion cleanup signatures + audit log
+  // -----------------------------------------------------------------
+  describe("[FIX #49] useOldVersion cleanup signatures + audit", () => {
+    const v1 = { id: "v-1", url: "v1.pdf", createdAt: new Date("2026-01-01") };
+    const v2 = { id: "v-2", url: "v2.pdf", createdAt: new Date("2026-02-01") };
+    const v3 = { id: "v-3", url: "v3.pdf", createdAt: new Date("2026-03-01") };
+
+    beforeEach(() => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: documentId,
+        userId,
+        title: "Kontrak A",
+        currentVersionId: v3.id,
+      });
+      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v3, v2, v1]);
+    });
+
+    it("Memanggil signatureRepository.deleteBySignerAndVersion(null, versionId) untuk setiap versi yang dihapus", async () => {
+      await service.useOldVersion(documentId, v1.id, userId);
+
+      expect(mockSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledTimes(2);
+      expect(mockSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledWith(null, v2.id);
+      expect(mockSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledWith(null, v3.id);
+    });
+
+    it("Cleanup signature error tidak menggagalkan rollback (best-effort)", async () => {
+      mockSignatureRepository.deleteBySignerAndVersion.mockRejectedValueOnce(new Error("DB blip"));
+
+      await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
+      // Versi tetap dihapus walau cleanup signature gagal
+      expect(mockVersionRepository.deleteById).toHaveBeenCalledTimes(2);
+    });
+
+    it("Emit auditService.log('ROLLBACK_DOCUMENT_VERSION', ...) dengan req", async () => {
+      const fakeReq = { headers: { "x-forwarded-for": "1.2.3.4" } };
+
+      await service.useOldVersion(documentId, v1.id, userId, fakeReq);
+
+      expect(mockAuditService.log).toHaveBeenCalledTimes(1);
+      const callArgs = mockAuditService.log.mock.calls[0];
+      expect(callArgs[0]).toBe("ROLLBACK_DOCUMENT_VERSION");
+      expect(callArgs[1]).toBe(userId);
+      expect(callArgs[2]).toBe(documentId);
+      expect(callArgs[3]).toMatch(/Kontrak A/);
+      expect(callArgs[3]).toMatch(/2 versi/);
+      expect(callArgs[4]).toBe(fakeReq);
+    });
+
+    it("Audit log error tidak membatalkan rollback yang sudah sukses", async () => {
+      mockAuditService.log.mockRejectedValueOnce(new Error("audit DB down"));
+
+      const result = await service.useOldVersion(documentId, v1.id, userId);
+
+      expect(result).toBeDefined();
+      // currentVersionId tetap di-update dan versi tetap di-cleanup
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, expect.objectContaining({
+        currentVersionId: v1.id,
+      }));
+      expect(mockVersionRepository.deleteById).toHaveBeenCalledTimes(2);
+    });
+
+    it("Tidak crash bila auditService null", async () => {
+      const serviceNoAudit = new DocumentService(
+        mockDocumentRepository,
+        mockVersionRepository,
+        mockSignatureRepository,
+        mockFileStorage,
+        mockUserService,
+        mockAiService,
+        mockGroupMemberRepository,
+        null
+      );
+
+      await expect(serviceNoAudit.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
+    });
+
+    it("Tidak crash bila signatureRepository tanpa method deleteBySignerAndVersion", async () => {
+      const serviceNoSigRepo = new DocumentService(
+        mockDocumentRepository,
+        mockVersionRepository,
+        {},
+        mockFileStorage,
+        mockUserService,
+        mockAiService,
+        mockGroupMemberRepository,
+        mockAuditService
+      );
+
+      await expect(serviceNoSigRepo.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
     });
   });
 

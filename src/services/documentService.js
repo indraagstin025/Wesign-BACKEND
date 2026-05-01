@@ -23,6 +23,7 @@ export class DocumentService extends BaseDocumentService {
    * @param {object} aiService
    * @param {object} [groupMemberRepository] - Optional. Diperlukan agar `_verifyAccess`
    *   bisa mengevaluasi cabang admin grup untuk dokumen bertipe `Group`.
+   * @param {object} [auditService] - Optional. Untuk mencatat aksi penting (rollback dll).
    */
   constructor(
     documentRepository,
@@ -31,7 +32,8 @@ export class DocumentService extends BaseDocumentService {
     fileStorage,
     userService,
     aiService,
-    groupMemberRepository = null
+    groupMemberRepository = null,
+    auditService = null
   ) {
     // [FIX #44] Inject `groupMemberRepository` ke base class supaya cabang
     // admin grup di `_verifyAccess` (line ~117) tidak dead. Sebelumnya
@@ -43,6 +45,8 @@ export class DocumentService extends BaseDocumentService {
     this.versionRepository = versionRepository;
     this.signatureRepository = signatureRepository;
     this.aiService = aiService;
+    // [FIX #49] auditService dipakai oleh `useOldVersion` untuk mencatat rollback.
+    this.auditService = auditService;
   }
 
   /**
@@ -226,7 +230,7 @@ export class DocumentService extends BaseDocumentService {
   /**
    * Rollback ke versi asal (Personal).
    */
-  async useOldVersion(documentId, versionId, userId) {
+  async useOldVersion(documentId, versionId, userId, req = null) {
     const document = await this.getDocumentById(documentId, userId);
     await this._verifyAccess(document, userId, "Anda tidak memiliki akses membatalkan dokumen ini.");
 
@@ -238,6 +242,7 @@ export class DocumentService extends BaseDocumentService {
     }
 
     const v1 = allVersions[0];
+    const removedVersionIds = allVersions.slice(1).map((v) => v.id);
 
     // [FIX #41] Reset `currentVersionId` ke V1 SEBELUM hapus V2..N — hindari
     // FK constraint error / window state inkonsisten (pola sama dengan #2
@@ -256,7 +261,40 @@ export class DocumentService extends BaseDocumentService {
           console.warn(`[Warning] Gagal menghapus file fisik ${allVersions[i].url}:`, err.message);
         }
       }
+
+      // [FIX #49] Cleanup eksplisit signatures terkait versi yang dihapus.
+      // Schema sudah memakai `onDelete: Cascade`, namun pembersihan eksplisit
+      // membuat intent jelas dan tahan banting bila cascade dihapus di masa depan.
+      if (this.signatureRepository?.deleteBySignerAndVersion) {
+        try {
+          await this.signatureRepository.deleteBySignerAndVersion(null, allVersions[i].id);
+        } catch (err) {
+          console.warn(
+            `[Warning] Gagal cleanup signaturePersonal untuk versi ${allVersions[i].id}:`,
+            err.message
+          );
+        }
+      }
+
       await this.versionRepository.deleteById(allVersions[i].id);
+    }
+
+    // [FIX #49] Audit log rollback. Dijalankan setelah seluruh state DB
+    // konsisten — kegagalan log tidak boleh membatalkan rollback yang sudah
+    // sukses, jadi dibungkus try/catch.
+    if (this.auditService) {
+      try {
+        await this.auditService.log(
+          "ROLLBACK_DOCUMENT_VERSION",
+          userId,
+          documentId,
+          `Rollback dokumen "${document.title || documentId}" ke versi asli (V1). ` +
+            `${removedVersionIds.length} versi turunan dihapus.`,
+          req
+        );
+      } catch (err) {
+        console.warn(`[Warning] Gagal mencatat audit ROLLBACK_DOCUMENT_VERSION:`, err.message);
+      }
     }
 
     return updatedDoc;
