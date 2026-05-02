@@ -5,14 +5,22 @@
  */
 
 export const DOCUMENT_LIMITS = {
-  // Ukuran file maksimal (dalam bytes) - 1GB
-  MAX_FILE_SIZE_FREE: 1024 * 1024 * 1024,    
-  MAX_FILE_SIZE_PREMIUM: 1024 * 1024 * 1024, 
-  
+  // [FIX #53] Single source of truth untuk batas ukuran file.
+  // Sebelumnya ada `MAX_FILE_SIZE_FREE` & `MAX_FILE_SIZE_PREMIUM` yang
+  // identik (dead code premium). Karena fitur premium belum/akan tidak
+  // diimplementasi, gunakan `MAX_FILE_SIZE` sebagai limit utama.
+  // `_FREE`/`_PREMIUM` tetap di-expose sebagai alias agar `userService`
+  // dan dashboard tidak break.
+  MAX_FILE_SIZE: 1024 * 1024 * 1024,            // 1 GB (Bypass Mode)
+
+  // Aliases — tetap diexpose untuk back-compat di `userService.getUserLimits`.
+  MAX_FILE_SIZE_FREE: 1024 * 1024 * 1024,
+  MAX_FILE_SIZE_PREMIUM: 1024 * 1024 * 1024,
+
   // Batas revisi/versi dokumen
   MAX_VERSION_LIMIT_FREE: 99999,
   MAX_VERSION_LIMIT_PREMIUM: 99999,
-  
+
   // Batas jumlah dokumen per paket (Package)
   MAX_PACKAGE_DOCUMENTS_FREE: 99999,
   MAX_PACKAGE_DOCUMENTS_PREMIUM: 99999,

@@ -22,21 +22,24 @@ export class BaseDocumentService {
   }
 
   /**
-   * Menentukan batas ukuran file (Default: 10MB).
-   * Bagian Premium sementara dinonaktifkan sesuai permintaan.
+   * [FIX #52] Validasi dasar file PDF (format, enkripsi, keaslian).
+   *
+   * **Asumsi penting**: parameter `file` mengikuti bentuk objek yang dihasilkan
+   * `multer.memoryStorage()` — yaitu `{ buffer, mimetype, size, originalname }`.
+   * Bila middleware multer di-config dengan `diskStorage` atau storage kustom,
+   * `file.buffer` akan **undefined** dan validasi `isPdfEncrypted`/`isPdfImageOnly`
+   * akan crash karena keduanya membaca buffer langsung.
+   *
+   * Routes yang memakai service ini sudah dipasangi `multer({ storage: memoryStorage() })`
+   * di middleware upload — lihat `src/middlewares/uploadMiddleware.js` (atau setara).
+   * Jangan migrasi ke disk storage tanpa juga mengubah `_validateFile`,
+   * `_processDocumentUpload`, dan `crypto.createHash(...).update(file.buffer)`
+   * di method ini & turunan-nya.
+   *
    * @protected
-   */
-  async _getFileSizeLimit(userId) {
-    return {
-      limit: DOCUMENT_LIMITS.MAX_FILE_SIZE_FREE, // 1GB (Bypassed)
-      isPremium: true,
-      label: "Unlimited (Bypass Mode)"
-    };
-  }
-
-  /**
-   * Validasi dasar file PDF (format, enkripsi, keaslian).
-   * @protected
+   * @param {{ buffer: Buffer, mimetype: string, size: number, originalname?: string }} file
+   * @throws {CommonError.BadRequest} bila file tidak valid / bukan PDF / image-only
+   * @throws {DocumentError} bila PDF ter-encrypt
    */
   async _validateFile(file) {
     if (!file || !file.buffer || file.size === 0) {
@@ -62,16 +65,28 @@ export class BaseDocumentService {
   /**
    * Pipeline lengkap pengolahan file: Validasi -> Cek Ukuran -> Hashing -> Upload.
    * Mengembalikan hash dan path file fisik.
+   *
+   * [FIX #53] Sebelumnya method ini memanggil `_getFileSizeLimit(userId)` yang
+   * adalah dead code: selalu return limit `MAX_FILE_SIZE_FREE` (Bypass Mode)
+   * tanpa peduli status premium user. Karena fitur Premium **tidak akan
+   * diimplementasikan** untuk saat ini, batas file di-inline langsung.
+   * Saat fitur Premium diintroduksi nanti, panggil `userService.isUserPremium`
+   * dan ganti konstanta sesuai paket — pola yang sama dengan `userService.getUserLimits`.
+   *
    * @protected
+   * @param {string} userId - dipertahankan di signature untuk back-compat &
+   *   future-proofing; saat ini tidak dipakai untuk size limit.
+   * @param {object} file - hasil multer memoryStorage (lihat `_validateFile`).
+   * @returns {Promise<{hash: string, filePath: string}>}
    */
   async _processDocumentUpload(userId, file) {
     // 1. Validasi Konten
     await this._validateFile(file);
 
-    // 2. Cek Ukuran File
-    const { limit, label } = await this._getFileSizeLimit(userId);
-    if (file.size > limit) {
-      throw CommonError.BadRequest(`Ukuran file melebihi batas paket Anda (${label}).`);
+    // 2. Cek Ukuran File (inline; FIX #53)
+    if (file.size > DOCUMENT_LIMITS.MAX_FILE_SIZE) {
+      const labelMb = Math.round(DOCUMENT_LIMITS.MAX_FILE_SIZE / (1024 * 1024));
+      throw CommonError.BadRequest(`Ukuran file melebihi batas (${labelMb} MB).`);
     }
 
     // 3. Generate SHA-256 Hash
