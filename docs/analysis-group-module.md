@@ -18,9 +18,9 @@ Tanggal update terakhir: 1 Mei 2026.
 Total **64 issue** (Group #1–#30, Document #31–#64) yang teridentifikasi pada review awal.
 
 **Ringkasan**:
-- ✅ **56 issue di-fix** (di 8 PR stacked: PR #7–#14)
+- ✅ **58 issue di-fix** (di 9 PR: stacked PR #7–#14 + PR #16 untuk #52 #53)
 - ⚠️ **1 partial** (#64 — cosmetic, tidak ada path eksekusi yang menyentuh)
-- ⏭️ **9 sengaja di-skip** (alasan didokumentasikan; bukan bug fungsional)
+- ⏭️ **7 sengaja di-skip** (alasan didokumentasikan; bukan bug fungsional)
 - ⏳ **0 pending**
 
 ---
@@ -98,8 +98,8 @@ Total **64 issue** (Group #1–#30, Document #31–#64) yang teridentifikasi pad
 - [x] **#49** `useOldVersion` — cleanup signaturePersonal + audit log `ROLLBACK_DOCUMENT_VERSION`
 - [x] **#50** `getDocumentHistory` — `versionNumber` stabil (ascending `createdAt`)
 - [x] **#51** Signed URL TTL → `SIGNED_URL_TTL_SECONDS` constant
-- [ ] **#52** `_validateFile.buffer` doc ⏭️ *skipped (hanya butuh JSDoc note)*
-- [ ] **#53** `_getFileSizeLimit` Bypass Mode ⏭️ *skipped (dead code premium, sama rasional dengan #19)*
+- [x] **#52** `_validateFile.buffer` — JSDoc lengkap (asumsi multer memoryStorage + dampak migrasi)
+- [x] **#53** `_getFileSizeLimit` — dead code dihapus, inline `DOCUMENT_LIMITS.MAX_FILE_SIZE` (PR #16)
 
 #### Bagian F — Controller Layer (#54–#64)
 
@@ -115,7 +115,7 @@ Total **64 issue** (Group #1–#30, Document #31–#64) yang teridentifikasi pad
 - [x] **#63** UUID format validation — `assertUuid` util
 - [x] **#64** Pesan response statis ⚠️ *partial — rollback non-V1 mustahil paska #41; no-op `updateDocument` acceptable*
 
-**Document Module: 33/34 fixed, 1 partial (#64), 2 skipped (#52, #53), 0 pending.**
+**Document Module: 33/34 fixed, 1 partial (#64), 0 skipped, 0 pending.** *(#52 & #53 di-fix di PR #16 setelah keputusan tidak implementasi premium.)*
 
 ---
 
@@ -131,8 +131,10 @@ Total **64 issue** (Group #1–#30, Document #31–#64) yang teridentifikasi pad
 | [#12](https://github.com/indraagstin025/Wesign-BACKEND/pull/12) | `devin/1777646174-doc-repo-auth-refactor` | #31, #34, #35, #38, #39, #45 |
 | [#13](https://github.com/indraagstin025/Wesign-BACKEND/pull/13) | `devin/1777646554-version-repo-methods` | #33, #36, #37, #40 |
 | [#14](https://github.com/indraagstin025/Wesign-BACKEND/pull/14) | `devin/1777646927-doc-controller-hardening` | #54–#64 |
+| [#16](https://github.com/indraagstin025/Wesign-BACKEND/pull/16) | `devin/1777660500-fix-52-53` | #52, #53 |
 
 > Group Module #1–#9, #11, #13–#15, #18, #20–#22, #24, #26–#29 di-fix di PR sebelumnya (branch `fix/issue`, sebelum sesi multi-PR).
+> PR #15 berisi master checklist ini sendiri (docs-only).
 
 ---
 
