@@ -168,6 +168,21 @@ describe("DocumentService — Quick Wins", () => {
       await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.GROUP });
       expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.GROUP });
     });
+
+    it("Memanggil update bila type valid (Contract)", async () => {
+      await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.CONTRACT });
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.CONTRACT });
+    });
+
+    it("Memanggil update bila type valid (Invoice)", async () => {
+      await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.INVOICE });
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.INVOICE });
+    });
+
+    it("Memanggil update bila type valid (Certificate)", async () => {
+      await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.CERTIFICATE });
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.CERTIFICATE });
+    });
   });
 
   // -----------------------------------------------------------------

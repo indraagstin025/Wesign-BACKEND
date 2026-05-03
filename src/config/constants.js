@@ -53,18 +53,29 @@ export const DOCUMENT_STATUS = {
 export const DOCUMENT_TYPES = {
   GENERAL: "General",
   GROUP: "Group",
+  CONTRACT: "Contract",
+  INVOICE: "Invoice",
+  CERTIFICATE: "Certificate",
   PACKAGE_ITEM: "PackageItem",
 };
 
 /**
- * Whitelist tipe dokumen yang boleh di-set user via API publik
- * (tidak termasuk `PackageItem` — itu internal flag untuk dokumen di dalam
- * paket; user yang me-set ini akan "menyembunyikan" dokumennya sendiri dari
- * `findAllByUserId` yang memfilter `type: { not: 'PackageItem' }`).
+ * Whitelist tipe dokumen yang boleh di-set user via API publik.
+ *
+ * Sengaja TIDAK termasuk `PackageItem` — itu internal flag untuk dokumen di
+ * dalam paket; user yang me-set ini akan "menyembunyikan" dokumennya sendiri
+ * dari `findAllByUserId` yang memfilter `type: { not: 'PackageItem' }`.
+ *
+ * Saat menambahkan tipe baru, pastikan dropdown di frontend
+ * (`UploadDocModal.jsx` & `EditDocModal.jsx`) ikut diperbarui agar opsi
+ * konsisten antara create & update flow.
  */
 export const USER_ALLOWED_DOCUMENT_TYPES = Object.freeze([
   DOCUMENT_TYPES.GENERAL,
   DOCUMENT_TYPES.GROUP,
+  DOCUMENT_TYPES.CONTRACT,
+  DOCUMENT_TYPES.INVOICE,
+  DOCUMENT_TYPES.CERTIFICATE,
 ]);
 
 /**
