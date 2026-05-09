@@ -97,15 +97,23 @@ export class PrismaDocumentRepository {
 
     const statusFilter = status ? { status: status } : {};
 
+    // [FIX BUG-DOCS-LEAK] Strict-separation: halaman Documents personal HANYA
+    // menampilkan dokumen yang user-nya owner DAN bukan dokumen grup/paket.
+    //
+    // Sebelumnya, OR clause melebar ke 3 sumber:
+    //   1. userId: userId
+    //   2. group.members.some.userId === userId  (semua doc di grup yg user member)
+    //   3. signerRequests.some.userId === userId (doc grup yg user jadi signer)
+    // → akibatnya doc grup yang user upload via /dashboard/groups/:id ikut
+    //   muncul di /dashboard/documents (laporan dari user, 9 Mei 2026).
+    //
+    // Sekarang strict: `userId === currentUser AND groupId IS NULL`. Doc grup
+    // muncul di `/dashboard/groups/:id`, doc paket di `/dashboard/packages`
+    // (sudah dilindungi `type: { not: "PackageItem" }` sejak awal).
     const whereClause = {
       AND: [
-        {
-          OR: [
-            { userId: userId }, 
-            { group: { members: { some: { userId: userId } } } },
-            { signerRequests: { some: { userId: userId } } }
-          ],
-        },
+        { userId: userId },
+        { groupId: null },
         { type: { not: "PackageItem" } },
         searchFilter,
         statusFilter,
