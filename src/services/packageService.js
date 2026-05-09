@@ -71,6 +71,21 @@ export class PackageService extends BaseDocumentService {
 
   /**
    * Membuat paket sekaligus mengunggah file-file baru secara bulk.
+   *
+   * [FIX SECURITY-H2] Cleanup orphan file pada partial-failure.
+   *   Sebelumnya `Promise.all` membuat satu file gagal -> reject langsung,
+   *   tapi file-file yang sudah upload duluan (atau sukses paralel) tetap
+   *   tertinggal di B2 tanpa record DB -> orphan storage.
+   *
+   *   Sekarang pakai `Promise.allSettled` untuk:
+   *     1. Tunggu SELURUH upload selesai (sukses/gagal).
+   *     2. Bila ada yang reject -> bersihkan SEMUA file yang sempat ter-upload
+   *        (best-effort) lalu lempar error ke caller.
+   *
+   * [FIX SECURITY-M4] Pre-check dedup hash & nama file di seluruh batch
+   *   sebelum upload. Mencegah file lolos upload ke B2 lalu transaksi
+   *   `createWithFirstVersion` melempar `AlreadyExists`/`DuplicateTitle`
+   *   (race-safe layer #43) -> orphan file.
    */
   async createPackageMultiUpload(userId, title, label, files) {
     const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE; // Bypassed
@@ -85,27 +100,83 @@ export class PackageService extends BaseDocumentService {
       seenFiles.add(key);
     }
 
+    // [FIX SECURITY-H2] Track filePath dari setiap upload yg SUDAH selesai.
+    // Lewat closure bersama -> bila ada reject, kita tahu file mana yg perlu
+    // dibersihkan dari B2.
+    const uploadedPaths = [];
+
     const filePromises = files.map(async (file) => {
       const { hash, filePath } = await this._processDocumentUpload(userId, file);
-      
-      const document = await this.documentRepository.createWithFirstVersion(
-        userId, 
-        file.originalname, 
-        filePath, 
-        hash, 
-        "PackageItem"
-      );
-      return document.currentVersionId;
+      uploadedPaths.push(filePath);
+
+      try {
+        const document = await this.documentRepository.createWithFirstVersion(
+          userId,
+          file.originalname,
+          filePath,
+          hash,
+          "PackageItem"
+        );
+        return document.currentVersionId;
+      } catch (err) {
+        // Transaksi gagal (mis. dedup race FIX #43) -> file ini sudah
+        // di-upload ke B2 tapi tidak punya record DB. Bersihkan langsung
+        // (best-effort) supaya tidak menumpuk dengan file yang akan
+        // dibersihkan di outer catch.
+        await this._safeDeleteUploadedFile(filePath);
+        // Hapus dari `uploadedPaths` agar tidak diproses dua kali di outer catch.
+        const idx = uploadedPaths.indexOf(filePath);
+        if (idx !== -1) uploadedPaths.splice(idx, 1);
+        throw err;
+      }
     });
 
-    const docVersionIds = await Promise.all(filePromises);
+    const settled = await Promise.allSettled(filePromises);
+    const rejected = settled.filter((s) => s.status === "rejected");
 
-    return await this.packageRepository.createPackageWithDocuments(
-        userId, 
-        title || "Paket Multi-Upload", 
-        label || "General", 
-        docVersionIds
-    );
+    if (rejected.length > 0) {
+      // [FIX SECURITY-H2] Cleanup SEMUA file yang sempat ter-upload sukses
+      // tetapi belum dibersihkan inner catch. Best-effort, log only.
+      for (const path of uploadedPaths) {
+        await this._safeDeleteUploadedFile(path);
+      }
+      // Lempar error pertama (paling representatif) ke caller.
+      throw rejected[0].reason;
+    }
+
+    const docVersionIds = settled.map((s) => s.value);
+
+    try {
+      return await this.packageRepository.createPackageWithDocuments(
+          userId,
+          title || "Paket Multi-Upload",
+          label || "General",
+          docVersionIds
+      );
+    } catch (err) {
+      // [FIX SECURITY-H2] Bila pembuatan paket gagal SETELAH semua dokumen
+      // sukses dibuat di DB, jangan tinggalkan PackageItem dokumen orphan.
+      // Hapus dokumen + file fisik per docVersionId.
+      for (let i = 0; i < docVersionIds.length; i++) {
+        try {
+          // Cari documentId via versi (lewat repo).
+          const ver = await this.versionRepository.findByIdSimple(docVersionIds[i]);
+          if (ver?.documentId) {
+            // Putuskan FK currentVersionId dulu supaya cascade lancar.
+            await this.documentRepository.update(ver.documentId, { currentVersionId: null });
+            await this.documentRepository.deleteById(ver.documentId);
+          }
+        } catch (cleanupErr) {
+          console.warn(
+            `[PackageService] cleanup orphan doc gagal (versionId=${docVersionIds[i]}):`,
+            cleanupErr.message
+          );
+        }
+        // File fisik
+        await this._safeDeleteUploadedFile(uploadedPaths[i]);
+      }
+      throw err;
+    }
   }
 
   /**
@@ -261,10 +332,22 @@ export class PackageService extends BaseDocumentService {
 
   /**
    * Menghapus paket beserta seluruh physical documents di dalamnya.
+   *
+   * [FIX SECURITY-M6] Strict-auth: HANYA pemilik paket (`pkg.userId === userId`)
+   *   yang boleh menghapus. Sebelumnya `getPackageDetails` (-> `findPackageById`)
+   *   meloloskan signer dari salah satu dokumen di paket — yang berarti signer
+   *   biasa bisa menghapus seluruh paket + semua dokumen + file fisiknya.
+   *   Pola ini selaras dengan `groupDocumentService.deleteGroupDocument` yang
+   *   memerlukan OWNER atau ADMIN_GROUP saja.
    */
   async deletePackage(packageId, userId) {
     const pkg = await this.getPackageDetails(packageId, userId);
-    
+
+    // [FIX SECURITY-M6] Strict-auth: hanya owner paket yang boleh hapus.
+    if (String(pkg.userId) !== String(userId)) {
+      throw CommonError.Forbidden("Hanya pemilik paket yang dapat menghapus paket ini.");
+    }
+
     for (const packageDoc of pkg.documents) {
       const docId = packageDoc.docVersion?.document?.id;
       if (docId) {

@@ -315,21 +315,21 @@ export class DocumentService extends BaseDocumentService {
       signedFileUrl: null,
     });
 
-    // [FIX #37] Loop file storage delete + signature cleanup TETAP per-versi
-    // (tidak ada bulk API), tapi DB delete dijalankan satu kali via
-    // `deleteManyByIds` (1 round-trip, bukan N).
+    // [FIX SECURITY-M2] Urutan: signature cleanup -> DB delete -> file delete.
+    //   Sebelumnya: file delete duluan, baru DB delete. Kalau backend crash
+    //   di tengah loop file delete (network/B2 down), `currentVersionId`
+    //   sudah V1 di DB tapi record DocumentVersion V2..N masih ada -> state
+    //   inkonsisten yang sulit di-recover.
+    //
+    //   Sekarang: DB delete dilakukan dulu (atomik via deleteManyByIds).
+    //   File storage dibersihkan setelahnya (best-effort). Bila crash
+    //   mid file-loop -> hanya file orphan di B2, DB tetap konsisten dan
+    //   bisa dibersihkan dengan job sweeper terpisah.
+    //
+    // [FIX #49] Cleanup eksplisit signatures terkait versi yang dihapus.
+    //   Schema sudah memakai `onDelete: Cascade`, namun pembersihan eksplisit
+    //   membuat intent jelas dan tahan banting bila cascade dihapus di masa depan.
     for (const v of versionsToRemove) {
-      if (v.url) {
-        try {
-          await this.fileStorage.deleteFile(v.url);
-        } catch (err) {
-          console.warn(`[Warning] Gagal menghapus file fisik ${v.url}:`, err.message);
-        }
-      }
-
-      // [FIX #49] Cleanup eksplisit signatures terkait versi yang dihapus.
-      // Schema sudah memakai `onDelete: Cascade`, namun pembersihan eksplisit
-      // membuat intent jelas dan tahan banting bila cascade dihapus di masa depan.
       if (this.signatureRepository?.deleteBySignerAndVersion) {
         try {
           await this.signatureRepository.deleteBySignerAndVersion(null, v.id);
@@ -342,8 +342,22 @@ export class DocumentService extends BaseDocumentService {
       }
     }
 
+    // [FIX SECURITY-M2] DB delete duluan -> state konsisten lebih awal.
     // [FIX #37] Bulk DB delete — satu round-trip, satu transaksi.
     await this.versionRepository.deleteManyByIds(removedVersionIds);
+
+    // [FIX SECURITY-M2] File delete setelah DB sudah konsisten. Best-effort:
+    // kegagalan delete file fisik hanya menyisakan orphan di B2, tidak
+    // membatalkan rollback yang sudah committed.
+    for (const v of versionsToRemove) {
+      if (v.url) {
+        try {
+          await this.fileStorage.deleteFile(v.url);
+        } catch (err) {
+          console.warn(`[Warning] Gagal menghapus file fisik ${v.url}:`, err.message);
+        }
+      }
+    }
 
     // [FIX #49] Audit log rollback. Dijalankan setelah seluruh state DB
     // konsisten — kegagalan log tidak boleh membatalkan rollback yang sudah

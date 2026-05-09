@@ -290,11 +290,21 @@ export class PrismaDocumentRepository {
    * Ditambahkan pengecekan keberadaan ID untuk menghindari P2025.
    */
   async update(documentId, dataToUpdate) {
-    const { currentVersionId, ...otherData } = dataToUpdate;
+    // [FIX SECURITY-H1] Whitelist field di repo level (defense-in-depth).
+    // Service & controller sudah masing-masing whitelist (FIX #46, #56), tetapi
+    // repo TIDAK boleh percaya input mentah. Bila kelak ada path baru yang lupa
+    // sanitasi sebelum call method ini, repo tetap menolak field liar (mis.
+    // `userId`, `groupId`, `createdAt`). `currentVersionId` ditangani terpisah
+    // sebagai relasi connect/disconnect.
+    const ALLOWED_FIELDS = ["title", "type", "status", "signedFileUrl"];
+    const { currentVersionId, ...rawOther } = dataToUpdate;
 
-    const finalData = {
-      ...otherData,
-    };
+    const finalData = {};
+    for (const key of ALLOWED_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(rawOther, key)) {
+        finalData[key] = rawOther[key];
+      }
+    }
 
     if (currentVersionId !== undefined) {
       if (currentVersionId === null) {
