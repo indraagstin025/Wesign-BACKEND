@@ -205,22 +205,5 @@ export const createDocumentController = (documentService /* , _signatureReposito
         mode: isDownload ? DOCUMENT_FILE_MODE.DOWNLOAD : DOCUMENT_FILE_MODE.VIEW,
       });
     }),
-
-    /**
-     * Analisis Konten AI.
-     *
-     * [FIX #55] Sebelumnya controller memanggil `documentService.aiService`
-     * langsung (encapsulation leak) + 2x roundtrip auth (getDocumentFileUrl +
-     * getDocumentById). Sekarang konsolidasi via `documentService.analyzeDocument`.
-     */
-    analyzeDocument: asyncHandler(async (req, res) => {
-      const documentId = pickDocumentId(req.params);
-      assertUuid(documentId, "documentId");
-      const userId = req.user?.id;
-
-      const analysisResult = await documentService.analyzeDocument(documentId, userId);
-
-      return sendSuccess(res, "Analisis AI selesai.", analysisResult);
-    }),
   };
 };

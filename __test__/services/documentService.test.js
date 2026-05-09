@@ -26,7 +26,6 @@ describe("DocumentService — Quick Wins", () => {
   let mockSignatureRepository;
   let mockFileStorage;
   let mockUserService;
-  let mockAiService;
   let mockGroupMemberRepository;
   let mockAuditService;
 
@@ -67,7 +66,6 @@ describe("DocumentService — Quick Wins", () => {
     };
 
     mockUserService = {};
-    mockAiService = {};
     mockGroupMemberRepository = { findByGroupAndUser: jest.fn() };
     mockAuditService = { log: jest.fn().mockResolvedValue(undefined) };
 
@@ -77,7 +75,6 @@ describe("DocumentService — Quick Wins", () => {
       mockSignatureRepository,
       mockFileStorage,
       mockUserService,
-      mockAiService,
       mockGroupMemberRepository,
       mockAuditService
     );
@@ -424,7 +421,6 @@ describe("DocumentService — Quick Wins", () => {
         mockSignatureRepository,
         mockFileStorage,
         mockUserService,
-        mockAiService,
         mockGroupMemberRepository,
         null
       );
@@ -439,7 +435,6 @@ describe("DocumentService — Quick Wins", () => {
         {},
         mockFileStorage,
         mockUserService,
-        mockAiService,
         mockGroupMemberRepository,
         mockAuditService
       );

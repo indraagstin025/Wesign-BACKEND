@@ -83,13 +83,5 @@ export default (documentController) => {
    * @access  Private
    */
   router.get("/:documentId/versions/:versionId/file", authMiddleware, documentController.getVersionFile);
-
-  /**
-   * @route   POST /api/documents/:documentId/analyze
-   * @desc    Menganalisis isi dokumen (Ringkasan, Risiko, Pihak).
-   * @access  Private
-   */
-  router.post("/:documentId/analyze", authMiddleware, documentController.analyzeDocument);
-
   return router;
 };

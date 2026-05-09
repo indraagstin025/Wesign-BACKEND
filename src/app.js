@@ -54,7 +54,6 @@ import { PackageService } from "./services/packageService.js";
 import { DashboardService } from "./services/dashboardService.js";
 import { HistoryService } from "./services/historyService.js";
 import { AuditService } from "./services/auditService.js";
-import { aiService } from "./services/aiService.js";
 import { GroupSignatureService } from "./services/groupSignatureService.js";
 import { GroupDocumentService } from "./services/groupDocumentService.js";
 import { NotificationService } from "./services/notificationService.js";
@@ -281,7 +280,6 @@ const documentService = new DocumentService(
   signatureRepository,
   fileStorage,
   userService,
-  aiService,
   groupMemberRepository,
   auditService,
   io
