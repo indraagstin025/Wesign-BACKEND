@@ -9,6 +9,132 @@ Dokumen ini merangkum hasil review terhadap modul **Group** di backend, mencakup
 - 1 file Controller Document (`documentController`)
 
 Tanggal review: 29 April 2026.
+Tanggal update terakhir: 1 Mei 2026.
+
+---
+
+## ✅ Master Checklist Status Issue
+
+Total **64 issue** (Group #1–#30, Document #31–#64) yang teridentifikasi pada review awal.
+
+**Ringkasan**:
+- ✅ **58 issue di-fix** (di 9 PR: stacked PR #7–#14 + PR #16 untuk #52 #53)
+- ⚠️ **1 partial** (#64 — cosmetic, tidak ada path eksekusi yang menyentuh)
+- ⏭️ **7 sengaja di-skip** (alasan didokumentasikan; bukan bug fungsional)
+- ⏳ **0 pending**
+
+---
+
+### Group Module (#1–#30)
+
+#### Bagian A — Repository Layer
+
+- [x] **#5** `PrismaGroupMemberRepository.createFromInvitation` — race condition `usageLimit` (re-read in tx)
+- [x] **#6** `prisma/schema.prisma` — `onDelete: SetNull` eksplisit + `@@unique([groupId, userId])`
+- [x] **#13** `markAllAsSigned` — filter `status: 'PENDING'`
+- [x] **#14** `updateSignatureId` — filter `status: 'PENDING'`
+- [x] **#15** `PrismaGroupSignatureRepository.update` — logika `signedAt` eksplisit
+- [x] **#18** `PrismaGroupSignatureRepository.delete` — `delete` + handle P2025
+- [x] **#20** `start` variables & JSDoc duplikat — cleanup
+- [ ] **#17** `PrismaGroupRepository.findById` — nested include berat ⏭️ *skipped (performance, bukan bug)*
+
+#### Bagian B — Service Layer
+
+- [x] **#1** `groupService.removeMember` — cleanup pending signers
+- [x] **#2** `groupDocumentService.rollbackGroupDocument` — order rollback (reset V1 dulu, delete V2+)
+- [x] **#3** `groupSignatureService.saveDraft` — validasi membership + ignore client `id`
+- [x] **#4** `groupSignatureService.updateDraftPosition`/`deleteDraft` — guard `status === 'draft'`
+- [x] **#8** `groupService.createInvitation` — whitelist role
+- [x] **#10** `groupDocumentService.updateGroupDocumentSigners` — atomic via `replacePendingSigners`
+- [x] **#11** `groupSignatureService.signDocument` — validasi state + ignore client `id`
+- [ ] **#7** `groupService.acceptInvitation` race limit ⏭️ *skipped (limit dibypass dead code premium)*
+- [ ] **#9** `groupDocumentService.createGroupDocument` quota ⏭️ *skipped (quota dibypass)*
+- [ ] **#12** `groupDocumentService.finalizeGroupDocument` accessCode ambigu ⏭️ *skipped (perlu keputusan domain)*
+- [ ] **#16** `groupService.deleteGroup` cleanup file ⏭️ *skipped (post-migrasi: dokumen di-preserve)*
+- [ ] **#19** Dead code `isPremium` ⏭️ *skipped (cosmetic; akan dibersihkan saat premium nyata)*
+
+#### Bagian C — Controller Layer
+
+- [x] **#21** `groupDocumentController.uploadGroupDocument` — validasi `req.file` & `title`
+- [x] **#22** `groupDocumentController` — `safeJsonParse` util untuk `signerUserIds`
+- [x] **#24** `groupSignatureController.signDocument` — `validateFiniteNumber` koordinat
+- [x] **#26** `groupController.acceptInvitation` — dead code `profilePictureUrl` dihapus
+- [x] **#27** `parseGroupId` helper duplikat — pindah ke `utils/validationUtils.js`
+- [x] **#28** `groupController.createGroup`/`createInvitation`/`removeMember` — validasi input
+- [x] **#29** `groupSignatureController.updateDraftPosition` — branch dead `if (!result)` dihapus
+- [ ] **#23** `getRealIpAddress` spoofing ⏭️ *skipped (infra config `app.set('trust proxy')`)*
+- [ ] **#25** Endpoint duplikat `finalizeDocument` ⏭️ *skipped (backward compat)*
+- [ ] **#30** Rate-limit endpoint sign ⏭️ *skipped (middleware/infra concern)*
+
+**Group Module: 23/30 fixed, 7 skipped, 0 pending.**
+
+---
+
+### Document Module (#31–#64)
+
+#### Bagian D — Repository Layer (#31–#40)
+
+- [x] **#31** `PrismaDocumentRepository.findById` — auth pindah ke service (`_verifyAccess`)
+- [x] **#32** `PrismaVersionRepository.create` — P2002 → throw 409 (tidak silent)
+- [x] **#33** `PrismaVersionRepository.deleteById` — business logic ke service, hilangkan N+1
+- [x] **#34** `PrismaDocumentRepository` — try/catch + `CommonError.DatabaseError` di semua method
+- [x] **#35** `PrismaDocumentRepository.update` — log warning saat P2025
+- [x] **#36** `PrismaVersionRepository.findById` — return null (nullable konvensi)
+- [x] **#37** `deleteManyByIds` bulk delete — rollback 1 round-trip
+- [x] **#38** `console.log AuthDebug` dihapus
+- [x] **#39** `PrismaDocumentRepository.deleteById` — `delete` + P2025 idempotent
+- [x] **#40** `findByIdSimple` & `findAllIdsByDocumentId` light variants
+
+#### Bagian E — Service Layer (#41–#53)
+
+- [x] **#41** `documentService.useOldVersion` — order rollback (reset V1 dulu)
+- [x] **#42** `baseDocumentService._verifyAccess` — filter `signerId === userId` di kedua cabang
+- [x] **#43** `documentService.createDocument` — race-safe via `createWithFirstVersion` tx
+- [x] **#44** `DocumentService` — inject `groupMemberRepository` ke base class (admin-grup branch aktif)
+- [x] **#45** Auth dual-source — pindah dari repo `findById` ke service `_verifyAccess`
+- [x] **#46** `updateDocument` — whitelist `type` (`General`/`Group` saja)
+- [x] **#47** `deleteVersion` rule "tidak hapus versi asli" — pindah ke service
+- [x] **#48** Generic `Error` → `CommonError.BadRequest`/`NotFound`/`Forbidden`
+- [x] **#49** `useOldVersion` — cleanup signaturePersonal + audit log `ROLLBACK_DOCUMENT_VERSION`
+- [x] **#50** `getDocumentHistory` — `versionNumber` stabil (ascending `createdAt`)
+- [x] **#51** Signed URL TTL → `SIGNED_URL_TTL_SECONDS` constant
+- [x] **#52** `_validateFile.buffer` — JSDoc lengkap (asumsi multer memoryStorage + dampak migrasi)
+- [x] **#53** `_getFileSizeLimit` — dead code dihapus, inline `DOCUMENT_LIMITS.MAX_FILE_SIZE` (PR #16)
+
+#### Bagian F — Controller Layer (#54–#64)
+
+- [x] **#54** `createDocument` — validasi `req.file` & `title`
+- [x] **#55** `analyzeDocument` — encapsulation (delegate ke `documentService.analyzeDocument`)
+- [x] **#56** `updateDocument` — whitelist body `[title, type]` (defense-in-depth)
+- [x] **#57** `useOldVersion` — emit realtime di service (pola sama groupDocumentService)
+- [x] **#58** `getAllDocuments` — `parsePagination` clamp page/limit
+- [x] **#59** `getVersionFile` — honor `?purpose=download` (default view inline)
+- [x] **#60** Factory — drop dead injection `signatureRepository`/`fileStorage`/`io`
+- [x] **#61** `:id` vs `:documentId` — `pickDocumentId` helper
+- [x] **#62** Magic string `"download"` → `DOCUMENT_FILE_MODE` constant
+- [x] **#63** UUID format validation — `assertUuid` util
+- [x] **#64** Pesan response statis ⚠️ *partial — rollback non-V1 mustahil paska #41; no-op `updateDocument` acceptable*
+
+**Document Module: 33/34 fixed, 1 partial (#64), 0 skipped, 0 pending.** *(#52 & #53 di-fix di PR #16 setelah keputusan tidak implementasi premium.)*
+
+---
+
+### Mapping ke PR
+
+| PR | Branch | Issue |
+|---|---|---|
+| [#7](https://github.com/indraagstin025/Wesign-BACKEND/pull/7) | `devin/1777644400-group-doc-signers-tx` | Group #10 |
+| [#8](https://github.com/indraagstin025/Wesign-BACKEND/pull/8) | `devin/1777644857-doc-service-quick-wins` | #41, #46, #47, #48, #50, #51 |
+| [#9](https://github.com/indraagstin025/Wesign-BACKEND/pull/9) | `devin/1777645239-doc-verify-access-security` | #42, #44 |
+| [#10](https://github.com/indraagstin025/Wesign-BACKEND/pull/10) | `devin/1777645475-use-old-version-cleanup` | #49 |
+| [#11](https://github.com/indraagstin025/Wesign-BACKEND/pull/11) | `devin/1777645741-create-doc-race-p2002` | #43, #32 |
+| [#12](https://github.com/indraagstin025/Wesign-BACKEND/pull/12) | `devin/1777646174-doc-repo-auth-refactor` | #31, #34, #35, #38, #39, #45 |
+| [#13](https://github.com/indraagstin025/Wesign-BACKEND/pull/13) | `devin/1777646554-version-repo-methods` | #33, #36, #37, #40 |
+| [#14](https://github.com/indraagstin025/Wesign-BACKEND/pull/14) | `devin/1777646927-doc-controller-hardening` | #54–#64 |
+| [#16](https://github.com/indraagstin025/Wesign-BACKEND/pull/16) | `devin/1777660500-fix-52-53` | #52, #53 |
+
+> Group Module #1–#9, #11, #13–#15, #18, #20–#22, #24, #26–#29 di-fix di PR sebelumnya (branch `fix/issue`, sebelum sesi multi-PR).
+> PR #15 berisi master checklist ini sendiri (docs-only).
 
 ---
 

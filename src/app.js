@@ -17,7 +17,6 @@ import swaggerJsdoc from "swagger-jsdoc";
 import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger } from "./middleware/trafficLogger.js";
 import logger from "./utils/logger.js";
-import { supabaseBucket } from "./config/supabaseAdmin.js";
 import FileStorage from "./repository/interface/FileStorage.js";
 import errorHandler from "./middleware/errorHandler.js";
 import AuthError from "./errors/AuthError.js";
@@ -31,7 +30,9 @@ import { PrismaVersionRepository } from "./repository/prisma/PrismaVersionReposi
 import { PrismaSignatureRepository } from "./repository/prisma/PrismaSignatureRepository.js";
 import { PrismaDashboardRepository } from "./repository/prisma/PrismaDashboardRepository.js";
 import PrismaAuthRepository from "./repository/prisma/PrismaAuthRepository.js";
-import SupabaseFileStorage from "./repository/supabase/SupabaseFileStorage.js";
+// [MIGRASI] Storage untuk DOKUMEN sekarang pakai Backblaze B2 (S3-compatible).
+// Avatar/foto profil TETAP pakai Supabase via FileStorage di atas.
+import BackblazeFileStorage from "./repository/backblaze/BackblazeFileStorage.js";
 
 import { PrismaGroupRepository } from "./repository/prisma/PrismaGroupRepository.js";
 import { PrismaGroupMemberRepository } from "./repository/prisma/PrismaGroupMemberRepository.js";
@@ -53,7 +54,6 @@ import { PackageService } from "./services/packageService.js";
 import { DashboardService } from "./services/dashboardService.js";
 import { HistoryService } from "./services/historyService.js";
 import { AuditService } from "./services/auditService.js";
-import { aiService } from "./services/aiService.js";
 import { GroupSignatureService } from "./services/groupSignatureService.js";
 import { GroupDocumentService } from "./services/groupDocumentService.js";
 import { NotificationService } from "./services/notificationService.js";
@@ -242,7 +242,9 @@ const userRepository = new PrismaUserRepository(prisma);
 const documentRepository = new PrismaDocumentRepository(prisma);
 const versionRepository = new PrismaVersionRepository(prisma);
 const signatureRepository = new PrismaSignatureRepository(prisma);
-const fileStorage = new SupabaseFileStorage(prisma, supabaseBucket);
+// [MIGRASI] fileStorage (DOKUMEN) -> Backblaze B2 (S3-compatible).
+// avatarStorage (FOTO PROFIL) TETAP pakai Supabase Storage via FileStorage.
+const fileStorage = new BackblazeFileStorage();
 const avatarStorage = new FileStorage();
 const groupRepository = new PrismaGroupRepository(prisma);
 const groupMemberRepository = new PrismaGroupMemberRepository(prisma);
@@ -278,7 +280,6 @@ const documentService = new DocumentService(
   signatureRepository,
   fileStorage,
   userService,
-  aiService,
   groupMemberRepository,
   auditService,
   io

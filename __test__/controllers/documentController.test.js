@@ -47,7 +47,6 @@ describe("DocumentController", () => {
       deleteVersion: jest.fn(),
       getDocumentFileUrl: jest.fn(),
       getVersionFileUrl: jest.fn(),
-      analyzeDocument: jest.fn(),
     };
     controller = createDocumentController(documentService);
   });
@@ -300,26 +299,6 @@ describe("DocumentController", () => {
       await expect(runHandler(controller.deleteVersion, req, makeRes()))
         .rejects.toMatchObject({ statusCode: 400 });
       expect(documentService.deleteVersion).not.toHaveBeenCalled();
-    });
-  });
-
-  // ---------------------------------------------------------------
-  // FIX #55 — analyzeDocument konsolidasi
-  // ---------------------------------------------------------------
-  describe("[FIX #55] analyzeDocument single-call delegation", () => {
-    it("Memanggil documentService.analyzeDocument tanpa akses langsung ke aiService", async () => {
-      documentService.analyzeDocument.mockResolvedValue({ summary: "ok" });
-      const req = { user: { id: "u-1" }, params: { documentId: DOC_ID }, query: {}, body: {} };
-      const res = makeRes();
-
-      await runHandler(controller.analyzeDocument, req, res);
-
-      expect(documentService.analyzeDocument).toHaveBeenCalledWith(DOC_ID, "u-1");
-      expect(documentService.analyzeDocument).toHaveBeenCalledTimes(1);
-      // Sanity: tidak ada akses langsung ke aiService dari controller
-      // (mock service sengaja TIDAK punya .aiService).
-      expect(documentService.getDocumentById).not.toHaveBeenCalled();
-      expect(documentService.getDocumentFileUrl).not.toHaveBeenCalled();
     });
   });
 

@@ -6,6 +6,7 @@ import {
   USER_ALLOWED_DOCUMENT_TYPES,
   SIGNED_URL_TTL_SECONDS,
 } from "../config/constants.js";
+
 import { sanitizeFilename } from "../utils/fileUtils.js";
 import { BaseDocumentService } from "./baseDocumentService.js";
 
@@ -20,7 +21,6 @@ export class DocumentService extends BaseDocumentService {
    * @param {object} signatureRepository
    * @param {object} fileStorage
    * @param {object} userService
-   * @param {object} aiService
    * @param {object} [groupMemberRepository] - Optional. Diperlukan agar `_verifyAccess`
    *   bisa mengevaluasi cabang admin grup untuk dokumen bertipe `Group`.
    * @param {object} [auditService] - Optional. Untuk mencatat aksi penting (rollback dll).
@@ -35,7 +35,6 @@ export class DocumentService extends BaseDocumentService {
     signatureRepository,
     fileStorage,
     userService,
-    aiService,
     groupMemberRepository = null,
     auditService = null,
     io = null
@@ -49,7 +48,6 @@ export class DocumentService extends BaseDocumentService {
     this.documentRepository = documentRepository;
     this.versionRepository = versionRepository;
     this.signatureRepository = signatureRepository;
-    this.aiService = aiService;
     // [FIX #49] auditService dipakai oleh `useOldVersion` untuk mencatat rollback.
     this.auditService = auditService;
     // [FIX #57] io dipakai untuk emit realtime ke room grup; null-safe.
@@ -146,9 +144,9 @@ export class DocumentService extends BaseDocumentService {
    *   - service `_verifyAccess` melempar `Forbidden` (403) bila user tidak berwenang
    *
    * Semua method `documentService` yang lewat `getDocumentById`
-   * (`updateDocument`, `analyzeDocument`, `getDocumentFileUrl`,
-   * `getVersionFileUrl`, `getDocumentFilePath`, `useOldVersion`,
-   * `deleteVersion`) ikut otomatis terlindungi oleh `_verifyAccess`.
+   * (`updateDocument`, `getDocumentFileUrl`, `getVersionFileUrl`,
+   * `getDocumentFilePath`, `useOldVersion`, `deleteVersion`) ikut otomatis
+   * terlindungi oleh `_verifyAccess`.
    */
   async getDocumentById(documentId, userId) {
     const document = await this.documentRepository.findById(documentId, userId);
@@ -377,27 +375,6 @@ export class DocumentService extends BaseDocumentService {
     }
 
     return updatedDoc;
-  }
-
-  /**
-   * [FIX #55] Analisis konten dokumen via AI.
-   * Sebelumnya logic ini ada di controller dengan 2x roundtrip ke service
-   * (`getDocumentFileUrl` + `getDocumentById`) -> 2x auth check redundan +
-   * controller mengakses `documentService.aiService` langsung (encapsulation
-   * leak). Sekarang konsolidasi di service: 1x fetch dokumen, 1x signed URL.
-   */
-  async analyzeDocument(documentId, userId) {
-    const document = await this.getDocumentById(documentId, userId);
-    if (!document.currentVersionId || !document.currentVersion) {
-      throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
-    }
-
-    const fileUrl = await this.fileStorage.getSignedUrl(
-      document.currentVersion.url,
-      SIGNED_URL_TTL_SECONDS
-    );
-
-    return this.aiService.analyzeDocumentContent(fileUrl, "url", document.type);
   }
 
   /**
