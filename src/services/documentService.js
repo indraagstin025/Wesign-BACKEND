@@ -110,20 +110,6 @@ export class DocumentService extends BaseDocumentService {
   }
 
   /**
-   * @internal
-   * Best-effort cleanup file storage; tidak melempar error.
-   * Dipakai oleh `createDocument` saat dedup pre-check / transaction gagal.
-   */
-  async _safeDeleteUploadedFile(filePath) {
-    if (!filePath) return;
-    try {
-      await this.fileStorage.deleteFile(filePath);
-    } catch (e) {
-      console.warn(`[Warning] Gagal cleanup file storage ${filePath}:`, e.message);
-    }
-  }
-
-  /**
    * Mengambil semua dokumen personal milik user.
    */
   async getAllDocuments(userId, search = "", page = 1, limit = 10, status = "") {

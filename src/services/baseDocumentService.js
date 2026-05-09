@@ -99,6 +99,31 @@ export class BaseDocumentService {
   }
 
   /**
+   * @internal
+   * Best-effort cleanup file storage; tidak melempar error.
+   *
+   * Dipakai oleh subclass (DocumentService, GroupDocumentService, PackageService)
+   * saat dedup pre-check / transaction gagal — supaya file yang sudah di-upload
+   * ke storage (Supabase / Backblaze B2) ikut dihapus dan tidak menjadi orphan.
+   *
+   * Sebelumnya method ini hanya didefinisikan di `DocumentService`, sehingga
+   * `PackageService.createPackageMultiUpload` & method lain di subclass lain
+   * memanggil `this._safeDeleteUploadedFile(...)` -> `TypeError: not a function`.
+   * Dipindahkan ke base class supaya semua subclass otomatis dapat method ini.
+   *
+   * @protected
+   * @param {string} filePath - path file di storage (mis. `documents/<uuid>/<file>.pdf`)
+   */
+  async _safeDeleteUploadedFile(filePath) {
+    if (!filePath) return;
+    try {
+      await this.fileStorage.deleteFile(filePath);
+    } catch (e) {
+      console.warn(`[Warning] Gagal cleanup file storage ${filePath}:`, e.message);
+    }
+  }
+
+  /**
    * Verifikasi akses (Pemilik Dokumen, Peserta (Signers), atau Admin Grup).
    * @protected
    */
