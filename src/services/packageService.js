@@ -38,8 +38,11 @@ export class PackageService extends BaseDocumentService {
    * Membuat paket dari dokumen-dokumen yang sudah ada di sistem.
    */
   async createPackage(userId, title, documentIds) {
-    const isPremium = await this.userService.isUserPremium(userId);
-    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE; // Bypassed
+    // [FIX SECURITY-L9] Dead-code `isPremium = await userService.isUserPremium(userId)`
+    // dihapus — variabel tidak pernah dipakai (limit selalu MAX_PACKAGE_DOCUMENTS_FREE).
+    // Memanggil isUserPremium sia-sia hanya menambah round-trip DB. Saat fitur Premium
+    // di-introduce nanti, re-add panggilan ini & ganti limit sesuai paket.
+    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE;
 
     if (documentIds.length > limit) {
       throw PaymentError.PremiumRequired(`Maksimal ${limit} dokumen per paket.`);
@@ -88,7 +91,9 @@ export class PackageService extends BaseDocumentService {
    *   (race-safe layer #43) -> orphan file.
    */
   async createPackageMultiUpload(userId, title, label, files) {
-    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE; // Bypassed
+    // [FIX SECURITY-L9] Sebelumnya: comment "// Bypassed" pada limit. Sekarang:
+    // limit benar-benar di-enforce sebagai default (semua user free tier).
+    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE;
     if (files.length > limit) {
       throw PaymentError.PremiumRequired("Terlalu banyak dokumen dalam satu paket.");
     }

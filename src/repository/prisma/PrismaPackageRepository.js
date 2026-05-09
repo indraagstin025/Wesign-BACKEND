@@ -190,6 +190,22 @@ export class PrismaPackageRepository extends PackageRepository {
     }
   }
 
+  /**
+   * [FIX SECURITY-L12] Hapus signatures berdasarkan ID.
+   *
+   * Sebelumnya: error di-swallow (`console.error` saja, tanpa rethrow). Bila
+   * rollback signatures gagal di tengah `signPackage`, caller tidak tahu
+   * state DB sudah inkonsisten (signatures tetap ada padahal harusnya hilang).
+   *
+   * Sekarang: error dilempar sebagai `CommonError.DatabaseError` agar caller
+   * bisa decide compensating action / surface ke user. Pemanggil yang ingin
+   * best-effort cleanup tetap bisa wrap call ini dengan try/catch sendiri
+   * & log warn — pilihan eksplisit lebih baik daripada implisit silent fail.
+   *
+   * @param {string[]} signatureIds
+   * @returns {Promise<{count: number}>}
+   * @throws {CommonError.DatabaseError}
+   */
   async deleteSignaturesByIds(signatureIds) {
     try {
       return await this.prisma.packageSignature.deleteMany({
@@ -199,6 +215,9 @@ export class PrismaPackageRepository extends PackageRepository {
       });
     } catch (error) {
       console.error("[Repo] Gagal rollback signatures:", error);
+      throw CommonError.DatabaseError(
+        `Gagal menghapus signatures (rollback): ${error.message}`
+      );
     }
   }
 

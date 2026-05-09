@@ -180,6 +180,13 @@ class BackblazeFileStorage {
   /**
    * @description Hapus file berdasarkan relative path/key di bucket.
    * Tidak melempar error untuk path tidak valid (defensive, sama dengan Supabase).
+   *
+   * [FIX SECURITY-L7] Idempotent: bila objek sudah tidak ada (NoSuchKey / 404)
+   * method mengembalikan resolve tanpa throw. Konsumen umumnya memanggil
+   * deleteFile setelah update DB sukses; bila ada race / retry yang membuat
+   * objek hilang duluan, error 404 bukan masalah operasional. Error lain
+   * (network, ACL, server) tetap dilempar agar caller tahu cleanup belum
+   * tuntas dan bisa di-retry / log.
    */
   async deleteFile(filePath) {
     if (!filePath || typeof filePath !== "string") {
@@ -195,6 +202,16 @@ class BackblazeFileStorage {
         })
       );
     } catch (err) {
+      // [FIX SECURITY-L7] AWS S3 menganggap DeleteObject pada key yang tidak
+      // ada sebagai sukses (200, no-op). Backblaze B2 S3-compatible ada kasus
+      // yang melempar `NoSuchKey` / 404 — kita anggap sukses (idempotent).
+      const status = err?.$metadata?.httpStatusCode;
+      if (err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || status === 404) {
+        console.warn(
+          `[Backblaze] deleteFile no-op (key sudah tidak ada): ${filePath}`
+        );
+        return;
+      }
       throw CommonError.InternalServerError(
         `Backblaze gagal menghapus file: ${err.message}`
       );

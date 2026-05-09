@@ -188,7 +188,7 @@ export class DocumentService extends BaseDocumentService {
   /**
    * Menghapus dokumen personal beserta seluruh riwayatnya.
    */
-  async deleteDocument(documentId, userId) {
+  async deleteDocument(documentId, userId, req = null) {
     const document = await this.documentRepository.findByIdSimple(documentId);
     if (!document) throw DocumentError.NotFound("Dokumen tidak ditemukan.");
 
@@ -196,11 +196,11 @@ export class DocumentService extends BaseDocumentService {
     await this._verifyAccess(document, userId, "Anda tidak memiliki izin menghapus dokumen ini.");
 
     // 1. Break the circular reference first (currentVersionId to null)
-    // This is necessary because of the one-to-one relation in schema.prisma 
+    // This is necessary because of the one-to-one relation in schema.prisma
     // that doesn't easily cascade if currentVersionId is pointing to a version we're about to delete.
     await this.documentRepository.update(documentId, { currentVersionId: null });
 
-    // 2. Get ALL version URLs for physical deletion from storage (Supabase)
+    // 2. Get ALL version URLs for physical deletion from storage
     const allVersions = await this.versionRepository.findUrlsByDocumentId(document.id);
     for (const version of allVersions) {
       if (version.url) {
@@ -215,6 +215,25 @@ export class DocumentService extends BaseDocumentService {
     // 3. Delete Document record from DB
     // (This will cascade delete all versions, signatures, etc. in DB based on schema.prisma)
     await this.documentRepository.deleteById(document.id);
+
+    // [FIX SECURITY-L5] Audit log untuk operasi destructive — DELETE_DOCUMENT.
+    // Best-effort: kegagalan logging tidak mempengaruhi response (cegah info
+    // disclosure & double-error). `auditService` dipasang lewat DI (FIX #49)
+    // — bila absent (env minimal/test) cukup di-skip.
+    if (this.auditService) {
+      try {
+        await this.auditService.log(
+          "DELETE_DOCUMENT",
+          userId,
+          documentId,
+          `Menghapus dokumen "${document.title}" beserta seluruh riwayat versi.`,
+          req
+        );
+      } catch (err) {
+        console.warn("[deleteDocument] audit log gagal:", err?.message);
+      }
+    }
+
     return { message: "Dokumen dan semua riwayatnya berhasil dihapus." };
   }
 
@@ -222,7 +241,7 @@ export class DocumentService extends BaseDocumentService {
    * Menghapus versi spesifik dari dokumen personal.
    * Tidak boleh menghapus versi aktif (currentVersion) atau versi terakhir.
    */
-  async deleteVersion(documentId, versionId, userId) {
+  async deleteVersion(documentId, versionId, userId, req = null) {
     const document = await this.getDocumentById(documentId, userId);
     await this._verifyAccess(document, userId, "Anda tidak memiliki izin menghapus versi ini.");
 
@@ -257,6 +276,22 @@ export class DocumentService extends BaseDocumentService {
     }
 
     await this.versionRepository.deleteById(versionId);
+
+    // [FIX SECURITY-L5] Audit log untuk operasi destructive — DELETE_VERSION.
+    // Best-effort agar kegagalan logging tidak rollback delete versi.
+    if (this.auditService) {
+      try {
+        await this.auditService.log(
+          "DELETE_VERSION",
+          userId,
+          documentId,
+          `Menghapus versi ${versionId} dari dokumen "${document.title}".`,
+          req
+        );
+      } catch (err) {
+        console.warn("[deleteVersion] audit log gagal:", err?.message);
+      }
+    }
 
     return { message: "Versi dokumen berhasil dihapus." };
   }

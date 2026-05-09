@@ -50,13 +50,19 @@ export class GroupDocumentService extends BaseDocumentService {
    */
   async createGroupDocument(userId, groupId, file, title, signerUserIds) {
     const { hash, filePath } = await this._processDocumentUpload(userId, file);
-    
+
+    // [FIX SECURITY-L10] Pre-check sebagai fast-path UX agar bisa kasih pesan
+    // error spesifik (AlreadyExists / DuplicateTitle) sebelum transaksi DB.
+    // Pengecekan transaksional final ada di repo `createGroupDocument` (race-safe).
+    // Pre-check di sini bisa rusak oleh race window (req concurrent), tapi repo
+    // akan tetap menolak — pre-check hanya menghemat round-trip pada happy-path.
+
     // Cek duplikasi hash di grup
-    const existingFileInGroup = await this.versionRepository.findFirst({  
+    const existingFileInGroup = await this.versionRepository.findFirst({
       where: { hash, document: { groupId } },
     });
     if (existingFileInGroup) {
-      await this.fileStorage.deleteFile(filePath);
+      await this._safeDeleteUploadedFile(filePath);
       throw DocumentError.AlreadyExists();
     }
 
@@ -65,11 +71,26 @@ export class GroupDocumentService extends BaseDocumentService {
       where: { groupId, title },
     });
     if (existingTitleInGroup) {
-      await this.fileStorage.deleteFile(filePath);
+      await this._safeDeleteUploadedFile(filePath);
       throw DocumentError.DuplicateTitle(title);
     }
 
-    const newDoc = await this.documentRepository.createGroupDocument(userId, groupId, title, filePath, hash, signerUserIds);
+    let newDoc;
+    try {
+      newDoc = await this.documentRepository.createGroupDocument(
+        userId,
+        groupId,
+        title,
+        filePath,
+        hash,
+        signerUserIds
+      );
+    } catch (err) {
+      // [FIX SECURITY-L10] Bila transactional dedup di repo menolak (race window),
+      // file fisik sudah ter-upload ke B2 — bersihkan supaya tidak orphan.
+      await this._safeDeleteUploadedFile(filePath);
+      throw err;
+    }
 
     // Notifikasi & Realtime
     if (signerUserIds?.length > 0) {
@@ -295,8 +316,26 @@ export class GroupDocumentService extends BaseDocumentService {
     // Gunakan update aman agar tidak crash jika record sedang bertransisi
     await this.documentRepository.update(documentId, { currentVersionId: null });
 
-    // 3. Cleanup storage fisik (diluar transaksi agar tidak lambat)
-    await Promise.all(allVersions.map(v => v.url && this.fileStorage.deleteFile(v.url)));
+    // 3. Cleanup storage fisik (diluar transaksi agar tidak lambat).
+    // [FIX SECURITY-L11] Pakai Promise.allSettled — Promise.all reject pada error
+    // pertama menyisakan file lain yang sudah di-resolve atau yang belum jalan
+    // (orphan B2 storage). allSettled memastikan SEMUA versi dicoba dihapus
+    // walau ada yang gagal. Error individual cuma di-log; eksekusi delete DB
+    // tetap lanjut karena cleanup fisik bersifat best-effort (consistent
+    // dengan pattern di deleteDocument & deleteVersion).
+    const cleanupResults = await Promise.allSettled(
+      allVersions.map((v) =>
+        v.url ? this.fileStorage.deleteFile(v.url) : Promise.resolve()
+      )
+    );
+    cleanupResults.forEach((r, idx) => {
+      if (r.status === "rejected") {
+        console.warn(
+          `[deleteGroupDocument] Gagal hapus file fisik ${allVersions[idx]?.url}:`,
+          r.reason?.message || r.reason
+        );
+      }
+    });
 
     // 4. Hapus record dokumen utama
     // Cascade delete akan menangani Record Version, Signers, Signatures dll di DB

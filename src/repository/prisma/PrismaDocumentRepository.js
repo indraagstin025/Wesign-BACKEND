@@ -241,9 +241,35 @@ export class PrismaDocumentRepository {
   /**
    * @description Membuat Dokumen Grup + Versi + Daftar Penanda Tangan (Transaction).
    * Ini adalah inti inisialisasi Group Signing. Status otomatis jadi PENDING jika ada signer.
+   *
+   * [FIX SECURITY-L10] Cek duplikasi hash & judul dilakukan DI DALAM transaksi
+   * (race-safe). Pre-check di service layer (`groupDocumentService.createGroupDocument`)
+   * tetap dipertahankan sebagai fast-path/UX, namun pengecekan transactional di
+   * sini memutus race window antara cek dengan create — sama dengan pattern
+   * `createWithFirstVersion` (FIX #43).
    */
   async createGroupDocument(userId, groupId, title, url, hash, signerUserIds) {
     return this.prisma.$transaction(async (tx) => {
+      // [FIX SECURITY-L10] Race-safe dedup hash di scope grup. Dokumen grup
+      // diidentifikasi via `document.groupId`. Hash same di grup yg sama => reject.
+      const dupHash = await tx.documentVersion.findFirst({
+        where: {
+          hash,
+          document: { groupId },
+        },
+      });
+      if (dupHash) {
+        throw DocumentError.AlreadyExists();
+      }
+
+      // [FIX SECURITY-L10] Race-safe dedup judul di scope grup.
+      const dupTitle = await tx.document.findFirst({
+        where: { groupId, title },
+      });
+      if (dupTitle) {
+        throw DocumentError.DuplicateTitle(title);
+      }
+
       const initialStatus = signerUserIds && signerUserIds.length > 0 ? "pending" : "draft";
 
       const document = await tx.document.create({

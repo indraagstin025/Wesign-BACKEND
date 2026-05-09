@@ -118,7 +118,8 @@ export const createDocumentController = (documentService /* , _signatureReposito
       assertUuid(documentId, "documentId");
       const userId = req.user?.id;
 
-      await documentService.deleteDocument(documentId, userId);
+      // [FIX SECURITY-L5] Pass `req` untuk audit log (IP/UserAgent).
+      await documentService.deleteDocument(documentId, userId, req);
 
       return sendSuccess(res, "Dokumen dan riwayatnya berhasil dihapus.");
     }),
@@ -164,7 +165,8 @@ export const createDocumentController = (documentService /* , _signatureReposito
       assertUuid(versionId, "versionId");
       const userId = req.user?.id;
 
-      await documentService.deleteVersion(documentId, versionId, userId);
+      // [FIX SECURITY-L5] Pass `req` untuk audit log (IP/UserAgent).
+      await documentService.deleteVersion(documentId, versionId, userId, req);
 
       return sendSuccess(res, "Versi dokumen berhasil dihapus.");
     }),
