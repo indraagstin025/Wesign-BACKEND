@@ -125,6 +125,41 @@ export class GroupDocumentService extends BaseDocumentService {
     const currentDocCount = await this.documentRepository.countByGroupId(groupId);
     if (currentDocCount >= maxFiles) throw CommonError.Forbidden("Kapasitas grup penuh.");
 
+    // [FIX SECURITY-M8] Dedup hash & title di scope grup tujuan SEBELUM move.
+    // `assignDocumentToGroup` adalah pintu masuk kedua ke bucket Group selain
+    // `createGroupDocument`. Tanpa cek ini, user bisa "menyelundupkan" dokumen
+    // dengan judul/hash yang bentrok ke grup, bypassing dedup ketat di
+    // `createGroupDocument` (pre-check + race-safe transaction).
+    //
+    // Hash check: bandingkan hash currentVersion dokumen ini dengan version
+    // mana pun di dokumen lain yang sudah ada di grup tujuan. Pola query
+    // sama dengan `createGroupDocument` line 61-63 & race-safe di
+    // `PrismaDocumentRepository.createGroupDocument` (FIX SECURITY-L10).
+    //
+    // Title check: bandingkan title dokumen ini dengan dokumen lain di grup
+    // tujuan. Pola sama dengan `createGroupDocument` line 70-72.
+    //
+    // `NOT: { id: documentId }` defensive untuk kasus edge di mana dokumen
+    // sudah berstatus DRAFT tapi groupId tidak null (mis. data corrupt) —
+    // tidak boleh self-bentrok dengan diri sendiri.
+    const currentVersion = document.currentVersionId
+      ? await this.versionRepository.findByIdSimple(document.currentVersionId)
+      : null;
+    if (currentVersion?.hash) {
+      const existingFileInGroup = await this.versionRepository.findFirst({
+        where: {
+          hash: currentVersion.hash,
+          document: { groupId, NOT: { id: documentId } },
+        },
+      });
+      if (existingFileInGroup) throw DocumentError.AlreadyExists();
+    }
+
+    const existingTitleInGroup = await this.documentRepository.findFirst({
+      where: { groupId, title: document.title, NOT: { id: documentId } },
+    });
+    if (existingTitleInGroup) throw DocumentError.DuplicateTitle(document.title);
+
     const dataToUpdate = { groupId, status: signerUserIds.length > 0 ? DOCUMENT_STATUS.PENDING : DOCUMENT_STATUS.DRAFT };
 
     if (signerUserIds.length > 0) {

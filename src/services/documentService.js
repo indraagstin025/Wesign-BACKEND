@@ -173,13 +173,30 @@ export class DocumentService extends BaseDocumentService {
 
   /**
    * Menghapus dokumen personal beserta seluruh riwayatnya.
+   *
+   * [FIX SECURITY-M7] Strict-auth: HANYA pemilik dokumen yang boleh menghapus.
+   * Sebelumnya pakai `_verifyAccess` (read-permission) yang permissive — lolos
+   * untuk personal signer, group signer, package signer/owner, bahkan admin
+   * grup. Untuk operasi destructive seperti delete, hanya owner yang boleh.
+   * Pola sama dengan `groupDocumentService.deleteGroupDocument` (FIX SECURITY)
+   * dan `packageService.deletePackage` (FIX SECURITY-M6) yang sudah dihardening
+   * sebelumnya.
+   *
+   * Catatan: walaupun `findByIdSimple` saat ini mengembalikan dokumen tanpa
+   * relasi `signerRequests`/`versions.signaturesPersonal`/`packages` sehingga
+   * secara de-facto cek di `_verifyAccess` jatuh ke cabang owner-only, ini
+   * adalah kebetulan implementasi. Bila kelak `findByIdSimple` ditambah
+   * include relasi tersebut (untuk performance/feature), pengecekan delete
+   * akan diam-diam jadi permissive. Cek eksplisit di sini = defense-in-depth.
    */
   async deleteDocument(documentId, userId, req = null) {
     const document = await this.documentRepository.findByIdSimple(documentId);
     if (!document) throw DocumentError.NotFound("Dokumen tidak ditemukan.");
 
-    // Menggunakan _verifyAccess dari Base Class
-    await this._verifyAccess(document, userId, "Anda tidak memiliki izin menghapus dokumen ini.");
+    // [FIX SECURITY-M7] Strict-auth: hanya owner yang boleh hapus dokumen personal.
+    if (String(document.userId) !== String(userId)) {
+      throw DocumentError.Forbidden("Hanya pemilik dokumen yang dapat menghapus dokumen ini.");
+    }
 
     // 1. Break the circular reference first (currentVersionId to null)
     // This is necessary because of the one-to-one relation in schema.prisma
