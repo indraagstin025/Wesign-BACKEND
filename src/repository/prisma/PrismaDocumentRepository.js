@@ -25,29 +25,45 @@ export class PrismaDocumentRepository {
    */
   async createWithFirstVersion(userId, title, url, hash, type = "General") {
     return this.prisma.$transaction(async (tx) => {
-      // [FIX #43] Race-safe dedup hash. Scope identik dengan
-      // `findByUserAndHash` di `PrismaVersionRepository`: dokumen personal
-      // user yang bukan `PackageItem`.
-      const dupHash = await tx.documentVersion.findFirst({
-        where: {
-          hash,
-          document: {
+      // Dedup hash & judul HANYA berlaku saat membuat dokumen di lingkup
+      // Personal (type !== 'PackageItem'). Untuk `PackageItem` yang dibuat
+      // dari `packageService.createPackageMultiUpload`, dedup-nya:
+      //   - in-batch: ditangani per request oleh service (cek name+size).
+      //   - cross-package: TIDAK di-blok (file yang sama boleh muncul di
+      //     beberapa paket berbeda).
+      // Tanpa guard `type !== "PackageItem"` di sini, upload paket akan
+      // ter-blok `DOCUMENT_ALREADY_EXISTS` / `DOCUMENT_TITLE_EXISTS` oleh
+      // dokumen yang sudah ada di bucket Personal milik user yang sama.
+      if (type !== "PackageItem") {
+        // [FIX #43] Race-safe dedup hash. Scope identik dengan
+        // `findByUserAndHash` di `PrismaVersionRepository`: dokumen personal
+        // user yang bukan `PackageItem`.
+        const dupHash = await tx.documentVersion.findFirst({
+          where: {
+            hash,
+            document: {
+              userId,
+              groupId: null,
+              type: { not: "PackageItem" },
+            },
+          },
+        });
+        if (dupHash) {
+          throw DocumentError.AlreadyExists();
+        }
+
+        // [FIX #43] Race-safe dedup judul, di-scoped ke lingkup Personal.
+        const dupTitle = await tx.document.findFirst({
+          where: {
             userId,
+            title,
             groupId: null,
             type: { not: "PackageItem" },
           },
-        },
-      });
-      if (dupHash) {
-        throw DocumentError.AlreadyExists();
-      }
-
-      // [FIX #43] Race-safe dedup judul.
-      const dupTitle = await tx.document.findFirst({
-        where: { userId, title, groupId: null },
-      });
-      if (dupTitle) {
-        throw DocumentError.DuplicateTitle(title);
+        });
+        if (dupTitle) {
+          throw DocumentError.DuplicateTitle(title);
+        }
       }
 
       const initialStatus = type === "General" ? "pending" : "draft";
