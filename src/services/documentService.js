@@ -83,8 +83,18 @@ export class DocumentService extends BaseDocumentService {
       throw DocumentError.AlreadyExists();
     }
 
+    // Title duplicate check di-scoped ke lingkup Personal saja:
+    // groupId IS NULL (bukan dokumen grup) DAN type !== 'PackageItem' (bukan
+    // item paket — yang juga punya groupId IS NULL). Tanpa filter type ini,
+    // upload Personal akan ter-blok DOCUMENT_TITLE_EXISTS oleh dokumen yang
+    // sebenarnya milik bucket Package.
     const existingTitleDoc = await this.documentRepository.findFirst({
-      where: { userId, title, groupId: null },
+      where: {
+        userId,
+        title,
+        groupId: null,
+        type: { not: DOCUMENT_TYPES.PACKAGE_ITEM },
+      },
     });
     if (existingTitleDoc) {
       await this._safeDeleteUploadedFile(filePath);
@@ -149,8 +159,17 @@ export class DocumentService extends BaseDocumentService {
     const dataToUpdate = {};
 
     if (updates?.title) {
+      // Lihat catatan di `createDocument`: title check harus di-scoped ke
+      // lingkup Personal (bukan PackageItem) supaya rename tidak ter-blok
+      // oleh judul item paket milik user yang sama.
       const existingTitleDoc = await this.documentRepository.findFirst({
-        where: { userId, title: updates.title, groupId: null, NOT: { id: documentId } },
+        where: {
+          userId,
+          title: updates.title,
+          groupId: null,
+          type: { not: DOCUMENT_TYPES.PACKAGE_ITEM },
+          NOT: { id: documentId },
+        },
       });
       if (existingTitleDoc) throw DocumentError.DuplicateTitle(updates.title);
       dataToUpdate.title = updates.title;
