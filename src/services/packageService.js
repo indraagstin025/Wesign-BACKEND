@@ -360,10 +360,22 @@ export class PackageService extends BaseDocumentService {
           // 1. Break circular dependency first
           await this.documentRepository.update(docId, { currentVersionId: null });
 
-          // 2. Clear ALL physical files from all versions of this document
+          // 2. Clear ALL physical files from all versions of this document.
+          //
+          // [FIX SECURITY-M9] Pakai `_safeDeleteUploadedFile` (best-effort)
+          // alih-alih `fileStorage.deleteFile` mentah. Sebelumnya satu delete
+          // gagal (throw) menyebabkan:
+          //   1. Sisa file di-skip → orphan storage di B2.
+          //   2. `documentRepository.deleteById(docId)` di bawah TIDAK terpanggil
+          //      karena outer catch hanya log warning, tapi loop sudah keluar.
+          //      Akibatnya record dokumen tinggal dengan `currentVersionId: null`
+          //      (broken state) sambil sebagian file masih ada di B2.
+          // Pattern ini konsisten dengan `documentService.deleteDocument` &
+          // `groupDocumentService.deleteGroupDocument` yang sudah
+          // best-effort cleanup file fisik per versi.
           const allVersions = await this.versionRepository.findUrlsByDocumentId(docId);
           for (const v of allVersions) {
-            if (v.url) await this.fileStorage.deleteFile(v.url);
+            if (v.url) await this._safeDeleteUploadedFile(v.url);
           }
 
           // 3. Delete document record (cascade will handle signatures, requests, etc.)
