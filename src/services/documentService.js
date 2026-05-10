@@ -43,9 +43,14 @@ export class DocumentService extends BaseDocumentService {
       throw DocumentError.AlreadyExists();
     }
 
-    // 3. Cek duplikasi judul
+    // 3. Cek duplikasi judul (lingkup Personal saja: bukan grup, bukan PackageItem)
     const existingTitleDoc = await this.documentRepository.findFirst({
-      where: { userId, title, groupId: null },
+      where: {
+        userId,
+        title,
+        groupId: null,
+        type: { not: DOCUMENT_TYPES.PACKAGE_ITEM },
+      },
     });
     if (existingTitleDoc) {
       await this.fileStorage.deleteFile(filePath);
@@ -82,7 +87,13 @@ export class DocumentService extends BaseDocumentService {
 
     if (updates?.title) {
       const existingTitleDoc = await this.documentRepository.findFirst({
-        where: { userId, title: updates.title, groupId: null, NOT: { id: documentId } },
+        where: {
+          userId,
+          title: updates.title,
+          groupId: null,
+          type: { not: DOCUMENT_TYPES.PACKAGE_ITEM },
+          NOT: { id: documentId },
+        },
       });
       if (existingTitleDoc) throw DocumentError.DuplicateTitle(updates.title);
       dataToUpdate.title = updates.title;
