@@ -11,6 +11,7 @@
 import { jest } from "@jest/globals";
 import { createDocumentController } from "../../src/controllers/documentController.js";
 import CommonError from "../../src/errors/CommonError.js";
+import { USER_ALLOWED_DOCUMENT_TYPES } from "../../src/config/constants.js";
 
 // UUID dummy yang valid (lolos `assertUuid`).
 const DOC_ID = "11111111-1111-4111-8111-111111111111";
@@ -138,6 +139,25 @@ describe("DocumentController", () => {
       await runHandler(controller.getAllDocuments, req, makeRes());
 
       expect(documentService.getAllDocuments).toHaveBeenCalledWith("u-1", "", 1, 10, "");
+    });
+  });
+
+  describe("getDocumentTypes", () => {
+    it("Return daftar tipe dokumen yang boleh dipilih user", async () => {
+      const res = makeRes();
+
+      await runHandler(
+        controller.getDocumentTypes,
+        { user: { id: "u-1" }, params: {}, query: {}, body: {} },
+        res
+      );
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: USER_ALLOWED_DOCUMENT_TYPES,
+        })
+      );
     });
   });
 

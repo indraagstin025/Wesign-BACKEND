@@ -181,5 +181,38 @@ export const createGroupController = (groupService) => {
 
       return sendSuccess(res, "Anggota berhasil dikeluarkan dari grup.");
     }),
+
+    /**
+     * @description Mengambil dokumen grup dengan server-side pagination.
+     * @route GET /api/groups/:groupId/documents?page=1&limit=10&search=&status=
+     */
+    getGroupDocuments: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 5;
+      const search = req.query.search || null;
+      const status = req.query.status || null;
+      const sortBy = req.query.sortBy || 'newest';
+
+      const result = await groupService.getGroupDocuments(groupId, userId, { page, limit, search, status, sortBy });
+
+      // Normalisasi profilePictureUrl untuk signer
+      if (result.data) {
+        result.data = result.data.map(doc => {
+          if (doc.signerRequests) {
+            doc.signerRequests = doc.signerRequests.map(req => {
+              if (req.user) {
+                req.user.profilePictureUrl = formatAvatarUrl(req.user.profilePictureUrl);
+              }
+              return req;
+            });
+          }
+          return doc;
+        });
+      }
+
+      return sendSuccess(res, "Dokumen grup berhasil diambil.", result);
+    }),
   };
 };

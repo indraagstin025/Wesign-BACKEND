@@ -1,6 +1,12 @@
 import { VersionRepository } from "../interface/VersionRepository.js";
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
+import {
+  DocumentScope,
+  scopeFromDocument,
+  scopeToVersionData,
+  scopeToWhere,
+} from "../../domain/DocumentScope.js";
 
 /**
  * @description Implementasi Repository untuk model 'DocumentVersion' menggunakan Prisma.
@@ -14,26 +20,54 @@ export class PrismaVersionRepository extends VersionRepository {
 
   async create(data) {
     try {
+      const document = await this.prisma.document.findUnique({
+        where: { id: data.documentId },
+        select: {
+          userId: true,
+          groupId: true,
+          type: true,
+        },
+      });
+      if (!document) {
+        throw DocumentError.NotFound(data.documentId);
+      }
+
+      const scope = scopeFromDocument(document);
+
       return await this.prisma.documentVersion.create({
         data: {
           documentId: data.documentId,
           userId: data.userId,
+          ...scopeToVersionData(scope, document.userId),
           url: data.url,
           hash: data.hash,
           signedFileHash: data.signedFileHash || null,
         },
       });
     } catch (err) {
-      // [FIX #32] Sebelumnya: catch P2002 -> findFirst -> return existing diam-diam.
-      // Itu menyembunyikan bug race / replay: caller mengira berhasil membuat versi
-      // baru, padahal mendapat versi lama. Sekarang lempar error eksplisit
-      // (`DOCUMENT_VERSION_ALREADY_EXISTS`, 409) supaya caller bisa mengambil
-      // keputusan yang benar (re-fetch / surface ke user / abort transaksi).
       if (err.code === "P2002") {
-        throw DocumentError.DuplicateVersion(data.documentId, data.hash);
+        this._throwDomainDuplicateError(err, data);
       }
+      if (err instanceof DocumentError) throw err;
       throw CommonError.DatabaseError(`Gagal membuat versi baru: ${err.message}`);
     }
+  }
+
+  _throwDomainDuplicateError(err, data) {
+    const target = Array.isArray(err.meta?.target)
+      ? err.meta.target.join(",")
+      : String(err.meta?.target || err.message || "");
+
+    if (
+      target.includes("document_versions_personal_hash_unique") ||
+      target.includes("document_versions_group_hash_unique") ||
+      target.includes("scope_user_id") ||
+      target.includes("scope_group_id")
+    ) {
+      throw DocumentError.AlreadyExists();
+    }
+
+    throw DocumentError.DuplicateVersion(data.documentId, data.hash);
   }
 
   /**
@@ -45,11 +79,7 @@ export class PrismaVersionRepository extends VersionRepository {
       return await this.prisma.documentVersion.findFirst({
         where: {
           hash: hash,
-          document: {
-            userId: userId,
-            groupId: null,              // Bukan dokumen grup
-            type: { not: "PackageItem" }, // Bukan dokumen dalam paket
-          },
+          document: scopeToWhere(DocumentScope.personal(userId)),
         },
         include: { document: true },
       });
@@ -58,17 +88,19 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
-  /**
-   * Mencari satu versi dokumen berdasarkan kriteria kustom.
-   * Digunakan oleh GroupDocumentService untuk cek duplikasi hash per grup.
-   * @param {object} query - Objek query Prisma findFirst (misal: { where: { ... } }).
-   * @returns {Promise<object|null>}
-   */
-  async findFirst(query) {
+  async findGroupByHash(groupId, hash, { excludeDocumentId = null } = {}) {
     try {
-      return await this.prisma.documentVersion.findFirst(query);
+      return await this.prisma.documentVersion.findFirst({
+        where: {
+          hash,
+          document: {
+            ...scopeToWhere(DocumentScope.group(groupId)),
+            ...(excludeDocumentId ? { NOT: { id: excludeDocumentId } } : {}),
+          },
+        },
+      });
     } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mencari versi dokumen: ${err.message}`);
+      throw CommonError.DatabaseError(`Gagal mencari versi dokumen grup berdasarkan hash: ${err.message}`);
     }
   }
 
@@ -127,7 +159,7 @@ export class PrismaVersionRepository extends VersionRepository {
    * @param {string} versionId
    * @returns {Promise<{id: string, documentId: string, url: string, hash: string, createdAt: Date}|null>}
    */
-  async findByIdSimple(versionId) {
+  async findMetadataById(versionId) {
     try {
       return await this.prisma.documentVersion.findUnique({
         where: { id: versionId },
@@ -143,6 +175,41 @@ export class PrismaVersionRepository extends VersionRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil versi dokumen (simple): ${err.message}`);
+    }
+  }
+
+  async findByIdSimple(versionId) {
+    return this.findMetadataById(versionId);
+  }
+
+  /**
+   * [QP-6] Light variant untuk history view — hanya metadata per versi.
+   * Dipakai oleh `getDocumentHistory`. User hanya butuh list versi (tanggal,
+   * nomor, siapa upload). Tidak perlu fetch signatures/packages per versi.
+   *
+   * Sebelumnya `findAllByDocumentId` di-pakai untuk history tapi include
+   * semua relasi (signaturesPersonal, signaturesGroup, packages) — over-fetch
+   * untuk 10 versi × 5 signatures = 50+ rows JOIN yang tidak perlu.
+   *
+   * @param {string} documentId
+   * @returns {Promise<Array<{id, createdAt, url, hash, userId, signedFileHash}>>}
+   */
+  async findHistoryByDocumentId(documentId) {
+    try {
+      return await this.prisma.documentVersion.findMany({
+        where: { documentId },
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          createdAt: true,
+          url: true,
+          hash: true,
+          userId: true,
+          signedFileHash: true,
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil history versi dokumen: ${err.message}`);
     }
   }
 
@@ -178,11 +245,11 @@ export class PrismaVersionRepository extends VersionRepository {
    * @param {string} documentId
    * @returns {Promise<Array<{id: string, url: string, createdAt: Date}>>}
    */
-  async findAllIdsByDocumentId(documentId) {
+  async findRollbackCandidatesByDocumentId(documentId) {
     try {
       return await this.prisma.documentVersion.findMany({
         where: { documentId },
-        orderBy: { createdAt: "asc" }, // ascending agar V1 selalu di index 0
+        orderBy: { createdAt: "asc" },
         select: {
           id: true,
           url: true,
@@ -194,13 +261,17 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 
+  async findAllIdsByDocumentId(documentId) {
+    return this.findRollbackCandidatesByDocumentId(documentId);
+  }
+
   /**
    * Mengambil HANYA field URL dari semua versi dokumen.
    * Sangat optimal untuk keperluan penghapusan massal file fisik.
    * @param {string} documentId 
    * @returns {Promise<Array<{url: string}>>}
    */
-  async findUrlsByDocumentId(documentId) {
+  async findStorageUrlsByDocumentId(documentId) {
     try {
       return await this.prisma.documentVersion.findMany({
         where: { documentId },
@@ -209,6 +280,10 @@ export class PrismaVersionRepository extends VersionRepository {
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil URL versi dokumen: ${err.message}`);
     }
+  }
+
+  async findUrlsByDocumentId(documentId) {
+    return this.findStorageUrlsByDocumentId(documentId);
   }
 
   async update(versionId, data) {
@@ -248,7 +323,6 @@ export class PrismaVersionRepository extends VersionRepository {
         where: { id: versionId },
       });
     } catch (err) {
-      // P2025 = "Record to delete does not exist."
       if (err?.code === "P2025") {
         throw CommonError.NotFound("Versi dokumen tidak ditemukan.");
       }

@@ -1,0 +1,412 @@
+import DocumentError from "../../errors/DocumentError.js";
+import CommonError from "../../errors/CommonError.js";
+import {
+  DOCUMENT_STATUS,
+  DOCUMENT_TYPES,
+  USER_ALLOWED_DOCUMENT_TYPES,
+  SIGNED_URL_TTL_SECONDS,
+} from "../../config/constants.js";
+
+import { sanitizeFilename } from "../../utils/fileUtils.js";
+import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
+import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeline.js";
+import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
+import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
+
+/**
+ * Service untuk memproses operasional dokumen personal/umum.
+ * Fokus pada manajemen siklus hidup dokumen dari sisi unggah hingga penyelesaian.
+ */
+export class DocumentUseCases {
+  /**
+   * @param {object} documentRepository
+   * @param {object} versionRepository
+   * @param {object} signatureRepository
+   * @param {object} fileStorage
+   * @param {object} userService
+   * @param {object} [groupMemberRepository] - Optional. Diperlukan agar `_verifyAccess`
+   *   bisa mengevaluasi cabang admin grup untuk dokumen bertipe `Group`.
+   * @param {object} [auditService] - Optional. Untuk mencatat aksi penting (rollback dll).
+   * @param {object} [io] - Optional. Socket.io instance. Bila tersedia, service akan
+   *   memancarkan event realtime ke room grup pada flow yang menyentuh dokumen grup
+   *   (mis. `useOldVersion` rollback). [FIX #57] Sebelumnya emit dilakukan di controller
+   *   (inkonsisten dengan flow group yang sudah emit di service). Disatukan di service.
+   */
+  constructor({
+    documentRepository,
+    versionRepository,
+    signatureRepository,
+    fileStorage,
+    userService,
+    groupMemberRepository = null,
+    auditService = null,
+    io = null,
+    uploadPipeline = null,
+    storageCleaner = null,
+    accessGuard = null,
+    realtimeEmitter = null,
+  } = {}) {
+    this.documentRepository = documentRepository;
+    this.versionRepository = versionRepository;
+    this.signatureRepository = signatureRepository;
+    this.fileStorage = fileStorage;
+    this.userService = userService;
+    this.groupMemberRepository = groupMemberRepository;
+    this.auditService = auditService;
+    this.uploadPipeline = uploadPipeline || new FileUploadPipeline({ fileStorage });
+    this.storageCleaner = storageCleaner || new StorageCleaner({ fileStorage });
+    this.accessGuard = accessGuard || new DocumentAccessGuard({ groupMemberRepository });
+    this.realtimeEmitter = realtimeEmitter || new RealtimeEmitter({ io });
+  }
+
+  async _processDocumentUpload(userId, file) {
+    return this.uploadPipeline.upload(userId, file);
+  }
+
+  async _safeDeleteUploadedFile(filePath) {
+    return this.storageCleaner.safeDelete(filePath);
+  }
+
+  async _verifyAccess(document, userId, errorMessage) {
+    return this.accessGuard.verifyAccess(document, userId, errorMessage);
+  }
+
+  _emitToGroup(groupId, event, data) {
+    this.realtimeEmitter.emitToGroup(groupId, event, data);
+  }
+
+  /**
+   * Membuat dokumen baru (Personal).
+   * Menggunakan pipeline _processDocumentUpload dari Base Class.
+   */
+  async createDocument(userId, file, title, manualType) {
+    const { hash, filePath } = await this._processDocumentUpload(userId, file);
+
+    const existingVersion = await this.versionRepository.findByUserAndHash(userId, hash);
+    if (existingVersion) {
+      await this._safeDeleteUploadedFile(filePath);
+      throw DocumentError.AlreadyExists();
+    }
+
+    const existingTitleDoc = await this.documentRepository.findPersonalByTitle(userId, title);
+    if (existingTitleDoc) {
+      await this._safeDeleteUploadedFile(filePath);
+      throw DocumentError.DuplicateTitle(title);
+    }
+
+    const finalType = manualType || DOCUMENT_TYPES.GENERAL;
+    try {
+      return await this.documentRepository.createWithFirstVersion(
+        userId,
+        title,
+        filePath,
+        hash,
+        finalType
+      );
+    } catch (err) {
+      await this._safeDeleteUploadedFile(filePath);
+      throw err;
+    }
+  }
+
+  /**
+   * Mengambil semua dokumen personal milik user.
+   */
+  async getAllDocuments(userId, search = "", page = 1, limit = 10, status = "") {
+    if (!userId) throw CommonError.BadRequest("ID user tidak ditemukan.");
+    return this.documentRepository.findAllByUserId(userId, search, page, limit, status);
+  }
+
+  /**
+   * Mengambil satu dokumen berdasarkan ID + cek akses user di service layer.
+   *
+   * [FIX #31, #45] Sebelumnya `documentRepository.findById` melakukan auth
+   * sendiri dan return `null` baik untuk "tidak ada" maupun "tidak berwenang"
+   * — caller tidak bisa membedakan, dan rule akses tersebar di repo + service
+   * (#45 dua sumber kebenaran). Sekarang:
+   *   - repo `findById` HANYA mengambil data
+   *   - service `getDocumentById` melempar `NotFound` (404) bila record tidak ada
+   *   - service `_verifyAccess` melempar `Forbidden` (403) bila user tidak berwenang
+   *
+   * Semua method `documentService` yang lewat `getDocumentById`
+   * (`updateDocument`, `getDocumentFileUrl`, `getVersionFileUrl`,
+   * `getDocumentFilePath`, `useOldVersion`, `deleteVersion`) ikut otomatis
+   * terlindungi oleh `_verifyAccess`.
+   */
+  async getDocumentById(documentId, userId) {
+    const document = await this.documentRepository.findById(documentId, userId);
+    if (!document) throw DocumentError.NotFound(documentId);
+    await this._verifyAccess(document, userId);
+    return document;
+  }
+
+  /**
+   * Update metadata dokumen (Judul/Tipe).
+   */
+  async updateDocument(documentId, userId, updates) {
+    const document = await this.getDocumentById(documentId, userId);
+    const dataToUpdate = {};
+
+    if (updates?.title) {
+      const existingTitleDoc = await this.documentRepository.findPersonalByTitle(
+        userId,
+        updates.title,
+        { excludeDocumentId: documentId }
+      );
+      if (existingTitleDoc) throw DocumentError.DuplicateTitle(updates.title);
+      dataToUpdate.title = updates.title;
+    }
+
+    if (updates?.type !== undefined) {
+      if (!USER_ALLOWED_DOCUMENT_TYPES.includes(updates.type)) {
+        throw CommonError.BadRequest(
+          `Tipe dokumen '${updates.type}' tidak diizinkan. Gunakan salah satu dari: ${USER_ALLOWED_DOCUMENT_TYPES.join(", ")}.`
+        );
+      }
+      dataToUpdate.type = updates.type;
+    }
+    if (!Object.keys(dataToUpdate).length) return document;
+
+    return this.documentRepository.update(documentId, dataToUpdate);
+  }
+
+  /**
+   * Menghapus dokumen personal beserta seluruh riwayatnya.
+   *
+   * [FIX SECURITY-M7] Strict-auth: HANYA pemilik dokumen yang boleh menghapus.
+   * Sebelumnya pakai `_verifyAccess` (read-permission) yang permissive — lolos
+   * untuk personal signer, group signer, package signer/owner, bahkan admin
+   * grup. Untuk operasi destructive seperti delete, hanya owner yang boleh.
+   * Pola sama dengan `groupDocumentService.deleteGroupDocument` (FIX SECURITY)
+   * dan `packageService.deletePackage` (FIX SECURITY-M6) yang sudah dihardening
+   * sebelumnya.
+   *
+   * Catatan: walaupun `findByIdSimple` saat ini mengembalikan dokumen tanpa
+   * relasi `signerRequests`/`versions.signaturesPersonal`/`packages` sehingga
+   * secara de-facto cek di `_verifyAccess` jatuh ke cabang owner-only, ini
+   * adalah kebetulan implementasi. Bila kelak `findByIdSimple` ditambah
+   * include relasi tersebut (untuk performance/feature), pengecekan delete
+   * akan diam-diam jadi permissive. Cek eksplisit di sini = defense-in-depth.
+   */
+  async deleteDocument(documentId, userId, req = null) {
+    const document = await this.documentRepository.findByIdSimple(documentId);
+    if (!document) throw DocumentError.NotFound("Dokumen tidak ditemukan.");
+
+    if (String(document.userId) !== String(userId)) {
+      throw DocumentError.Forbidden("Hanya pemilik dokumen yang dapat menghapus dokumen ini.");
+    }
+
+    await this.documentRepository.update(documentId, { currentVersionId: null });
+
+    const allVersions = await this.versionRepository.findStorageUrlsByDocumentId(document.id);
+    for (const version of allVersions) {
+      await this._safeDeleteUploadedFile(version.url);
+    }
+
+    await this.documentRepository.deleteById(document.id);
+
+    if (this.auditService) {
+      try {
+        await this.auditService.log(
+          "DELETE_DOCUMENT",
+          userId,
+          documentId,
+          `Menghapus dokumen "${document.title}" beserta seluruh riwayat versi.`,
+          req
+        );
+      } catch (err) {
+        console.warn("[deleteDocument] audit log gagal:", err?.message);
+      }
+    }
+
+    return { message: "Dokumen dan semua riwayatnya berhasil dihapus." };
+  }
+
+  /**
+   * Menghapus versi spesifik dari dokumen personal.
+   * Tidak boleh menghapus versi aktif (currentVersion) atau versi terakhir.
+   */
+  async deleteVersion(documentId, versionId, userId, req = null) {
+    const document = await this.getDocumentById(documentId, userId);
+    await this._verifyAccess(document, userId, "Anda tidak memiliki izin menghapus versi ini.");
+
+    const version = await this.versionRepository.findMetadataById(versionId);
+    if (!version || version.documentId !== documentId) {
+      throw DocumentError.InvalidVersion(versionId, documentId);
+    }
+
+    if (document.currentVersionId === versionId) {
+      throw DocumentError.DeleteActiveVersionFailed();
+    }
+    const totalVersions = await this.versionRepository.countByDocumentId(documentId);
+    if (totalVersions <= 1) {
+      throw CommonError.BadRequest(
+        "Tidak dapat menghapus versi terakhir. Hapus dokumen secara keseluruhan jika tidak diperlukan."
+      );
+    }
+
+    if (version.url) {
+      await this._safeDeleteUploadedFile(version.url);
+    }
+
+    await this.versionRepository.deleteById(versionId);
+
+    if (this.auditService) {
+      try {
+        await this.auditService.log(
+          "DELETE_VERSION",
+          userId,
+          documentId,
+          `Menghapus versi ${versionId} dari dokumen "${document.title}".`,
+          req
+        );
+      } catch (err) {
+        console.warn("[deleteVersion] audit log gagal:", err?.message);
+      }
+    }
+
+    return { message: "Versi dokumen berhasil dihapus." };
+  }
+
+  /**
+   * Mengambil riwayat versi lengkap dokumen.
+   */
+  async getDocumentHistory(documentId, userId) {
+    const document = await this.getDocumentById(documentId, userId);
+
+    // [QP-6] Pakai light variant — hanya metadata per versi, tanpa signatures/packages.
+    const history = await this.versionRepository.findHistoryByDocumentId(document.id);
+
+    const sortedAsc = [...history].sort(
+      (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
+    );
+    const numberById = new Map();
+    sortedAsc.forEach((v, idx) => numberById.set(v.id, idx + 1));
+
+    return history.map((v) => ({
+      ...v,
+      versionNumber: numberById.get(v.id),
+    }));
+  }
+
+  /**
+   * Rollback ke versi asal (Personal).
+   */
+  async useOldVersion(documentId, versionId, userId, req = null) {
+    const document = await this.getDocumentById(documentId, userId);
+    await this._verifyAccess(document, userId, "Anda tidak memiliki akses membatalkan dokumen ini.");
+
+    const allVersions = await this.versionRepository.findRollbackCandidatesByDocumentId(documentId);
+
+    if (allVersions.length === 0 || allVersions[0].id !== versionId) {
+      throw CommonError.BadRequest("Hanya dapat melakukan rollback ke versi Asli (V1).");
+    }
+
+    const v1 = allVersions[0];
+    const versionsToRemove = allVersions.slice(1);
+    const removedVersionIds = versionsToRemove.map((v) => v.id);
+
+    const updatedDoc = await this.documentRepository.update(documentId, {
+      currentVersionId: v1.id,
+      status: DOCUMENT_STATUS.PENDING,
+      signedFileUrl: null,
+    });
+
+    for (const v of versionsToRemove) {
+      if (this.signatureRepository?.deleteBySignerAndVersion) {
+        try {
+          await this.signatureRepository.deleteBySignerAndVersion(null, v.id);
+        } catch (err) {
+          console.warn(
+            `[Warning] Gagal cleanup signaturePersonal untuk versi ${v.id}:`,
+            err.message
+          );
+        }
+      }
+    }
+
+    await this.versionRepository.deleteManyByIds(removedVersionIds);
+
+    for (const v of versionsToRemove) {
+      await this._safeDeleteUploadedFile(v.url);
+    }
+
+    if (this.auditService) {
+      try {
+        await this.auditService.log(
+          "ROLLBACK_DOCUMENT_VERSION",
+          userId,
+          documentId,
+          `Rollback dokumen "${document.title || documentId}" ke versi asli (V1). ` +
+          `${removedVersionIds.length} versi turunan dihapus.`,
+          req
+        );
+      } catch (err) {
+        console.warn(`[Warning] Gagal mencatat audit ROLLBACK_DOCUMENT_VERSION:`, err.message);
+      }
+    }
+
+    if (updatedDoc.groupId) {
+      this._emitToGroup(updatedDoc.groupId, "group_document_update", {
+        action: "rollback_version",
+        documentId: updatedDoc.id,
+        message: `Dokumen "${document.title || updatedDoc.id}" dikembalikan ke versi V1.`,
+        actorId: userId,
+      });
+    }
+
+    return updatedDoc;
+  }
+
+  /**
+   * Mendapatkan Signed URL untuk view/download dokumen.
+   */
+  async getDocumentFileUrl(documentId, userId, isDownload = false) {
+    const document = await this.getDocumentById(documentId, userId);
+    if (!document.currentVersionId || !document.currentVersion) {
+      throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+    }
+
+    const customFilename = isDownload ? sanitizeFilename(document.title) : null;
+    return this.fileStorage.getSignedUrl(
+      document.currentVersion.url,
+      SIGNED_URL_TTL_SECONDS,
+      customFilename
+    );
+  }
+
+  /**
+   * Mendapatkan Signed URL untuk versi spesifik.
+   */
+  async getVersionFileUrl(documentId, versionId, userId, isDownload = false) {
+    const document = await this.getDocumentById(documentId, userId);
+    const version = await this.versionRepository.findMetadataById(versionId);
+
+    if (!version || version.documentId !== documentId) {
+      throw DocumentError.InvalidVersion(versionId, documentId);
+    }
+
+    let customFilename = null;
+    if (isDownload) {
+      const vNum = version.versionNumber || "vX";
+      customFilename = sanitizeFilename(`signed-${document.title}-v${vNum}`);
+    }
+
+    return this.fileStorage.getSignedUrl(version.url, SIGNED_URL_TTL_SECONDS, customFilename);
+  }
+
+  /**
+   * Mengambil path internal untuk pemrosesan sistem (AI, dsb).
+   */
+  async getDocumentFilePath(documentId, userId) {
+    const document = await this.getDocumentById(documentId, userId);
+    if (!document.currentVersionId) {
+      throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+    }
+
+    const version = await this.versionRepository.findMetadataById(document.currentVersionId);
+    if (!version) throw DocumentError.InvalidVersion(document.currentVersionId, documentId);
+
+    return version.url;
+  }
+}

@@ -22,29 +22,6 @@ export class UserService {
   }
 
   /**
-   * [BARU] Helper Centralized untuk cek status Premium.
-   * Method ini akan dipanggil oleh service lain (Document/Group/Package)
-   * untuk menentukan limitasi fitur.
-   * @param {string} userId
-   * @param {Object} [user=null] - Objek user opsional jika sudah di-fetch sebelumnya.
-   * @returns {Promise<boolean>} true jika PREMIUM dan BELUM EXPIRED.
-   */
-  async isUserPremium(userId, user = null) {
-    const userData = user || (await this.userRepository.findById(userId));
-
-    if (!userData) return false;
-
-    if (userData.userStatus !== "PREMIUM") return false;
-
-    if (!userData.premiumUntil) return false;
-
-    const now = new Date();
-    const premiumUntil = new Date(userData.premiumUntil);
-
-    return now <= premiumUntil;
-  }
-
-  /**
    * Mengambil profil user login.
    * Mengubah path file menjadi Public URL bersih.
    * [NOTE] Data 'userStatus' dan 'premiumUntil' otomatis terbawa karena
@@ -204,17 +181,15 @@ export class UserService {
     const user = await this.userRepository.findById(userId);
     if (!user) throw UserError.NotFound();
 
-    const isPremium = await this.isUserPremium(userId, user);
-
     const limits = {
-      maxFileSize: isPremium ? DOCUMENT_LIMITS.MAX_FILE_SIZE_PREMIUM : DOCUMENT_LIMITS.MAX_FILE_SIZE_FREE,
-      maxFileSizeLabel: isPremium ? "50 MB" : "10 MB",
-      maxVersionsPerDocument: isPremium ? DOCUMENT_LIMITS.MAX_VERSION_LIMIT_PREMIUM : DOCUMENT_LIMITS.MAX_VERSION_LIMIT_FREE,
-      maxOwnedGroups: isPremium ? USER_QUOTAS.MAX_OWNED_GROUPS_PREMIUM : USER_QUOTAS.MAX_OWNED_GROUPS_FREE,
-      maxMembersPerGroup: isPremium ? USER_QUOTAS.MAX_MEMBERS_PER_GROUP_PREMIUM : USER_QUOTAS.MAX_MEMBERS_PER_GROUP_FREE,
-      maxDocsPerGroup: isPremium ? USER_QUOTAS.MAX_DOCS_PER_GROUP_PREMIUM : USER_QUOTAS.MAX_DOCS_PER_GROUP_FREE,
-      maxDocsPerPackage: isPremium ? DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_PREMIUM : DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE,
-      maxPersonalDocs: isPremium ? USER_QUOTAS.MAX_PERSONAL_DOCS_PREMIUM : USER_QUOTAS.MAX_PERSONAL_DOCS_FREE,
+      maxFileSize: DOCUMENT_LIMITS.MAX_FILE_SIZE,
+      maxFileSizeLabel: `${Math.round(DOCUMENT_LIMITS.MAX_FILE_SIZE / (1024 * 1024))} MB`,
+      maxVersionsPerDocument: DOCUMENT_LIMITS.MAX_VERSION_LIMIT,
+      maxOwnedGroups: USER_QUOTAS.MAX_OWNED_GROUPS,
+      maxMembersPerGroup: USER_QUOTAS.MAX_MEMBERS_PER_GROUP,
+      maxDocsPerGroup: USER_QUOTAS.MAX_DOCS_PER_GROUP,
+      maxDocsPerPackage: DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS,
+      maxPersonalDocs: USER_QUOTAS.MAX_PERSONAL_DOCS,
     };
 
     const usage = await this.userRepository.getUserUsageStats(userId);
@@ -224,8 +199,6 @@ export class UserService {
 
     return {
       userStatus: user.userStatus,
-      premiumUntil: user.premiumUntil,
-      isPremiumActive: isPremium,
       limits,
       usage: {
         ownedGroups: ownedGroupsCount,

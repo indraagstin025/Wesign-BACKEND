@@ -78,6 +78,16 @@ class DocumentError extends BaseError {
   }
 
   /**
+   * @description Dilempar saat dokumen sudah mencapai batas maksimum versi/revisi.
+   * @param {string} [message] - Pesan error opsional.
+   * @returns {DocumentError}
+   */
+  static RevisionLimitReached(message) {
+    const defaultMessage = "Dokumen sudah mencapai batas maksimum revisi.";
+    return new DocumentError("DOCUMENT_REVISION_LIMIT_REACHED", 400, message || defaultMessage);
+  }
+
+  /**
    * @description Dilempar saat versi dokumen dengan `(documentId, hash)` yang sama sudah ada.
    *   Sebelumnya `PrismaVersionRepository.create` mengembalikan versi existing
    *   secara diam-diam saat menemui `P2002` — perilaku itu menyembunyikan

@@ -30,6 +30,10 @@ export class VersionRepository {
     throw new Error("Metode findByUserAndHash belum diimplementasikan.");
   }
 
+  async findGroupByHash(groupId, hash, { excludeDocumentId = null } = {}) {
+    throw new Error("Metode findGroupByHash belum diimplementasikan.");
+  }
+
   /**
    * Menemukan satu versi dokumen berdasarkan ID uniknya.
    * @param {string} versionId - ID versi dokumen.
@@ -77,8 +81,12 @@ export class VersionRepository {
    * @param {string} versionId
    * @returns {Promise<object|null>}
    */
+  async findMetadataById(versionId) {
+    throw new Error("Metode findMetadataById belum diimplementasikan.");
+  }
+
   async findByIdSimple(versionId) {
-    throw new Error("Metode findByIdSimple belum diimplementasikan.");
+    return this.findMetadataById(versionId);
   }
 
   /**
@@ -87,8 +95,20 @@ export class VersionRepository {
    * @param {string} documentId
    * @returns {Promise<Array<{id: string, url: string, createdAt: Date}>>}
    */
+  async findRollbackCandidatesByDocumentId(documentId) {
+    throw new Error("Metode findRollbackCandidatesByDocumentId belum diimplementasikan.");
+  }
+
   async findAllIdsByDocumentId(documentId) {
-    throw new Error("Metode findAllIdsByDocumentId belum diimplementasikan.");
+    return this.findRollbackCandidatesByDocumentId(documentId);
+  }
+
+  async findStorageUrlsByDocumentId(documentId) {
+    throw new Error("Metode findStorageUrlsByDocumentId belum diimplementasikan.");
+  }
+
+  async findUrlsByDocumentId(documentId) {
+    return this.findStorageUrlsByDocumentId(documentId);
   }
 
   /**

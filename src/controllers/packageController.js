@@ -42,6 +42,8 @@ export const createPackageController = (packageService) => {
 
     /**
      * @description Mengupload banyak file PDF sekaligus untuk membuat Paket baru.
+     *   Mendukung partial success: file yang valid tetap tersimpan, file yang
+     *   gagal validasi dilaporkan per-file.
      * @route   POST /api/packages/upload
      */
     uploadPackage: asyncHandler(async (req, res, next) => {
@@ -50,11 +52,25 @@ export const createPackageController = (packageService) => {
       const files = req.files;
 
       if (!files || files.length === 0) {
-         throw CommonError.BadRequest("Tidak ada file yang diunggah.");
+        throw CommonError.BadRequest("Tidak ada file yang diunggah.");
       }
 
-      const newPackage = await packageService.createPackageMultiUpload(userId, title, label, files);
-      return sendSuccess(res, `${files.length} dokumen berhasil diunggah dalam paket baru.`, newPackage, 201);
+      const result = await packageService.createPackageMultiUpload(userId, title, label, files);
+
+      if (result.status === "partial_success") {
+        return res.status(207).json({
+          status: "partial_success",
+          message: `${result.summary.success} dari ${result.summary.total} dokumen berhasil diunggah. ${result.summary.failed} file gagal.`,
+          data: result,
+        });
+      }
+
+      return sendSuccess(
+        res,
+        `${result.summary.total} dokumen berhasil diunggah dalam paket baru.`,
+        result,
+        201
+      );
     }),
 
     /**
@@ -70,13 +86,18 @@ export const createPackageController = (packageService) => {
     }),
 
     /**
-     * @description Get a list of all packages for the logged-in user.
-     * @route   GET /api/packages
+     * @description Get a list of all packages for the logged-in user with pagination.
+     * @route   GET /api/packages?page=1&limit=5&status=&search=
      */
     getAllPackages: asyncHandler(async (req, res, next) => {
       const userId = req.user?.id;
-      const packages = await packageService.getAllPackages(userId);
-      return sendSuccess(res, "Daftar paket berhasil diambil.", packages);
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 5;
+      const status = req.query.status || null;
+      const search = req.query.search || null;
+
+      const result = await packageService.getAllPackages(userId, { page, limit, status, search });
+      return sendSuccess(res, "Daftar paket berhasil diambil.", result);
     }),
 
     /**
@@ -84,24 +105,24 @@ export const createPackageController = (packageService) => {
      * @route   POST /api/packages/:packageId/sign
      */
     signPackage: asyncHandler(async (req, res, next) => {
-        const userId = req.user?.id;
-        const { packageId } = req.params;
-        const { signatures } = req.body;
+      const userId = req.user?.id;
+      const { packageId } = req.params;
+      const { signatures } = req.body;
 
-        if (!signatures || !Array.isArray(signatures) || signatures.length === 0) {
-            throw CommonError.BadRequest("Array 'signatures' (berisi data TTD) wajib diisi.");
-        }
+      if (!signatures || !Array.isArray(signatures) || signatures.length === 0) {
+        throw CommonError.BadRequest("Array 'signatures' (berisi data TTD) wajib diisi.");
+      }
 
-        const userIpAddress = getRealIpAddress(req);
-        const result = await packageService.signPackage(
-            packageId,
-            userId,
-            signatures,
-            userIpAddress,
-            req 
-        );
+      const userIpAddress = getRealIpAddress(req);
+      const result = await packageService.signPackage(
+        packageId,
+        userId,
+        signatures,
+        userIpAddress,
+        req
+      );
 
-        return sendSuccess(res, "Paket berhasil ditandatangani.", result);
+      return sendSuccess(res, "Paket berhasil ditandatangani.", result);
     }),
 
     /**
@@ -109,12 +130,12 @@ export const createPackageController = (packageService) => {
      * @route   PUT /api/packages/:packageId
      */
     updatePackage: asyncHandler(async (req, res, next) => {
-        const userId = req.user?.id;
-        const { packageId } = req.params;
-        const { title, label } = req.body;
+      const userId = req.user?.id;
+      const { packageId } = req.params;
+      const { title, label } = req.body;
 
-        const updatedPackage = await packageService.updatePackage(packageId, userId, { title, label });
-        return sendSuccess(res, "Paket berhasil diperbarui.", updatedPackage);
+      const updatedPackage = await packageService.updatePackage(packageId, userId, { title, label });
+      return sendSuccess(res, "Paket berhasil diperbarui.", updatedPackage);
     }),
 
     /**
@@ -122,11 +143,11 @@ export const createPackageController = (packageService) => {
      * @route   DELETE /api/packages/:packageId
      */
     deletePackage: asyncHandler(async (req, res, next) => {
-        const userId = req.user?.id;
-        const { packageId } = req.params;
+      const userId = req.user?.id;
+      const { packageId } = req.params;
 
-        await packageService.deletePackage(packageId, userId);
-        return sendSuccess(res, "Paket berhasil dihapus.");
+      await packageService.deletePackage(packageId, userId);
+      return sendSuccess(res, "Paket berhasil dihapus.");
     }),
   };
 };

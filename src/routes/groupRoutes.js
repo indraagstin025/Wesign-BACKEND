@@ -89,6 +89,14 @@ export default (groupController, groupDocumentController) => {
     // 4. DOCUMENT MANAGEMENT (GROUP CONTEXT)
     // ==========================================
 
+    // GET documents with pagination
+    router.get(
+        "/:groupId/documents",
+        param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
+        validate,
+        groupController.getGroupDocuments
+    );
+
     router.post(
         "/:groupId/documents/upload",
         [

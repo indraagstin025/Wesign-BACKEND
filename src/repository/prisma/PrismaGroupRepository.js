@@ -61,7 +61,6 @@ export class PrismaGroupRepository extends GroupRepository {
               name: true,
               email: true,
               userStatus: true,
-              premiumUntil: true
             },
           },
           members: {
@@ -79,12 +78,16 @@ export class PrismaGroupRepository extends GroupRepository {
           },
           documents: {
             orderBy: { createdAt: "desc" },
+            take: 100, // [GP-1] Safety cap = MAX_DOCS_PER_GROUP. Frontend belum punya pagination.
             include: {
               currentVersion: true,
+              owner: {
+                select: { id: true, name: true },
+              },
               signerRequests: {
                 include: {
                   user: { select: { id: true, name: true, profilePictureUrl: true } },
-                  signatureGroup: true, // <--- SANGAT PENTING: Untuk mendapatkan koordinat X, Y, W, H
+                  signatureGroup: true,
                 },
               },
             },
@@ -126,6 +129,66 @@ export class PrismaGroupRepository extends GroupRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal menghapus grup: ${err.message}`);
+    }
+  }
+
+  /**
+   * Mengambil dokumen grup dengan server-side pagination.
+   * @param {number} groupId
+   * @param {object} options - { page, limit, search, status }
+   * @returns {{ data, meta: { total, page, limit, totalPages } }}
+   */
+  async findDocumentsByGroupId(groupId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest' } = {}) {
+    try {
+      const skip = (page - 1) * limit;
+
+      const where = {
+        groupId,
+        ...(status ? { status } : {}),
+        ...(search ? { title: { contains: search, mode: "insensitive" } } : {}),
+      };
+
+      const orderBy = {
+        newest:  { createdAt: "desc" },
+        oldest:  { createdAt: "asc" },
+        az:      { title: "asc" },
+        za:      { title: "desc" },
+        // status dan signers di-sort client-side setelah fetch
+        status:  { createdAt: "desc" },
+        signers: { createdAt: "desc" },
+      }[sortBy] || { createdAt: "desc" };
+
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.document.findMany({
+          where,
+          orderBy,
+          skip,
+          take: limit,
+          include: {
+            currentVersion: true,
+            owner: { select: { id: true, name: true } },
+            signerRequests: {
+              include: {
+                user: { select: { id: true, name: true, profilePictureUrl: true } },
+                signatureGroup: true,
+              },
+            },
+          },
+        }),
+        this.prisma.document.count({ where }),
+      ]);
+
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+      };
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil dokumen grup: ${err.message}`);
     }
   }
 }

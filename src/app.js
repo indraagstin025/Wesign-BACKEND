@@ -45,19 +45,19 @@ import { PrismaGroupSignatureRepository } from "./repository/prisma/PrismaGroupS
 
 import { AuthService } from "./services/authService.js";
 import { UserService } from "./services/userService.js";
-import { DocumentService } from "./services/documentService.js";
+import { DocumentUseCases } from "./application/documents/DocumentUseCases.js";
 import { SignatureService } from "./services/signatureService.js";
 import { PDFService } from "./services/pdfService.js";
 import { AdminService } from "./services/adminService.js";
 import { GroupService } from "./services/groupService.js";
-import { PackageService } from "./services/packageService.js";
+import { PackageUseCases } from "./application/packages/PackageUseCases.js";
 import { DashboardService } from "./services/dashboardService.js";
 import { HistoryService } from "./services/historyService.js";
 import { AuditService } from "./services/auditService.js";
 import { GroupSignatureService } from "./services/groupSignatureService.js";
-import { GroupDocumentService } from "./services/groupDocumentService.js";
+import { GroupDocumentUseCases } from "./application/group-documents/GroupDocumentUseCases.js";
 import { NotificationService } from "./services/notificationService.js";
-import { PaymentService } from "./services/paymentService.js";
+
 import { VerificationService } from "./services/verificationService.js";
 
 import { createAuthController } from "./controllers/authController.js";
@@ -71,7 +71,7 @@ import { createDashboardController } from "./controllers/dashboardController.js"
 import { createHistoryController } from "./controllers/historyController.js";
 import { createGroupDocumentController } from "./controllers/groupDocumentController.js";
 import { createGroupSignatureController } from "./controllers/groupSignatureController.js";
-import { createPaymentController } from "./controllers/paymentController.js";
+
 
 import createAuthRoutes from "./routes/authRoutes.js";
 import createUserRoutes from "./routes/userRoutes.js";
@@ -83,7 +83,7 @@ import createGroupRoutes from "./routes/groupRoutes.js";
 import { createPackageRoutes } from "./routes/packageRoutes.js";
 import createDashboardRoutes from "./routes/dashboardRoutes.js";
 import { createHistoryRoutes } from "./routes/historyRoutes.js";
-import createPaymentRoutes from "./routes/paymentRoutes.js";
+
 
 // Cron Jobs
 import { initAllCronJobs } from "./cron/index.js";
@@ -266,15 +266,31 @@ const notificationService = new NotificationService(userRepository);
 
 const pdfService = new PDFService(versionRepository, signatureRepository, fileStorage);
 
-const signatureService = new SignatureService(signatureRepository, documentRepository, versionRepository, pdfService, auditService, userService);
+const signatureService = new SignatureService({
+  signatureRepository,
+  documentRepository,
+  versionRepository,
+  pdfService,
+  auditService,
+  userService,
+});
 
-const groupSignatureService = new GroupSignatureService(prismaGroupSignatureRepository, groupDocumentSignerRepository, documentRepository, versionRepository, groupMemberRepository, auditService, io, notificationService);
+const groupSignatureService = new GroupSignatureService({
+  groupSignatureRepository: prismaGroupSignatureRepository,
+  groupDocumentSignerRepository,
+  documentRepository,
+  versionRepository,
+  groupMemberRepository,
+  auditService,
+  io,
+  notificationService,
+});
 
 // [FIX #44] Inject `groupMemberRepository` agar `_verifyAccess` admin-grup branch aktif.
 // [FIX #49] Inject `auditService` agar `useOldVersion` dapat mencatat rollback.
 // [FIX #57] Inject `io` agar `useOldVersion` dapat emit realtime ke room grup
 //   tanpa controller perlu tahu (pola sama dengan groupDocumentService).
-const documentService = new DocumentService(
+const documentUseCases = new DocumentUseCases({
   documentRepository,
   versionRepository,
   signatureRepository,
@@ -282,24 +298,32 @@ const documentService = new DocumentService(
   userService,
   groupMemberRepository,
   auditService,
-  io
-);
-const groupDocumentService = new GroupDocumentService(
+  io,
+});
+const groupDocumentUseCases = new GroupDocumentUseCases({
   documentRepository,
   versionRepository,
   groupMemberRepository,
   groupDocumentSignerRepository,
-  prismaGroupSignatureRepository,
+  groupSignatureRepository: prismaGroupSignatureRepository,
   fileStorage,
   userService,
   pdfService,
   notificationService,
   io,
-);
+});
 
 const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, groupDocumentSignerRepository);
 
-const packageService = new PackageService(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService, fileStorage);
+const packageUseCases = new PackageUseCases({
+  packageRepository,
+  documentRepository,
+  versionRepository,
+  pdfService,
+  auditService,
+  userService,
+  fileStorage,
+});
 
 const verificationService = new VerificationService({
   PERSONAL: signatureRepository,
@@ -307,7 +331,7 @@ const verificationService = new VerificationService({
   PACKAGE: packageRepository,
 });
 
-const paymentService = new PaymentService();
+
 
 /**
  * Controllers
@@ -318,15 +342,15 @@ const adminController = createAdminController(adminService);
 // [FIX #60] Tidak meneruskan `signatureRepository`/`fileStorage`/`io` ke factory
 //   karena tidak digunakan controller (signatureRepository & fileStorage adalah
 //   dead injection lama; io sudah pindah ke service di FIX #57).
-const documentController = createDocumentController(documentService);
-const groupDocumentController = createGroupDocumentController(groupDocumentService, io);
-const groupSignatureController = createGroupSignatureController(groupSignatureService, groupDocumentService, io);
+const documentController = createDocumentController(documentUseCases);
+const groupDocumentController = createGroupDocumentController(groupDocumentUseCases, io);
+const groupSignatureController = createGroupSignatureController(groupSignatureService, groupDocumentUseCases, io);
 const signatureController = createSignatureController(signatureService, verificationService);
 const groupController = createGroupController(groupService);
-const packageController = createPackageController(packageService);
+const packageController = createPackageController(packageUseCases);
 const dashboardController = createDashboardController(dashboardService);
 const historyController = createHistoryController(historyService);
-const paymentController = createPaymentController(paymentService);
+
 
 /**
  * ======================================================
@@ -361,7 +385,7 @@ app.use("/api/packages", createPackageRoutes(packageController));
 app.use("/api/dashboard", createDashboardRoutes(dashboardController));
 app.use("/api/history", createHistoryRoutes(historyController));
 app.use("/api/group-signatures", createGroupSignatureRoutes(groupSignatureController));
-app.use("/api/payments", createPaymentRoutes(paymentController));
+
 app.use("/api/health", (req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date() });
 });

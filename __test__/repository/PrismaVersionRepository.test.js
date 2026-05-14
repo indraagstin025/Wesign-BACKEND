@@ -16,12 +16,20 @@ describe("PrismaVersionRepository.create", () => {
 
   beforeEach(() => {
     mockPrisma = {
+      document: {
+        findUnique: jest.fn(),
+      },
       documentVersion: {
         create: jest.fn(),
         findFirst: jest.fn(),
       },
     };
     repo = new PrismaVersionRepository(mockPrisma);
+    mockPrisma.document.findUnique.mockResolvedValue({
+      userId: "u-owner",
+      groupId: null,
+      type: "General",
+    });
   });
 
   it("Happy path: meneruskan data dan mengembalikan versi yang baru dibuat", async () => {
@@ -40,6 +48,9 @@ describe("PrismaVersionRepository.create", () => {
       data: expect.objectContaining({
         documentId: "d-1",
         userId: "u-1",
+        scopeKind: "personal",
+        scopeUserId: "u-owner",
+        scopeGroupId: null,
         url: "x.pdf",
         hash: "h-1",
         signedFileHash: null,
@@ -95,6 +106,7 @@ describe("PrismaVersionRepository — methods #36, #37, #40", () => {
     mockPrisma = {
       documentVersion: {
         findUnique: jest.fn(),
+        findFirst: jest.fn(),
         findMany: jest.fn(),
         deleteMany: jest.fn(),
       },
@@ -129,6 +141,30 @@ describe("PrismaVersionRepository — methods #36, #37, #40", () => {
         statusCode: 500,
         code: "DATABASE_ERROR",
       });
+    });
+  });
+
+  describe("[Phase 6] findGroupByHash", () => {
+    it("memakai scope group dan exclude document id", async () => {
+      mockPrisma.documentVersion.findFirst.mockResolvedValue({ id: "v-2" });
+
+      await repo.findGroupByHash(1, "hash-1", { excludeDocumentId: "doc-1" });
+
+      expect(mockPrisma.documentVersion.findFirst).toHaveBeenCalledWith({
+        where: {
+          hash: "hash-1",
+          document: {
+            groupId: 1,
+            NOT: { id: "doc-1" },
+          },
+        },
+      });
+    });
+
+    it("wrap error Prisma menjadi CommonError.DatabaseError", async () => {
+      mockPrisma.documentVersion.findFirst.mockRejectedValue(new Error("boom"));
+
+      await expect(repo.findGroupByHash(1, "hash-1")).rejects.toBeInstanceOf(CommonError);
     });
   });
 

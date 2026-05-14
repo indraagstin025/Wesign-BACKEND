@@ -194,10 +194,36 @@ describe("PrismaDocumentRepository", () => {
   // FIX #34 — try/catch wrapper di findFirst, findByIdSimple, findAllByUserId
   // ---------------------------------------------------------------
   describe("[FIX #34] try/catch wrapper konsisten", () => {
-    it("findFirst wrap error", async () => {
+    it("findPersonalByTitle wrap error", async () => {
       mockPrisma.document.findFirst.mockRejectedValue(new Error("boom"));
-      await expect(repo.findFirst({ where: {} })).rejects.toMatchObject({
+      await expect(repo.findPersonalByTitle("user-1", "Kontrak")).rejects.toMatchObject({
         statusCode: 500,
+      });
+    });
+
+    it("findGroupByTitle memakai scope group + exclude id", async () => {
+      mockPrisma.document.findFirst.mockResolvedValue({ id: "doc-2" });
+
+      await repo.findGroupByTitle(1, "Kontrak", { excludeDocumentId: "doc-1" });
+
+      expect(mockPrisma.document.findFirst).toHaveBeenCalledWith({
+        where: {
+          groupId: 1,
+          title: "Kontrak",
+          NOT: { id: "doc-1" },
+        },
+      });
+    });
+
+    it("findGroupDocumentById meneruskan include eksplisit", async () => {
+      const include = { currentVersion: true };
+      mockPrisma.document.findFirst.mockResolvedValue({ id: "doc-1" });
+
+      await repo.findGroupDocumentById("doc-1", 1, { include });
+
+      expect(mockPrisma.document.findFirst).toHaveBeenCalledWith({
+        where: { id: "doc-1", groupId: 1 },
+        include,
       });
     });
 

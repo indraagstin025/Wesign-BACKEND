@@ -6,16 +6,17 @@ import CommonError from "../errors/CommonError.js";
  */
 export class GroupSignatureService {
     /**
-     * @param {Object} groupSignatureRepository
-     * @param {Object} groupDocumentSignerRepository
-     * @param {Object} documentRepository
-     * @param {Object} versionRepository
-     * @param {Object} groupMemberRepository
-     * @param {Object} auditService
-     * @param {Object} io
-     * @param {Object} notificationService
+     * @param {Object} deps - Dependencies via object DI
+     * @param {Object} deps.groupSignatureRepository
+     * @param {Object} deps.groupDocumentSignerRepository
+     * @param {Object} deps.documentRepository
+     * @param {Object} deps.versionRepository
+     * @param {Object} deps.groupMemberRepository
+     * @param {Object} deps.auditService
+     * @param {Object} deps.io
+     * @param {Object} deps.notificationService
      */
-    constructor(
+    constructor({
         groupSignatureRepository,
         groupDocumentSignerRepository,
         documentRepository,
@@ -23,8 +24,8 @@ export class GroupSignatureService {
         groupMemberRepository,
         auditService,
         io,
-        notificationService
-    ) {
+        notificationService,
+    } = {}) {
         this.groupSignatureRepository = groupSignatureRepository;
         this.groupDocumentSignerRepository = groupDocumentSignerRepository;
         this.documentRepository = documentRepository;
@@ -44,6 +45,9 @@ export class GroupSignatureService {
      */
     async saveDraft(userId, documentId, signatureData) {
         const safeUserId = String(userId);
+
+        // [GS-2] Validasi signatureImageUrl — reject external URL
+        this._validateSignatureImageUrl(signatureData.signatureImageUrl);
 
         const document = await this.documentRepository.findByIdSimple(documentId);
         if (!document) throw CommonError.NotFound("Dokumen tidak ditemukan.");
@@ -144,6 +148,9 @@ export class GroupSignatureService {
     async signDocument(userId, documentId, signatureData, auditData, req = null) {
         const safeUserId = String(userId);
 
+        // [GS-2] Validasi signatureImageUrl — reject external URL
+        this._validateSignatureImageUrl(signatureData.signatureImageUrl);
+
         // 1. Cek Hak Akses (signer eligible & belum SIGNED).
         const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
         if (!signerRequest) throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
@@ -237,5 +244,72 @@ export class GroupSignatureService {
         if (this.io && groupId) {
             this.io.to(`group_${groupId}`).emit(event, data);
         }
+    }
+
+    /**
+     * [GS-2] Validasi signatureImageUrl — hanya terima data URI, reject external URL.
+     * Mencegah XSS via SVG external atau tracking pixel.
+     * @private
+     */
+    _validateSignatureImageUrl(url) {
+        if (!url) return;
+        const isDataUri = url.startsWith("data:image/");
+        if (!isDataUri) {
+            throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar yang diperbolehkan.");
+        }
+        if (url.length > 700_000) {
+            throw CommonError.BadRequest("Ukuran gambar tanda tangan terlalu besar (maks ~500KB).");
+        }
+    }
+
+    /**
+     * [BARU] Menolak dokumen.
+     * - Admin grup: bisa reject langsung (bekukan dokumen) tanpa perlu jadi signer.
+     * - Signer PENDING: reject sebagai individu + bekukan dokumen.
+     * Setelah reject, status dokumen → DRAFT → semua signer lain tidak bisa sign.
+     */
+    async rejectDocument(userId, documentId, reason = null) {
+        const safeUserId = String(userId);
+
+        // 1. Cek document state
+        const document = await this.documentRepository.findByIdSimple(documentId);
+        if (!document) throw CommonError.NotFound("Dokumen tidak ditemukan.");
+        if (document.status !== "pending") {
+            throw CommonError.BadRequest("Dokumen tidak dalam status pending — tidak bisa ditolak.");
+        }
+
+        // 2. HANYA admin grup yang boleh reject
+        if (!document.groupId) {
+            throw CommonError.BadRequest("Dokumen ini bukan dokumen grup.");
+        }
+        const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, safeUserId);
+        if (!member || member.role !== "admin_group") {
+            throw CommonError.Forbidden("Hanya admin grup yang dapat menolak dokumen.");
+        }
+
+        // 3. Jika admin juga signer, update status signer-nya
+        const adminSignerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
+        if (adminSignerRequest) {
+            await this.groupDocumentSignerRepository.updateStatusToRejected(documentId, safeUserId, reason);
+            await this.groupSignatureRepository.deleteDrafts(documentId, safeUserId);
+        }
+
+        // 4. Bekukan dokumen → DRAFT
+        await this.documentRepository.update(documentId, { status: "draft" });
+
+        // 5. Emit realtime
+        this._emitToGroup(document.groupId, "group_document_update", {
+            action: "signature_rejected",
+            documentId,
+            actorId: safeUserId,
+            reason: reason || null,
+            message: "Admin telah menolak dokumen. Proses tanda tangan dihentikan.",
+        });
+
+        return {
+            message: "Dokumen ditolak. Proses tanda tangan dihentikan.",
+            documentId,
+            reason,
+        };
     }
 }

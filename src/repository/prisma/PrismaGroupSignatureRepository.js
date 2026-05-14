@@ -73,11 +73,13 @@ export class PrismaGroupSignatureRepository {
 
     /**
      * [READ] Get All Signatures for a Version
+     * [GP-5] Safety net: take 100 max untuk mencegah payload explosion.
      */
     async findAllByVersionId(documentVersionId) {
         return this.prisma.signatureGroup.findMany({
             where: { documentVersionId: documentVersionId },
             orderBy: { signedAt: "asc" },
+            take: 100,
             include: {
                 signer: {
                     select: { id: true, name: true, email: true }

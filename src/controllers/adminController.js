@@ -1,5 +1,4 @@
 import asyncHandler from "../utils/asyncHandler.js";
-import { runPremiumExpiryCheck } from "../cron/premiumExpiryJob.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 
 /**
@@ -114,18 +113,6 @@ export const createAdminController = (adminService) => {
       await adminService.forceDeleteDocument(adminId, documentId, reason, req);
 
       return sendSuccess(res, "Dokumen berhasil dihapus secara paksa demi keamanan/moderasi.");
-    }),
-
-    /**
-     * @description Admin manually trigger premium expiry cron job (untuk testing/emergency)
-     * @route POST /api/admin/cron/premium-expiry
-     * @access Admin only
-     */
-    triggerPremiumExpiryCheck: asyncHandler(async (req, res) => {
-      console.log(`🔧 [Admin] Manual trigger Premium Expiry by Admin ID: ${req.user.id}`);
-      const result = await runPremiumExpiryCheck();
-
-      return sendSuccess(res, "Premium expiry check executed successfully.", result);
     }),
 
     /**

@@ -1,47 +1,24 @@
 /**
  * @file constants.js
  * @description Nilai-nilai konfigurasi sistem (limit, ukuran file, dll) yang terpusat.
- * [BYPASS MODE] Semua limit diatur sangat tinggi untuk pengembangan.
  */
 
 export const DOCUMENT_LIMITS = {
-  // [FIX #53] Single source of truth untuk batas ukuran file.
-  // Sebelumnya ada `MAX_FILE_SIZE_FREE` & `MAX_FILE_SIZE_PREMIUM` yang
-  // identik (dead code premium). Karena fitur premium belum/akan tidak
-  // diimplementasi, gunakan `MAX_FILE_SIZE` sebagai limit utama.
-  // `_FREE`/`_PREMIUM` tetap di-expose sebagai alias agar `userService`
-  // dan dashboard tidak break.
-  MAX_FILE_SIZE: 1024 * 1024 * 1024,            // 1 GB (Bypass Mode)
+  MAX_FILE_SIZE: 50 * 1024 * 1024,
 
-  // Aliases — tetap diexpose untuk back-compat di `userService.getUserLimits`.
-  MAX_FILE_SIZE_FREE: 1024 * 1024 * 1024,
-  MAX_FILE_SIZE_PREMIUM: 1024 * 1024 * 1024,
+  MAX_VERSION_LIMIT: 20,
 
-  // Batas revisi/versi dokumen
-  MAX_VERSION_LIMIT_FREE: 99999,
-  MAX_VERSION_LIMIT_PREMIUM: 99999,
-
-  // Batas jumlah dokumen per paket (Package)
-  MAX_PACKAGE_DOCUMENTS_FREE: 99999,
-  MAX_PACKAGE_DOCUMENTS_PREMIUM: 99999,
+  MAX_PACKAGE_DOCUMENTS: 50,
 };
 
 export const USER_QUOTAS = {
-  // Batas pembuatan grup sendiri (Owned Groups)
-  MAX_OWNED_GROUPS_FREE: 99999,
-  MAX_OWNED_GROUPS_PREMIUM: 99999,
+  MAX_OWNED_GROUPS: 10,
 
-  // Batas anggota per grup
-  MAX_MEMBERS_PER_GROUP_FREE: 99999,
-  MAX_MEMBERS_PER_GROUP_PREMIUM: 99999,
+  MAX_MEMBERS_PER_GROUP: 25,
 
-  // Batas dokumen per grup
-  MAX_DOCS_PER_GROUP_FREE: 99999,
-  MAX_DOCS_PER_GROUP_PREMIUM: 99999,
+  MAX_DOCS_PER_GROUP: 100,
 
-  // Batas dokumen personal (Total berkas di Vault)
-  MAX_PERSONAL_DOCS_FREE: 99999,
-  MAX_PERSONAL_DOCS_PREMIUM: 99999,
+  MAX_PERSONAL_DOCS: 200,
 };
 
 export const DOCUMENT_STATUS = {
@@ -62,17 +39,16 @@ export const DOCUMENT_TYPES = {
 /**
  * Whitelist tipe dokumen yang boleh di-set user via API publik.
  *
- * Sengaja TIDAK termasuk `PackageItem` — itu internal flag untuk dokumen di
- * dalam paket; user yang me-set ini akan "menyembunyikan" dokumennya sendiri
- * dari `findAllByUserId` yang memfilter `type: { not: 'PackageItem' }`.
+ * Sengaja TIDAK termasuk:
+ * - `Group` — itu khusus untuk dokumen yang diupload di dalam grup
+ * - `PackageItem` — itu internal flag untuk dokumen dalam paket; user yang
+ *   me-set ini akan "menyembunyikan" dokumennya sendiri dari `findAllByUserId`
+ *   yang memfilter `type: { not: 'PackageItem' }`.
  *
- * Saat menambahkan tipe baru, pastikan dropdown di frontend
- * (`UploadDocModal.jsx` & `EditDocModal.jsx`) ikut diperbarui agar opsi
- * konsisten antara create & update flow.
+ * Frontend dapat membaca daftar ini lewat `GET /api/documents/types`.
  */
 export const USER_ALLOWED_DOCUMENT_TYPES = Object.freeze([
   DOCUMENT_TYPES.GENERAL,
-  DOCUMENT_TYPES.GROUP,
   DOCUMENT_TYPES.CONTRACT,
   DOCUMENT_TYPES.INVOICE,
   DOCUMENT_TYPES.CERTIFICATE,
@@ -85,8 +61,7 @@ export const USER_ALLOWED_DOCUMENT_TYPES = Object.freeze([
 export const SIGNED_URL_TTL_SECONDS = 60;
 
 /**
- * [FIX #62] Mode akses file dokumen (download vs view inline).
- * Sebelumnya "download" ditulis sebagai magic string di beberapa controller.
+ * Mode akses file dokumen (download vs view inline).
  */
 export const DOCUMENT_FILE_MODE = Object.freeze({
   DOWNLOAD: "download",
@@ -94,7 +69,7 @@ export const DOCUMENT_FILE_MODE = Object.freeze({
 });
 
 /**
- * [FIX #58] Default & batas paginasi dokumen — dipakai oleh controller
+ * Default & batas paginasi dokumen — dipakai oleh controller
  * `getAllDocuments` agar input liar (negative, NaN, terlalu besar) tidak
  * lolos ke service/DB.
  */

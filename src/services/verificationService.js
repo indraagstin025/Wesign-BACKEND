@@ -38,7 +38,7 @@ export class VerificationService {
         const repo = this._getRepository(type);
         const sig = type === 'PACKAGE' 
             ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+            : await (repo.findByIdForVerification || repo.findById).call(repo, signatureId);
 
         if (!sig) return null;
 
@@ -69,7 +69,7 @@ export class VerificationService {
         const repo = this._getRepository(type);
         const sig = type === 'PACKAGE' 
             ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+            : await (repo.findByIdForVerification || repo.findById).call(repo, signatureId);
 
         if (!sig) return null;
 
@@ -114,7 +114,7 @@ export class VerificationService {
         const repo = this._getRepository(type);
         const sig = type === 'PACKAGE' 
             ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+            : await (repo.findByIdForVerification || repo.findById).call(repo, signatureId);
 
         if (!sig) return null;
 

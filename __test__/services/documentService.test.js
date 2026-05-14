@@ -4,7 +4,7 @@
 
 import { jest } from "@jest/globals";
 
-// Mock pdfjs-dist + pdfValidator (chain via baseDocumentService) sebelum import.
+// Mock pdfjs-dist + pdfValidator (chain via DocumentAccessGuard) sebelum import.
 jest.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({}), { virtual: true });
 jest.mock("../../src/utils/pdfValidator.js", () => ({
   isPdfEncrypted: jest.fn().mockResolvedValue(false),
@@ -36,7 +36,7 @@ describe("DocumentService — Quick Wins", () => {
     mockDocumentRepository = {
       findById: jest.fn(),
       findByIdSimple: jest.fn(),
-      findFirst: jest.fn(),
+      findPersonalByTitle: jest.fn(),
       findAllByUserId: jest.fn(),
       update: jest.fn().mockImplementation((id, data) => Promise.resolve({ id, ...data })),
       deleteById: jest.fn(),
@@ -45,10 +45,11 @@ describe("DocumentService — Quick Wins", () => {
 
     mockVersionRepository = {
       findById: jest.fn(),
-      findByIdSimple: jest.fn(),
       findAllByDocumentId: jest.fn(),
-      findAllIdsByDocumentId: jest.fn(),
-      findUrlsByDocumentId: jest.fn(),
+      findHistoryByDocumentId: jest.fn(),
+      findMetadataById: jest.fn(),
+      findRollbackCandidatesByDocumentId: jest.fn(),
+      findStorageUrlsByDocumentId: jest.fn(),
       findByUserAndHash: jest.fn(),
       countByDocumentId: jest.fn(),
       deleteById: jest.fn().mockResolvedValue({}),
@@ -69,15 +70,15 @@ describe("DocumentService — Quick Wins", () => {
     mockGroupMemberRepository = { findByGroupAndUser: jest.fn() };
     mockAuditService = { log: jest.fn().mockResolvedValue(undefined) };
 
-    service = new DocumentService(
-      mockDocumentRepository,
-      mockVersionRepository,
-      mockSignatureRepository,
-      mockFileStorage,
-      mockUserService,
-      mockGroupMemberRepository,
-      mockAuditService
-    );
+    service = new DocumentService({
+      documentRepository: mockDocumentRepository,
+      versionRepository: mockVersionRepository,
+      signatureRepository: mockSignatureRepository,
+      fileStorage: mockFileStorage,
+      userService: mockUserService,
+      groupMemberRepository: mockGroupMemberRepository,
+      auditService: mockAuditService,
+    });
   });
 
   afterEach(() => {
@@ -123,7 +124,7 @@ describe("DocumentService — Quick Wins", () => {
         currentVersionId: "v-missing",
       });
       // [FIX #40] Service skrg pakai findByIdSimple (light variant)
-      mockVersionRepository.findByIdSimple.mockResolvedValue(null);
+      mockVersionRepository.findMetadataById.mockResolvedValue(null);
 
       await expect(service.getDocumentFilePath(documentId, userId)).rejects.toBeInstanceOf(DocumentError);
     });
@@ -161,9 +162,15 @@ describe("DocumentService — Quick Wins", () => {
       expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.GENERAL });
     });
 
-    it("Memanggil update bila type valid (Group)", async () => {
-      await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.GROUP });
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.GROUP });
+    it("Memanggil update bila type valid (Invoice)", async () => {
+      await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.INVOICE });
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.INVOICE });
+    });
+
+    it("Throw BadRequest bila type 'Group' (bukan user-selectable)", async () => {
+      await expect(
+        service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.GROUP })
+      ).rejects.toThrow(/tidak diizinkan/);
     });
 
     it("Memanggil update bila type valid (Contract)", async () => {
@@ -195,7 +202,7 @@ describe("DocumentService — Quick Wins", () => {
         currentVersionId: "v-1",
       });
       // [FIX #40] Service deleteVersion skrg pakai findByIdSimple
-      mockVersionRepository.findByIdSimple.mockResolvedValue({
+      mockVersionRepository.findMetadataById.mockResolvedValue({
         id: versionId,
         documentId,
         url: "path/to/v2.pdf",
@@ -260,7 +267,7 @@ describe("DocumentService — Quick Wins", () => {
 
     it("Cleanup storage saat fast-path dedup judul menemukan duplikat", async () => {
       mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
-      mockDocumentRepository.findFirst.mockResolvedValue({ id: "old-doc" });
+      mockDocumentRepository.findPersonalByTitle.mockResolvedValue({ id: "old-doc" });
 
       await expect(serviceWithFastPath.createDocument(userId, file, "Kontrak"))
         .rejects.toBeInstanceOf(Error);
@@ -271,7 +278,7 @@ describe("DocumentService — Quick Wins", () => {
 
     it("Cleanup storage saat transaction throw (race window — pre-check lolos tapi transactional cek menolak)", async () => {
       mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
-      mockDocumentRepository.findFirst.mockResolvedValue(null);
+      mockDocumentRepository.findPersonalByTitle.mockResolvedValue(null);
       // Simulasikan transaction throw karena race-loser detect duplikat
       mockDocumentRepository.createWithFirstVersion.mockRejectedValue(new Error("dup"));
 
@@ -283,7 +290,7 @@ describe("DocumentService — Quick Wins", () => {
 
     it("Storage cleanup error tidak menutupi error asli (tetap rethrow error transaksi)", async () => {
       mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
-      mockDocumentRepository.findFirst.mockResolvedValue(null);
+      mockDocumentRepository.findPersonalByTitle.mockResolvedValue(null);
       mockDocumentRepository.createWithFirstVersion.mockRejectedValue(new Error("transaction failed"));
       mockFileStorage.deleteFile.mockRejectedValue(new Error("S3 down"));
 
@@ -293,7 +300,7 @@ describe("DocumentService — Quick Wins", () => {
 
     it("Happy path: pre-check lolos, transaction sukses → tidak panggil cleanup", async () => {
       mockVersionRepository.findByUserAndHash.mockResolvedValue(null);
-      mockDocumentRepository.findFirst.mockResolvedValue(null);
+      mockDocumentRepository.findPersonalByTitle.mockResolvedValue(null);
       mockDocumentRepository.createWithFirstVersion.mockResolvedValue({
         id: "doc-new",
         userId,
@@ -324,7 +331,7 @@ describe("DocumentService — Quick Wins", () => {
       });
       // [FIX #40] Service skrg pakai findAllIdsByDocumentId (light variant, ASC).
       // Mock berperilaku sama — sorted ASC dari repo.
-      mockVersionRepository.findAllIdsByDocumentId.mockResolvedValue([v1, v2, v3]);
+      mockVersionRepository.findRollbackCandidatesByDocumentId.mockResolvedValue([v1, v2, v3]);
     });
 
     it("Throw BadRequest bila versionId bukan V1", async () => {
@@ -381,7 +388,7 @@ describe("DocumentService — Quick Wins", () => {
         currentVersionId: v3.id,
       });
       // [FIX #40] Service skrg pakai findAllIdsByDocumentId (light variant, ASC).
-      mockVersionRepository.findAllIdsByDocumentId.mockResolvedValue([v1, v2, v3]);
+      mockVersionRepository.findRollbackCandidatesByDocumentId.mockResolvedValue([v1, v2, v3]);
     });
 
     it("Memanggil signatureRepository.deleteBySignerAndVersion(null, versionId) untuk setiap versi yang dihapus", async () => {
@@ -430,29 +437,29 @@ describe("DocumentService — Quick Wins", () => {
     });
 
     it("Tidak crash bila auditService null", async () => {
-      const serviceNoAudit = new DocumentService(
-        mockDocumentRepository,
-        mockVersionRepository,
-        mockSignatureRepository,
-        mockFileStorage,
-        mockUserService,
-        mockGroupMemberRepository,
-        null
-      );
+      const serviceNoAudit = new DocumentService({
+        documentRepository: mockDocumentRepository,
+        versionRepository: mockVersionRepository,
+        signatureRepository: mockSignatureRepository,
+        fileStorage: mockFileStorage,
+        userService: mockUserService,
+        groupMemberRepository: mockGroupMemberRepository,
+        auditService: null,
+      });
 
       await expect(serviceNoAudit.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
     });
 
     it("Tidak crash bila signatureRepository tanpa method deleteBySignerAndVersion", async () => {
-      const serviceNoSigRepo = new DocumentService(
-        mockDocumentRepository,
-        mockVersionRepository,
-        {},
-        mockFileStorage,
-        mockUserService,
-        mockGroupMemberRepository,
-        mockAuditService
-      );
+      const serviceNoSigRepo = new DocumentService({
+        documentRepository: mockDocumentRepository,
+        versionRepository: mockVersionRepository,
+        signatureRepository: {},
+        fileStorage: mockFileStorage,
+        userService: mockUserService,
+        groupMemberRepository: mockGroupMemberRepository,
+        auditService: mockAuditService,
+      });
 
       await expect(serviceNoSigRepo.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
     });
@@ -469,7 +476,7 @@ describe("DocumentService — Quick Wins", () => {
 
       mockDocumentRepository.findById.mockResolvedValue({ id: documentId, userId });
       // Repo balikkan urutan acak — service tetap harus number stabil
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v2, v3, v1]);
+      mockVersionRepository.findHistoryByDocumentId.mockResolvedValue([v2, v3, v1]);
 
       const history = await service.getDocumentHistory(documentId, userId);
       const byId = Object.fromEntries(history.map((h) => [h.id, h.versionNumber]));
@@ -484,7 +491,7 @@ describe("DocumentService — Quick Wins", () => {
       const v2 = { id: "v-2", createdAt: new Date("2026-02-01") };
 
       mockDocumentRepository.findById.mockResolvedValue({ id: documentId, userId });
-      mockVersionRepository.findAllByDocumentId.mockResolvedValue([v2, v1]); // desc
+      mockVersionRepository.findHistoryByDocumentId.mockResolvedValue([v2, v1]); // desc
 
       const history = await service.getDocumentHistory(documentId, userId);
       expect(history.map((h) => h.id)).toEqual(["v-2", "v-1"]);
@@ -521,7 +528,7 @@ describe("DocumentService — Quick Wins", () => {
         title: "Kontrak",
       });
       // [FIX #40] Service skrg pakai findByIdSimple
-      mockVersionRepository.findByIdSimple.mockResolvedValue({
+      mockVersionRepository.findMetadataById.mockResolvedValue({
         id: "v-1",
         documentId,
         url: "path/v1.pdf",
@@ -607,3 +614,4 @@ describe("DocumentService — Quick Wins", () => {
     });
   });
 });
+

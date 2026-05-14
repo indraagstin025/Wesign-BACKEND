@@ -3,6 +3,12 @@
  */
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
+import {
+  DocumentScope,
+  scopeFromDocument,
+  scopeToVersionData,
+  scopeToWhere,
+} from "../../domain/DocumentScope.js";
 
 export class PrismaDocumentRepository {
   constructor(prisma) {
@@ -24,78 +30,69 @@ export class PrismaDocumentRepository {
    *   `DuplicateTitle` bila judul sudah dipakai user.
    */
   async createWithFirstVersion(userId, title, url, hash, type = "General") {
-    return this.prisma.$transaction(async (tx) => {
-      // Dedup hash & judul HANYA berlaku saat membuat dokumen di lingkup
-      // Personal (type !== 'PackageItem'). Untuk `PackageItem` yang dibuat
-      // dari `packageService.createPackageMultiUpload`, dedup-nya:
-      //   - in-batch: ditangani per request oleh service (cek name+size).
-      //   - cross-package: TIDAK di-blok (file yang sama boleh muncul di
-      //     beberapa paket berbeda).
-      // Tanpa guard `type !== "PackageItem"` di sini, upload paket akan
-      // ter-blok `DOCUMENT_ALREADY_EXISTS` / `DOCUMENT_TITLE_EXISTS` oleh
-      // dokumen yang sudah ada di bucket Personal milik user yang sama.
-      if (type !== "PackageItem") {
-        // [FIX #43] Race-safe dedup hash. Scope identik dengan
-        // `findByUserAndHash` di `PrismaVersionRepository`: dokumen personal
-        // user yang bukan `PackageItem`.
-        const dupHash = await tx.documentVersion.findFirst({
-          where: {
-            hash,
-            document: {
-              userId,
-              groupId: null,
-              type: { not: "PackageItem" },
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        if (!DocumentScope.isPackageItemType(type)) {
+          const personalScopeWhere = scopeToWhere(DocumentScope.personal(userId));
+          const dupHash = await tx.documentVersion.findFirst({
+            where: {
+              hash,
+              document: personalScopeWhere,
             },
-          },
-        });
-        if (dupHash) {
-          throw DocumentError.AlreadyExists();
+          });
+          if (dupHash) {
+            throw DocumentError.AlreadyExists();
+          }
+
+          const dupTitle = await tx.document.findFirst({
+            where: {
+              ...personalScopeWhere,
+              title,
+            },
+          });
+          if (dupTitle) {
+            throw DocumentError.DuplicateTitle(title);
+          }
         }
 
-        // [FIX #43] Race-safe dedup judul, di-scoped ke lingkup Personal.
-        const dupTitle = await tx.document.findFirst({
-          where: {
+        const initialStatus = type === "General" ? "pending" : "draft";
+        const scope = DocumentScope.isPackageItemType(type)
+          ? DocumentScope.packageItem(userId)
+          : DocumentScope.personal(userId);
+
+        const document = await tx.document.create({
+          data: {
             userId,
             title,
-            groupId: null,
-            type: { not: "PackageItem" },
+            type: type,
+            status: initialStatus,
           },
         });
-        if (dupTitle) {
-          throw DocumentError.DuplicateTitle(title);
-        }
-      }
 
-      const initialStatus = type === "General" ? "pending" : "draft";
+        const version = await tx.documentVersion.create({
+          data: {
+            documentId: document.id,
+            userId: userId,
+            ...scopeToVersionData(scope, userId),
+            url,
+            hash,
+          },
+        });
 
-      const document = await tx.document.create({
-        data: {
-          userId,
-          title,
-          type: type,
-          status: initialStatus,
-        },
+        const updatedDocument = await tx.document.update({
+          where: { id: document.id },
+          data: { currentVersionId: version.id },
+          include: {
+            currentVersion: true,
+          },
+        });
+
+        return updatedDocument;
       });
-
-      const version = await tx.documentVersion.create({
-        data: {
-          documentId: document.id,
-          userId: userId,
-          url,
-          hash,
-        },
-      });
-
-      const updatedDocument = await tx.document.update({
-        where: { id: document.id },
-        data: { currentVersionId: version.id },
-        include: {
-          currentVersion: true,
-        },
-      });
-
-      return updatedDocument;
-    });
+    } catch (err) {
+      this._throwDomainDuplicateError(err, { title, hash });
+      throw err;
+    }
   }
 
   /**
@@ -106,31 +103,16 @@ export class PrismaDocumentRepository {
     const skip = (page - 1) * limit;
 
     const searchFilter = search
-        ? {
-          OR: [{ title: { contains: search, mode: "insensitive" } }, { type: { contains: search, mode: "insensitive" } }],
-        }
-        : {};
+      ? {
+        OR: [{ title: { contains: search, mode: "insensitive" } }, { type: { contains: search, mode: "insensitive" } }],
+      }
+      : {};
 
     const statusFilter = status ? { status: status } : {};
 
-    // [FIX BUG-DOCS-LEAK] Strict-separation: halaman Documents personal HANYA
-    // menampilkan dokumen yang user-nya owner DAN bukan dokumen grup/paket.
-    //
-    // Sebelumnya, OR clause melebar ke 3 sumber:
-    //   1. userId: userId
-    //   2. group.members.some.userId === userId  (semua doc di grup yg user member)
-    //   3. signerRequests.some.userId === userId (doc grup yg user jadi signer)
-    // → akibatnya doc grup yang user upload via /dashboard/groups/:id ikut
-    //   muncul di /dashboard/documents (laporan dari user, 9 Mei 2026).
-    //
-    // Sekarang strict: `userId === currentUser AND groupId IS NULL`. Doc grup
-    // muncul di `/dashboard/groups/:id`, doc paket di `/dashboard/packages`
-    // (sudah dilindungi `type: { not: "PackageItem" }` sejak awal).
     const whereClause = {
       AND: [
-        { userId: userId },
-        { groupId: null },
-        { type: { not: "PackageItem" } },
+        scopeToWhere(DocumentScope.personal(userId)),
         searchFilter,
         statusFilter,
       ],
@@ -183,7 +165,7 @@ export class PrismaDocumentRepository {
    * @description Mengambil satu dokumen lengkap dengan relasi yang dibutuhkan
    *   layer service untuk autorisasi (_verifyAccess) dan rendering UI.
    *
-   *   [FIX #31, #45] Otorisasi DIPINDAH ke service layer (`baseDocumentService._verifyAccess`).
+   *   [FIX #31, #45] Otorisasi DIPINDAH ke service layer (`DocumentAccessGuard._verifyAccess`).
    *   Repo dulunya melakukan auth check dan mengembalikan `null` baik untuk
    *   "tidak ditemukan" maupun "tidak berwenang" — ambigu untuk caller. Sekarang:
    *     - return `doc` bila record ada (terlepas dari otorisasi)
@@ -219,22 +201,20 @@ export class PrismaDocumentRepository {
             },
           },
           signerRequests: { include: { user: true } },
+          // [QP-4] Hanya fetch versi ID + signature match untuk auth check.
           versions: {
             select: {
               id: true,
               signaturesPersonal: {
                 where: { signerId: userId },
-                select: { id: true, signerId: true }
-              }
-            }
+                select: { id: true, signerId: true },
+              },
+            },
           },
           currentVersion: {
             include: {
-              // currentVersion.signaturesPersonal TIDAK difilter di sini karena
-              // frontend butuh seluruh daftar signer pada versi aktif. Filter
-              // berbasis user dilakukan di service `_verifyAccess` (in-memory
-              // `matchesUserSig`).
-              signaturesPersonal: true,
+              // [QP-5] Limit signatures sebagai safety net
+              signaturesPersonal: { take: 100 },
               signaturesGroup: {
                 include: {
                   signer: {
@@ -242,16 +222,17 @@ export class PrismaDocumentRepository {
                   },
                 },
                 orderBy: { signedAt: "asc" },
+                take: 100,
               },
               packages: {
                 include: {
                   package: {
-                    select: { userId: true }
+                    select: { userId: true },
                   },
                   signatures: {
-                    where: { signerId: userId }
-                  }
-                }
+                    where: { signerId: userId },
+                  },
+                },
               },
             },
           },
@@ -273,66 +254,95 @@ export class PrismaDocumentRepository {
    * `createWithFirstVersion` (FIX #43).
    */
   async createGroupDocument(userId, groupId, title, url, hash, signerUserIds) {
-    return this.prisma.$transaction(async (tx) => {
-      // [FIX SECURITY-L10] Race-safe dedup hash di scope grup. Dokumen grup
-      // diidentifikasi via `document.groupId`. Hash same di grup yg sama => reject.
-      const dupHash = await tx.documentVersion.findFirst({
-        where: {
-          hash,
-          document: { groupId },
-        },
-      });
-      if (dupHash) {
-        throw DocumentError.AlreadyExists();
-      }
-
-      // [FIX SECURITY-L10] Race-safe dedup judul di scope grup.
-      const dupTitle = await tx.document.findFirst({
-        where: { groupId, title },
-      });
-      if (dupTitle) {
-        throw DocumentError.DuplicateTitle(title);
-      }
-
-      const initialStatus = signerUserIds && signerUserIds.length > 0 ? "pending" : "draft";
-
-      const document = await tx.document.create({
-        data: {
-          userId,
-          groupId,
-          title,
-          status: initialStatus,
-        },
-      });
-
-      const version = await tx.documentVersion.create({
-        data: {
-          documentId: document.id,
-          userId,
-          url,
-          hash,
-        },
-      });
-
-      await tx.document.update({
-        where: { id: document.id },
-        data: { currentVersionId: version.id },
-      });
-
-      if (signerUserIds && signerUserIds.length > 0) {
-        const signerData = signerUserIds.map((signerId) => ({
-          documentId: document.id,
-          userId: signerId,
-          status: "PENDING",
-        }));
-
-        await tx.groupDocumentSigner.createMany({
-          data: signerData,
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const groupScopeWhere = scopeToWhere(DocumentScope.group(groupId));
+        const groupScope = DocumentScope.group(groupId);
+        const dupHash = await tx.documentVersion.findFirst({
+          where: {
+            hash,
+            document: groupScopeWhere,
+          },
         });
-      }
+        if (dupHash) {
+          throw DocumentError.AlreadyExists();
+        }
 
-      return document;
-    });
+        const dupTitle = await tx.document.findFirst({
+          where: { ...groupScopeWhere, title },
+        });
+        if (dupTitle) {
+          throw DocumentError.DuplicateTitle(title);
+        }
+
+        const initialStatus = signerUserIds && signerUserIds.length > 0 ? "pending" : "draft";
+
+        const document = await tx.document.create({
+          data: {
+            userId,
+            groupId,
+            title,
+            status: initialStatus,
+          },
+        });
+
+        const version = await tx.documentVersion.create({
+          data: {
+            documentId: document.id,
+            userId,
+            ...scopeToVersionData(groupScope, userId),
+            url,
+            hash,
+          },
+        });
+
+        await tx.document.update({
+          where: { id: document.id },
+          data: { currentVersionId: version.id },
+        });
+
+        if (signerUserIds && signerUserIds.length > 0) {
+          const signerData = signerUserIds.map((signerId) => ({
+            documentId: document.id,
+            userId: signerId,
+            status: "PENDING",
+          }));
+
+          await tx.groupDocumentSigner.createMany({
+            data: signerData,
+          });
+        }
+
+        return document;
+      });
+    } catch (err) {
+      this._throwDomainDuplicateError(err, { title, hash });
+      throw err;
+    }
+  }
+
+  _throwDomainDuplicateError(err, { title, hash } = {}) {
+    if (err?.code !== "P2002") return;
+
+    const target = Array.isArray(err.meta?.target)
+      ? err.meta.target.join(",")
+      : String(err.meta?.target || err.message || "");
+
+    if (
+      target.includes("title") ||
+      target.includes("documents_personal_title_unique") ||
+      target.includes("documents_group_title_unique")
+    ) {
+      throw DocumentError.DuplicateTitle(title);
+    }
+
+    if (
+      target.includes("hash") ||
+      target.includes("document_versions_personal_hash_unique") ||
+      target.includes("document_versions_group_hash_unique")
+    ) {
+      throw DocumentError.AlreadyExists();
+    }
   }
 
   /**
@@ -340,13 +350,7 @@ export class PrismaDocumentRepository {
    * Ditambahkan pengecekan keberadaan ID untuk menghindari P2025.
    */
   async update(documentId, dataToUpdate) {
-    // [FIX SECURITY-H1] Whitelist field di repo level (defense-in-depth).
-    // Service & controller sudah masing-masing whitelist (FIX #46, #56), tetapi
-    // repo TIDAK boleh percaya input mentah. Bila kelak ada path baru yang lupa
-    // sanitasi sebelum call method ini, repo tetap menolak field liar (mis.
-    // `userId`, `groupId`, `createdAt`). `currentVersionId` ditangani terpisah
-    // sebagai relasi connect/disconnect.
-    const ALLOWED_FIELDS = ["title", "type", "status", "signedFileUrl"];
+    const ALLOWED_FIELDS = ["title", "type", "status", "signedFileUrl", "groupId"];
     const { currentVersionId, ...rawOther } = dataToUpdate;
 
     const finalData = {};
@@ -358,7 +362,6 @@ export class PrismaDocumentRepository {
 
     if (currentVersionId !== undefined) {
       if (currentVersionId === null) {
-        // Hanya lakukan disconnect jika record memang ada (cegah P2025)
         finalData.currentVersion = { disconnect: true };
       } else {
         finalData.currentVersion = {
@@ -368,40 +371,92 @@ export class PrismaDocumentRepository {
     }
 
     try {
-      return await this.prisma.document.update({
-        where: { id: documentId },
-        data: finalData,
-        include: {
-          currentVersion: true,
-        },
+      const shouldSyncVersionScope =
+        Object.prototype.hasOwnProperty.call(finalData, "groupId") ||
+        Object.prototype.hasOwnProperty.call(finalData, "type");
+
+      if (!shouldSyncVersionScope) {
+        return await this.prisma.document.update({
+          where: { id: documentId },
+          data: finalData,
+          include: {
+            currentVersion: true,
+          },
+        });
+      }
+
+      return await this.prisma.$transaction(async (tx) => {
+        const updatedDocument = await tx.document.update({
+          where: { id: documentId },
+          data: finalData,
+          include: {
+            currentVersion: true,
+          },
+        });
+
+        const scope = scopeFromDocument(updatedDocument);
+        await tx.documentVersion.updateMany({
+          where: { documentId },
+          data: scopeToVersionData(scope, updatedDocument.userId),
+        });
+
+        return updatedDocument;
       });
     } catch (err) {
-      // [FIX #35] Sebelumnya: P2025 silently `return null` tanpa log apa pun,
-      // membuat caller bingung: "document not found" atau "baris hilang setelah
-      // pre-check"? Sekarang kita tetap return null (untuk back-compat) namun
-      // log warning supaya operator melihatnya bila terjadi di prod.
       if (err.code === "P2025") {
         console.warn(
           `[PrismaDocumentRepository.update] Dokumen '${documentId}' tidak ditemukan saat update (P2025). Mungkin race delete atau ID salah.`
         );
         return null;
       }
+      this._throwDomainDuplicateError(err, {
+        title: dataToUpdate.title,
+        hash: dataToUpdate.hash,
+      });
       throw CommonError.DatabaseError(`Gagal memperbarui dokumen '${documentId}': ${err.message}`);
     }
   }
 
-  /**
-   * @description Mencari satu dokumen berdasarkan kriteria 'where' kustom.
-   * Ini dibutuhkan oleh GroupService untuk mencari berdasarkan { id, groupId }.
-   * @param {object} query - Objek query Prisma findFirst (misal: { where: { ... } }).
-   * @returns {Promise<object|null>}
-   */
-  // [FIX #34] try/catch wrapper konsisten dengan repo lain.
-  async findFirst(query) {
+  async findPersonalByTitle(userId, title, { excludeDocumentId = null } = {}) {
     try {
+      return await this.prisma.document.findFirst({
+        where: {
+          ...scopeToWhere(DocumentScope.personal(userId)),
+          title,
+          ...(excludeDocumentId ? { NOT: { id: excludeDocumentId } } : {}),
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari dokumen personal berdasarkan judul: ${err.message}`);
+    }
+  }
+
+  async findGroupByTitle(groupId, title, { excludeDocumentId = null } = {}) {
+    try {
+      return await this.prisma.document.findFirst({
+        where: {
+          ...scopeToWhere(DocumentScope.group(groupId)),
+          title,
+          ...(excludeDocumentId ? { NOT: { id: excludeDocumentId } } : {}),
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari dokumen grup berdasarkan judul: ${err.message}`);
+    }
+  }
+
+  async findGroupDocumentById(documentId, groupId, { include = null } = {}) {
+    try {
+      const query = {
+        where: {
+          id: documentId,
+          groupId,
+        },
+      };
+      if (include) query.include = include;
       return await this.prisma.document.findFirst(query);
     } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mencari dokumen: ${err.message}`);
+      throw CommonError.DatabaseError(`Gagal mencari dokumen grup: ${err.message}`);
     }
   }
 
@@ -409,7 +464,6 @@ export class PrismaDocumentRepository {
    * [BARU] Mencari dokumen hanya berdasarkan ID tanpa cek kepemilikan.
    * Digunakan oleh Service untuk validasi delete manual.
    */
-  // [FIX #34] try/catch wrapper konsisten dengan repo lain.
   async findByIdSimple(documentId) {
     try {
       return await this.prisma.document.findUnique({
@@ -451,10 +505,10 @@ export class PrismaDocumentRepository {
       return { count: 1 };
     } catch (err) {
       if (err.code === "P2025") {
-        // Idempotent: anggap delete sukses bila record sudah tidak ada.
         return { count: 0 };
       }
       throw CommonError.DatabaseError(`Gagal menghapus dokumen '${documentId}': ${err.message}`);
     }
   }
 }
+

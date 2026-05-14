@@ -122,6 +122,9 @@ model DocumentVersion {
   createdAt          DateTime            @default(now()) @map("created_at")
   documentId         String              @map("document_id") @db.Uuid
   userId             String?             @map("user_id") @db.Uuid
+  scopeKind          String              @map("scope_kind")
+  scopeUserId        String              @map("scope_user_id") @db.Uuid
+  scopeGroupId       Int?                @map("scope_group_id")
   signedFileHash     String?             @unique @map("signed_file_hash")
   url                String
   digitalSignature   String?             @map("digital_signature")
@@ -135,6 +138,9 @@ model DocumentVersion {
 
   @@unique([documentId, hash], name: "document_version_hash_unique")
   @@index([documentId])
+  @@index([hash])
+  @@index([scopeKind, scopeUserId])
+  @@index([scopeKind, scopeGroupId])
   @@map("document_versions")
 }
 
@@ -223,6 +229,7 @@ model PackageDocument {
 
   @@index([packageId])
   @@index([docVersionId])
+  @@index([packageId, docVersionId])
   @@map("package_documents")
 }
 
@@ -309,6 +316,7 @@ model GroupDocumentSigner {
   documentId       String          @map("document_id") @db.Uuid
   userId           String          @map("user_id") @db.Uuid
   signatureGroupId String?         @unique @map("signature_group_id") @db.Uuid
+  rejectionReason  String?         @map("rejection_reason")
   createdAt        DateTime        @default(now()) @map("created_at")
   updatedAt        DateTime        @updatedAt @map("updated_at")
   document         Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
@@ -415,6 +423,7 @@ enum AuditAction {
   UPDATE_USER
   DELETE_USER
   FORCE_DELETE_DOCUMENT
+  DELETE_PACKAGE
   LOGIN
   LOGOUT
   UPDATE_GROUP

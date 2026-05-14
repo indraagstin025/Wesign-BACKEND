@@ -157,5 +157,21 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
         document: result.document,
       });
     }),
+
+    /**
+     * @description Signer menolak dokumen grup (reject)
+     * @route POST /api/group-signatures/:documentId/reject
+     */
+    rejectDocument: asyncHandler(async (req, res, next) => {
+      const userId = req.user?.id;
+      const { documentId } = req.params;
+      const { reason } = req.body;
+
+      if (!documentId) throw GroupError.BadRequest("Document ID wajib ada.");
+
+      const result = await groupSignatureService.rejectDocument(userId, documentId, reason || null);
+
+      return sendSuccess(res, result.message, result);
+    }),
   };
 };

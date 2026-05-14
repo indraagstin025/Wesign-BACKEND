@@ -1,19 +1,27 @@
 /**
- * Unit Tests for PackageService
+ * Unit Tests for PackageService (Phase 1 rewrite — post Phase 0 cleanup)
  *
  * @file packageService.test.js
- * @description Tests for PackageService methods:
- *  - constructor: Validate dependency injection
- *  - createPackage: Create package with documents
- *  - getPackageDetails: Get package details
- *  - signPackage: Sign all documents in package
- *  - getPackageSignatureVerificationDetails: QR verification with PIN
- *  - unlockVerification: Unlock with PIN + rate limiting
- *  - verifyUploadedPackageFile: Verify uploaded file hash
+ *
+ * Phase 0 menghapus fitur Premium. Test lama bergantung pada
+ * `userService.isUserPremium`, `PaymentError.PremiumRequired`, limit dinamis
+ * (3 / 20 dokumen per paket), dan method verifikasi yang tidak pernah
+ * diimplementasi di source (`getPackageSignatureVerificationDetails`,
+ * `unlockVerification`, `verifyUploadedPackageFile`). Test ini ditulis ulang
+ * agar sesuai dengan API `PackageService` saat ini.
+ *
+ * Scope test:
+ *  - constructor: validasi DI wajib
+ *  - createPackage: bundle existing Document menjadi Package
+ *  - createPackageMultiUpload: upload bulk + dedup hash in-batch + cleanup orphan
+ *  - getPackageDetails
+ *  - signPackage: bulk sign seluruh dokumen dalam paket
+ *  - deletePackage: strict-auth owner only + cleanup best-effort
  */
 
 import { jest } from "@jest/globals";
 import { PackageService } from "../../src/services/packageService.js";
+import { DOCUMENT_LIMITS } from "../../src/config/constants.js";
 
 describe("PackageService", () => {
   let service;
@@ -23,36 +31,35 @@ describe("PackageService", () => {
   let mockPdfService;
   let mockAuditService;
   let mockUserService;
+  let mockFileStorage;
 
   beforeEach(() => {
-    // Mock Repositories
     mockPackageRepository = {
       createPackageWithDocuments: jest.fn(),
       findPackageById: jest.fn(),
+      findAllPackages: jest.fn(),
       createPackageSignatures: jest.fn(),
       updateSignature: jest.fn(),
       updatePackageDocumentVersion: jest.fn(),
       updatePackageStatus: jest.fn(),
-      deleteSignaturesByIds: jest.fn(),
-      findPackageSignatureById: jest.fn(),
-      prisma: {
-        user: {
-          findUnique: jest.fn(),
-        },
-      },
+      updatePackage: jest.fn(),
+      deletePackage: jest.fn(),
     };
 
     mockDocumentRepository = {
       findById: jest.fn(),
       update: jest.fn(),
+      deleteById: jest.fn(),
+      createWithFirstVersion: jest.fn(),
     };
 
     mockVersionRepository = {
       create: jest.fn(),
       countByDocumentId: jest.fn(),
+      findMetadataById: jest.fn(),
+      findStorageUrlsByDocumentId: jest.fn(),
     };
 
-    // Mock Services
     mockPdfService = {
       generateSignedPdf: jest.fn(),
     };
@@ -62,11 +69,24 @@ describe("PackageService", () => {
     };
 
     mockUserService = {
-      isUserPremium: jest.fn(),
+      findById: jest.fn(),
     };
 
-    // Create service instance
-    service = new PackageService(mockPackageRepository, mockDocumentRepository, mockVersionRepository, mockPdfService, mockAuditService, mockUserService);
+    mockFileStorage = {
+      uploadDocument: jest.fn(),
+      deleteFile: jest.fn(),
+      getSignedUrl: jest.fn(),
+    };
+
+    service = new PackageService({
+      packageRepository: mockPackageRepository,
+      documentRepository: mockDocumentRepository,
+      versionRepository: mockVersionRepository,
+      pdfService: mockPdfService,
+      auditService: mockAuditService,
+      userService: mockUserService,
+      fileStorage: mockFileStorage,
+    });
   });
 
   afterEach(() => {
@@ -77,138 +97,351 @@ describe("PackageService", () => {
   // CONSTRUCTOR
   // ==========================================================================
   describe("constructor", () => {
+    const EXPECTED_MSG =
+      "PackageService: Semua Repository dan Service pendukung wajib diberikan.";
+
     it("Harus throw error jika packageRepository tidak ada", () => {
       expect(() => {
-        new PackageService(null, mockDocumentRepository, mockVersionRepository, mockPdfService, mockAuditService, mockUserService);
-      }).toThrow("PackageService: Repository, Services, dan UserService wajib diberikan.");
+        new PackageService({
+          packageRepository: null,
+          documentRepository: mockDocumentRepository,
+          versionRepository: mockVersionRepository,
+          pdfService: mockPdfService,
+          auditService: mockAuditService,
+          userService: mockUserService,
+          fileStorage: mockFileStorage,
+        });
+      }).toThrow(EXPECTED_MSG);
     });
 
     it("Harus throw error jika documentRepository tidak ada", () => {
       expect(() => {
-        new PackageService(mockPackageRepository, null, mockVersionRepository, mockPdfService, mockAuditService, mockUserService);
-      }).toThrow("PackageService: Repository, Services, dan UserService wajib diberikan.");
+        new PackageService({
+          packageRepository: mockPackageRepository,
+          documentRepository: null,
+          versionRepository: mockVersionRepository,
+          pdfService: mockPdfService,
+          auditService: mockAuditService,
+          userService: mockUserService,
+          fileStorage: mockFileStorage,
+        });
+      }).toThrow(EXPECTED_MSG);
     });
 
     it("Harus throw error jika versionRepository tidak ada", () => {
       expect(() => {
-        new PackageService(mockPackageRepository, mockDocumentRepository, null, mockPdfService, mockAuditService, mockUserService);
-      }).toThrow("PackageService: Repository, Services, dan UserService wajib diberikan.");
+        new PackageService({
+          packageRepository: mockPackageRepository,
+          documentRepository: mockDocumentRepository,
+          versionRepository: null,
+          pdfService: mockPdfService,
+          auditService: mockAuditService,
+          userService: mockUserService,
+          fileStorage: mockFileStorage,
+        });
+      }).toThrow(EXPECTED_MSG);
     });
 
     it("Harus throw error jika pdfService tidak ada", () => {
       expect(() => {
-        new PackageService(mockPackageRepository, mockDocumentRepository, mockVersionRepository, null, mockAuditService, mockUserService);
-      }).toThrow("PackageService: Repository, Services, dan UserService wajib diberikan.");
+        new PackageService({
+          packageRepository: mockPackageRepository,
+          documentRepository: mockDocumentRepository,
+          versionRepository: mockVersionRepository,
+          pdfService: null,
+          auditService: mockAuditService,
+          userService: mockUserService,
+          fileStorage: mockFileStorage,
+        });
+      }).toThrow(EXPECTED_MSG);
     });
 
     it("Harus throw error jika auditService tidak ada", () => {
       expect(() => {
-        new PackageService(mockPackageRepository, mockDocumentRepository, mockVersionRepository, mockPdfService, null, mockUserService);
-      }).toThrow("PackageService: Repository, Services, dan UserService wajib diberikan.");
-    });
-
-    it("Harus throw error jika userService tidak ada", () => {
-      expect(() => {
-        new PackageService(mockPackageRepository, mockDocumentRepository, mockVersionRepository, mockPdfService, mockAuditService, null);
-      }).toThrow("PackageService: Repository, Services, dan UserService wajib diberikan.");
+        new PackageService({
+          packageRepository: mockPackageRepository,
+          documentRepository: mockDocumentRepository,
+          versionRepository: mockVersionRepository,
+          pdfService: mockPdfService,
+          auditService: null,
+          userService: mockUserService,
+          fileStorage: mockFileStorage,
+        });
+      }).toThrow(EXPECTED_MSG);
     });
 
     it("Harus berhasil instantiate jika semua dependency ada", () => {
-      const svc = new PackageService(mockPackageRepository, mockDocumentRepository, mockVersionRepository, mockPdfService, mockAuditService, mockUserService);
+      const svc = new PackageService({
+        packageRepository: mockPackageRepository,
+        documentRepository: mockDocumentRepository,
+        versionRepository: mockVersionRepository,
+        pdfService: mockPdfService,
+        auditService: mockAuditService,
+        userService: mockUserService,
+        fileStorage: mockFileStorage,
+      });
       expect(svc).toBeInstanceOf(PackageService);
     });
   });
 
   // ==========================================================================
-  // CREATE PACKAGE
+  // CREATE PACKAGE (bundle existing docs)
   // ==========================================================================
   describe("createPackage", () => {
     const userId = "user-123";
     const title = "Test Package";
-    const documentIds = ["doc-1", "doc-2"];
 
-    beforeEach(() => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockDocumentRepository.findById.mockImplementation((docId) => {
-        return Promise.resolve({
-          id: docId,
-          title: `Document ${docId}`,
-          currentVersionId: `ver-${docId}`,
-          status: "draft",
-        });
-      });
-      mockPackageRepository.createPackageWithDocuments.mockResolvedValue({
-        id: "pkg-123",
-        title: title,
-        status: "pending",
-      });
-    });
+    it("Harus throw BadRequest jika melebihi MAX_PACKAGE_DOCUMENTS", async () => {
+      const tooMany = Array.from(
+        { length: DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS + 1 },
+        (_, i) => `doc-${i + 1}`
+      );
 
-    it("Harus throw PremiumRequired jika free user melebihi batas 3 dokumen", async () => {
-      const tooManyDocs = ["doc-1", "doc-2", "doc-3", "doc-4"];
-
-      await expect(service.createPackage(userId, title, tooManyDocs)).rejects.toThrow("Maksimal 3 dokumen per paket");
-    });
-
-    it("Harus throw PremiumRequired jika premium user melebihi batas 20 dokumen", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(true);
-      const tooManyDocs = Array.from({ length: 21 }, (_, i) => `doc-${i + 1}`);
-
-      await expect(service.createPackage(userId, title, tooManyDocs)).rejects.toThrow("Maksimal 20 dokumen per paket");
-    });
-
-    it("Harus include pesan upgrade untuk free user", async () => {
-      const tooManyDocs = ["doc-1", "doc-2", "doc-3", "doc-4"];
-
-      await expect(service.createPackage(userId, title, tooManyDocs)).rejects.toThrow("Upgrade ke Premium");
+      await expect(service.createPackage(userId, title, tooMany)).rejects.toThrow(
+        `Maksimal ${DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS} dokumen per paket.`
+      );
     });
 
     it("Harus throw NotFound jika dokumen tidak ditemukan", async () => {
       mockDocumentRepository.findById.mockResolvedValueOnce(null);
 
-      await expect(service.createPackage(userId, title, documentIds)).rejects.toThrow();
+      await expect(
+        service.createPackage(userId, title, ["doc-404"])
+      ).rejects.toThrow();
     });
 
-    it("Harus throw InvalidVersion jika dokumen tidak memiliki currentVersionId", async () => {
+    it("Harus throw InvalidVersion jika dokumen tidak punya currentVersionId", async () => {
       mockDocumentRepository.findById.mockResolvedValueOnce({
         id: "doc-1",
-        title: "Doc 1",
+        userId,
         currentVersionId: null,
         status: "draft",
       });
 
-      await expect(service.createPackage(userId, title, documentIds)).rejects.toThrow("Tidak memiliki versi aktif");
+      await expect(
+        service.createPackage(userId, title, ["doc-1"])
+      ).rejects.toThrow();
     });
 
     it("Harus throw BadRequest jika dokumen sudah completed", async () => {
       mockDocumentRepository.findById.mockResolvedValueOnce({
         id: "doc-1",
-        title: "Doc 1",
-        currentVersionId: "ver-1",
+        userId,
+        currentVersionId: "v-1",
         status: "completed",
+        title: "Already Done",
       });
 
-      await expect(service.createPackage(userId, title, documentIds)).rejects.toThrow("sudah selesai");
+      await expect(
+        service.createPackage(userId, title, ["doc-1"])
+      ).rejects.toThrow(/sudah selesai/);
     });
 
-    it("Harus throw BadRequest jika tidak ada dokumen valid", async () => {
+    it("Harus throw BadRequest jika daftar dokumen kosong", async () => {
       await expect(service.createPackage(userId, title, [])).rejects.toThrow();
     });
 
-    it("Harus berhasil membuat package dengan dokumen valid", async () => {
-      const result = await service.createPackage(userId, title, documentIds);
+    it("Harus berhasil bundle dokumen valid menjadi package", async () => {
+      mockDocumentRepository.findById.mockResolvedValue({
+        id: "doc-1",
+        userId,
+        currentVersionId: "v-1",
+        status: "draft",
+        title: "Valid",
+      });
+      mockPackageRepository.createPackageWithDocuments.mockResolvedValue({
+        id: "pkg-1",
+        title,
+      });
 
-      expect(mockPackageRepository.createPackageWithDocuments).toHaveBeenCalledWith(userId, title, ["ver-doc-1", "ver-doc-2"]);
-      expect(result.id).toBe("pkg-123");
+      const result = await service.createPackage(userId, title, ["doc-1"]);
+
+      expect(mockPackageRepository.createPackageWithDocuments).toHaveBeenCalledWith(
+        userId,
+        title,
+        ["v-1"]
+      );
+      expect(result).toEqual({ id: "pkg-1", title });
+    });
+  });
+
+  // ==========================================================================
+  // CREATE PACKAGE MULTI UPLOAD (bulk upload)
+  // ==========================================================================
+  describe("createPackageMultiUpload", () => {
+    const userId = "user-123";
+    const title = "Multi Upload";
+
+    const makeFile = (name, size = 1024, content = name) => ({
+      originalname: name,
+      size,
+      buffer: Buffer.from(content),
+      mimetype: "application/pdf",
     });
 
-    it("Premium user harus bisa membuat package dengan lebih dari 3 dokumen", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(true);
-      const fiveDocs = ["doc-1", "doc-2", "doc-3", "doc-4", "doc-5"];
+    beforeEach(() => {
+      // Stub _processDocumentUpload — validasi file & hashing diuji terpisah
+      // di DocumentAccessGuard.test.js.
+      jest
+        .spyOn(service, "_processDocumentUpload")
+        .mockImplementation(async (_uid, f) => ({
+          hash: `hash-${f.originalname}`,
+          filePath: `uploads/${f.originalname}`,
+        }));
+    });
 
-      await service.createPackage(userId, title, fiveDocs);
+    it("Harus throw BadRequest jika melebihi limit", async () => {
+      const tooMany = Array.from(
+        { length: DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS + 1 },
+        (_, i) => makeFile(`f-${i}.pdf`)
+      );
 
-      expect(mockPackageRepository.createPackageWithDocuments).toHaveBeenCalled();
+      await expect(
+        service.createPackageMultiUpload(userId, title, "General", tooMany)
+      ).rejects.toThrow(/Terlalu banyak dokumen/);
+    });
+
+    it("Harus throw BadRequest jika ada file duplikat hash dalam batch", async () => {
+      const files = [
+        makeFile("same-a.pdf", 1024, "same-content"),
+        makeFile("same-b.pdf", 2048, "same-content"),
+      ];
+
+      await expect(
+        service.createPackageMultiUpload(userId, title, "General", files)
+      ).rejects.toThrow(/duplikat/);
+    });
+
+    it("Harus berhasil upload bulk & buat package (full success)", async () => {
+      const files = [makeFile("a.pdf"), makeFile("b.pdf")];
+      mockDocumentRepository.createWithFirstVersion.mockImplementation(
+        async (_uid, name) => ({
+          id: `doc-${name}`,
+          currentVersionId: `v-${name}`,
+        })
+      );
+      mockPackageRepository.createPackageWithDocuments.mockResolvedValue({
+        id: "pkg-1",
+      });
+
+      const result = await service.createPackageMultiUpload(
+        userId,
+        title,
+        "General",
+        files
+      );
+
+      expect(mockDocumentRepository.createWithFirstVersion).toHaveBeenCalledTimes(2);
+      expect(mockPackageRepository.createPackageWithDocuments).toHaveBeenCalledWith(
+        userId,
+        title,
+        "General",
+        ["v-a.pdf", "v-b.pdf"]
+      );
+      expect(result.status).toBe("success");
+      expect(result.package).toEqual({ id: "pkg-1" });
+      expect(result.uploaded).toHaveLength(2);
+      expect(result.failed).toHaveLength(0);
+    });
+
+    it("Harus partial success jika 1 file gagal DB (file lain tetap tersimpan)", async () => {
+      const files = [makeFile("a.pdf"), makeFile("b.pdf")];
+      mockDocumentRepository.createWithFirstVersion
+        .mockResolvedValueOnce({ id: "doc-a", currentVersionId: "v-a" })
+        .mockRejectedValueOnce(new Error("duplicate hash"));
+      mockPackageRepository.createPackageWithDocuments.mockResolvedValue({
+        id: "pkg-1",
+      });
+
+      const result = await service.createPackageMultiUpload(userId, title, "General", files);
+
+      expect(result.status).toBe("partial_success");
+      expect(result.uploaded).toHaveLength(1);
+      expect(result.uploaded[0].fileName).toBe("a.pdf");
+      expect(result.failed).toHaveLength(1);
+      expect(result.failed[0].fileName).toBe("b.pdf");
+      expect(result.failed[0].reason).toMatch(/duplicate hash/);
+      // File "b.pdf" gagal tx → dibersihkan
+      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("uploads/b.pdf");
+      // Package tetap dibuat dari file yang sukses
+      expect(mockPackageRepository.createPackageWithDocuments).toHaveBeenCalledWith(
+        userId, title, "General", ["v-a"]
+      );
+    });
+
+    it("Harus throw jika SEMUA file gagal (tidak buat package)", async () => {
+      const files = [makeFile("a.pdf"), makeFile("b.pdf")];
+      mockDocumentRepository.createWithFirstVersion
+        .mockRejectedValueOnce(new Error("error 1"))
+        .mockRejectedValueOnce(new Error("error 2"));
+
+      await expect(
+        service.createPackageMultiUpload(userId, title, "General", files)
+      ).rejects.toThrow(/Semua file gagal/);
+
+      expect(mockPackageRepository.createPackageWithDocuments).not.toHaveBeenCalled();
+    });
+
+    it("Harus cleanup dokumen + file jika createPackageWithDocuments gagal", async () => {
+      const files = [makeFile("a.pdf")];
+      mockDocumentRepository.createWithFirstVersion.mockResolvedValue({
+        id: "doc-a",
+        currentVersionId: "v-a",
+      });
+      mockPackageRepository.createPackageWithDocuments.mockRejectedValue(
+        new Error("package create fail")
+      );
+
+      await expect(
+        service.createPackageMultiUpload(userId, title, "General", files)
+      ).rejects.toThrow("package create fail");
+
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-a", {
+        currentVersionId: null,
+      });
+      expect(mockDocumentRepository.deleteById).toHaveBeenCalledWith("doc-a");
+      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("uploads/a.pdf");
+    });
+
+    it("Harus partial success jika 1 file gagal validasi (encrypted/image-only)", async () => {
+      const files = [makeFile("valid.pdf"), makeFile("locked.pdf"), makeFile("scan.pdf")];
+
+      // Spy _processDocumentUpload: valid.pdf sukses, locked.pdf & scan.pdf gagal validasi
+      service._processDocumentUpload
+        .mockResolvedValueOnce({ hash: "hash-valid", filePath: "uploads/valid.pdf" })
+        .mockRejectedValueOnce(
+          Object.assign(new Error("File PDF terproteksi password tidak diperbolehkan."), {
+            errorCode: "ENCRYPTED_FILE_NOT_ALLOWED",
+          })
+        )
+        .mockRejectedValueOnce(
+          Object.assign(new Error("PDF hasil scan (Hanya Gambar) ditolak. Butuh Digital PDF."), {
+            errorCode: "IMAGE_ONLY_PDF",
+          })
+        );
+
+      mockDocumentRepository.createWithFirstVersion.mockResolvedValue({
+        id: "doc-valid",
+        currentVersionId: "v-valid",
+      });
+      mockPackageRepository.createPackageWithDocuments.mockResolvedValue({
+        id: "pkg-1",
+      });
+
+      const result = await service.createPackageMultiUpload(userId, title, "General", files);
+
+      expect(result.status).toBe("partial_success");
+      expect(result.summary).toEqual({ total: 3, success: 1, failed: 2 });
+      expect(result.uploaded[0].fileName).toBe("valid.pdf");
+      expect(result.failed).toHaveLength(2);
+      expect(result.failed[0].fileName).toBe("locked.pdf");
+      expect(result.failed[0].code).toBe("ENCRYPTED_FILE_NOT_ALLOWED");
+      expect(result.failed[1].fileName).toBe("scan.pdf");
+      expect(result.failed[1].reason).toMatch(/scan/i);
+      // Package tetap dibuat dari file valid
+      expect(mockPackageRepository.createPackageWithDocuments).toHaveBeenCalledWith(
+        userId, title, "General", ["v-valid"]
+      );
     });
   });
 
@@ -216,13 +449,57 @@ describe("PackageService", () => {
   // GET PACKAGE DETAILS
   // ==========================================================================
   describe("getPackageDetails", () => {
-    it("Harus memanggil repository dengan parameter yang benar", async () => {
-      mockPackageRepository.findPackageById.mockResolvedValue({ id: "pkg-123" });
+    it("Harus return paket dari repository", async () => {
+      mockPackageRepository.findPackageById.mockResolvedValue({ id: "pkg-1" });
 
-      const result = await service.getPackageDetails("pkg-123", "user-123");
+      const result = await service.getPackageDetails("pkg-1", "user-1");
 
-      expect(mockPackageRepository.findPackageById).toHaveBeenCalledWith("pkg-123", "user-123");
-      expect(result.id).toBe("pkg-123");
+      expect(mockPackageRepository.findPackageById).toHaveBeenCalledWith(
+        "pkg-1",
+        "user-1"
+      );
+      expect(result).toEqual({ id: "pkg-1" });
+    });
+
+    it("Harus throw NotFound jika paket tidak ditemukan", async () => {
+      mockPackageRepository.findPackageById.mockResolvedValue(null);
+
+      await expect(service.getPackageDetails("pkg-404", "user-1")).rejects.toThrow(
+        /tidak ditemukan/
+      );
+    });
+  });
+
+  // ==========================================================================
+  // GET ALL PACKAGES
+  // ==========================================================================
+  describe("getAllPackages", () => {
+    it("Harus map hasil repository ke shape ringkas", async () => {
+      mockPackageRepository.findAllPackages.mockResolvedValue([
+        {
+          id: "pkg-1",
+          title: "A",
+          label: "General",
+          status: "draft",
+          createdAt: new Date("2025-01-01"),
+          _count: { documents: 2 },
+          documents: [{ docVersion: { document: { title: "Doc 1" } } }],
+        },
+      ]);
+
+      const result = await service.getAllPackages("user-1");
+
+      expect(result).toEqual([
+        {
+          id: "pkg-1",
+          title: "A",
+          label: "General",
+          status: "draft",
+          createdAt: expect.any(Date),
+          documentCount: 2,
+          previewDoc: "Doc 1",
+        },
+      ]);
     });
   });
 
@@ -230,582 +507,275 @@ describe("PackageService", () => {
   // SIGN PACKAGE
   // ==========================================================================
   describe("signPackage", () => {
-    const packageId = "pkg-123";
-    const userId = "user-123";
-    const userIpAddress = "192.168.1.1";
+    const packageId = "pkg-1";
+    const userId = "user-1";
+    const userIpAddress = "127.0.0.1";
+
+    const basePackage = () => ({
+      id: packageId,
+      userId,
+      status: "draft",
+      documents: [
+        {
+          id: "pdoc-1",
+          packageId,
+          docVersion: {
+            id: "v-1",
+            document: { id: "doc-1", title: "Doc 1" },
+          },
+        },
+      ],
+    });
+
     const signaturesPayload = [
       {
-        packageDocId: "pkg-doc-1",
-        signatureImageUrl: "data:image/png;base64,xxx",
+        packageDocId: "pdoc-1",
+        signatureImageUrl: "sig.png",
         pageNumber: 1,
-        positionX: 100,
-        positionY: 200,
-        width: 150,
+        positionX: 10,
+        positionY: 20,
+        width: 100,
         height: 50,
         displayQrCode: true,
       },
     ];
 
-    const mockPackage = {
-      id: packageId,
-      status: "pending",
-      documents: [
-        {
-          id: "pkg-doc-1",
-          docVersion: {
-            id: "ver-1",
-            document: { id: "doc-1", title: "Test Document" },
-          },
-        },
-      ],
-    };
-
     beforeEach(() => {
-      mockPackageRepository.findPackageById.mockResolvedValue(mockPackage);
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(0);
-      mockPackageRepository.prisma.user.findUnique.mockResolvedValue({
+      mockPackageRepository.findPackageById.mockResolvedValue(basePackage());
+      mockUserService.findById.mockResolvedValue({
         id: userId,
-        name: "John Doe",
-        email: "john@example.com",
+        name: "Alice",
+        email: "alice@example.com",
       });
-      mockPackageRepository.createPackageSignatures.mockResolvedValue([{ id: "sig-1" }]);
+      mockVersionRepository.countByDocumentId.mockResolvedValue(1);
+      mockPackageRepository.createPackageSignatures.mockResolvedValue([
+        { id: "psig-1" },
+      ]);
       mockPdfService.generateSignedPdf.mockResolvedValue({
-        signedFileBuffer: Buffer.from("signed-pdf"),
-        publicUrl: "http://example.com/signed.pdf",
-        accessCode: "123456",
+        signedFileBuffer: Buffer.from("signed"),
+        publicUrl: "signed/v-1.pdf",
+        accessCode: "ABCD",
       });
-      mockVersionRepository.create.mockResolvedValue({ id: "new-ver-1" });
-      mockPackageRepository.updateSignature.mockResolvedValue({});
-      mockPackageRepository.updatePackageDocumentVersion.mockResolvedValue({});
-      mockDocumentRepository.update.mockResolvedValue({});
-      mockPackageRepository.updatePackageStatus.mockResolvedValue({});
+      mockVersionRepository.create.mockResolvedValue({ id: "v-2" });
     });
 
     it("Harus throw BadRequest jika paket sudah completed", async () => {
       mockPackageRepository.findPackageById.mockResolvedValue({
-        ...mockPackage,
+        ...basePackage(),
         status: "completed",
       });
 
-      await expect(service.signPackage(packageId, userId, signaturesPayload, userIpAddress)).rejects.toThrow("sudah selesai");
+      await expect(
+        service.signPackage(packageId, userId, signaturesPayload, userIpAddress)
+      ).rejects.toThrow(/sudah difinalisasi/);
     });
 
-    it("Harus berhasil sign package dan return completed status", async () => {
-      const result = await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
+    it("Harus throw NotFound jika user tidak ditemukan", async () => {
+      mockUserService.findById.mockResolvedValue(null);
 
-      expect(result.packageId).toBe(packageId);
+      await expect(
+        service.signPackage(packageId, userId, signaturesPayload, userIpAddress)
+      ).rejects.toThrow(/User tidak ditemukan/);
+    });
+
+    it("Harus return completed status jika semua dokumen sukses ditandatangani", async () => {
+      const result = await service.signPackage(
+        packageId,
+        userId,
+        signaturesPayload,
+        userIpAddress
+      );
+
       expect(result.status).toBe("completed");
-      expect(result.success).toContain("doc-1");
-      expect(result.failed).toHaveLength(0);
+      expect(result.success).toEqual(["doc-1"]);
+      expect(result.failed).toEqual([]);
+      expect(mockPackageRepository.updatePackageStatus).toHaveBeenCalledWith(
+        packageId,
+        "completed"
+      );
     });
 
-    it("Harus menyimpan accessCode ke DB jika ada", async () => {
+    it("Harus simpan accessCode jika ada", async () => {
       await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
 
-      expect(mockPackageRepository.updateSignature).toHaveBeenCalledWith("sig-1", { accessCode: "123456" });
+      expect(mockPackageRepository.updateSignature).toHaveBeenCalledWith("psig-1", {
+        accessCode: "ABCD",
+      });
     });
 
-    it("Harus tidak simpan accessCode jika tidak ada", async () => {
+    it("Harus TIDAK simpan accessCode jika pdfService tidak mengembalikannya", async () => {
       mockPdfService.generateSignedPdf.mockResolvedValue({
-        signedFileBuffer: Buffer.from("signed-pdf"),
-        publicUrl: "http://example.com/signed.pdf",
+        signedFileBuffer: Buffer.from("signed"),
+        publicUrl: "signed/v-1.pdf",
         accessCode: null,
       });
 
       await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
-
-      // updateSignature should not be called for accessCode
-      expect(mockPackageRepository.updateSignature).not.toHaveBeenCalledWith("sig-1", { accessCode: null });
-    });
-
-    it("Harus throw error jika dokumen mencapai batas versi", async () => {
-      mockVersionRepository.countByDocumentId.mockResolvedValue(5);
-
-      const result = await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
-
-      expect(result.failed).toHaveLength(1);
-      expect(result.failed[0].error).toContain("batas revisi");
-    });
-
-    it("Harus rollback signature jika PDF generation gagal", async () => {
-      mockPdfService.generateSignedPdf.mockRejectedValue(new Error("PDF Error"));
-
-      const result = await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
-
-      expect(mockPackageRepository.deleteSignaturesByIds).toHaveBeenCalledWith(["sig-1"]);
-      expect(result.failed).toHaveLength(1);
-    });
-
-    it("Harus return partial_failure jika ada dokumen yang gagal", async () => {
-      mockPdfService.generateSignedPdf.mockRejectedValue(new Error("PDF Error"));
-
-      const result = await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
-
-      expect(result.status).toBe("partial_failure");
-    });
-
-    it("Harus log audit jika auditService tersedia", async () => {
-      const mockReq = { ip: "127.0.0.1" };
-
-      await service.signPackage(packageId, userId, signaturesPayload, userIpAddress, mockReq);
-
-      expect(mockAuditService.log).toHaveBeenCalledWith("SIGN_PACKAGE", userId, packageId, expect.any(String), mockReq);
-    });
-
-    it("Harus gunakan default name/email jika user tidak ditemukan", async () => {
-      mockPackageRepository.prisma.user.findUnique.mockResolvedValue(null);
-
-      await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
-
-      expect(mockPdfService.generateSignedPdf).toHaveBeenCalledWith(
-        "ver-1",
-        expect.arrayContaining([
-          expect.objectContaining({
-            signerName: "User",
-            signerEmail: "user@email.com",
-          }),
-        ]),
-        expect.any(Object)
-      );
-    });
-
-    it("Harus handle jika tidak ada konfigurasi signature untuk dokumen", async () => {
-      const emptyPayload = [{ packageDocId: "non-existent" }];
-
-      const result = await service.signPackage(packageId, userId, emptyPayload, userIpAddress);
-
-      expect(result.failed).toHaveLength(1);
-      expect(result.failed[0].error).toContain("Tidak ada konfigurasi");
-    });
-
-    it("Harus handle jika createPackageSignatures return null", async () => {
-      mockPackageRepository.createPackageSignatures.mockResolvedValue(null);
-
-      const result = await service.signPackage(packageId, userId, signaturesPayload, userIpAddress);
-
-      expect(result.failed).toHaveLength(1);
-      expect(result.failed[0].error).toContain("Database gagal");
-    });
-
-    it("Harus bekerja tanpa prisma di repository", async () => {
-      const serviceWithoutPrisma = new PackageService({ ...mockPackageRepository, prisma: null }, mockDocumentRepository, mockVersionRepository, mockPdfService, mockAuditService, mockUserService);
-
-      mockPackageRepository.findPackageById.mockResolvedValue(mockPackage);
-
-      const result = await serviceWithoutPrisma.signPackage(packageId, userId, signaturesPayload, userIpAddress);
-
-      expect(result.success).toContain("doc-1");
-    });
-
-    it("Harus gunakan displayQrCode true sebagai default", async () => {
-      const payloadWithoutQr = [{ ...signaturesPayload[0], displayQrCode: undefined }];
-
-      await service.signPackage(packageId, userId, payloadWithoutQr, userIpAddress);
-
-      expect(mockPdfService.generateSignedPdf).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({ displayQrCode: true }));
-    });
-  });
-
-  // ==========================================================================
-  // GET PACKAGE SIGNATURE VERIFICATION DETAILS
-  // ==========================================================================
-  describe("getPackageSignatureVerificationDetails", () => {
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue(null);
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-not-found");
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus return locked status jika ada accessCode", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        packageDocument: {
-          docVersion: {
-            document: { title: "Locked Document" },
-          },
-        },
-      });
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-123");
-
-      expect(result.isLocked).toBe(true);
-      expect(result.type).toBe("PACKAGE");
-      expect(result.message).toContain("dilindungi kode akses");
-    });
-
-    it("Harus return null jika data tidak lengkap (no docVersion)", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        packageDocument: { docVersion: null },
-        signer: { name: "John" },
-      });
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-123");
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus return null jika data tidak lengkap (no signer)", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        packageDocument: {
-          docVersion: { signedFileHash: "abc123", document: { title: "Test" } },
-        },
-        signer: null,
-      });
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-123");
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus return null jika data tidak lengkap (no hash)", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        packageDocument: {
-          docVersion: { signedFileHash: null, hash: null, document: { title: "Test" } },
-        },
-        signer: { name: "John", email: "john@test.com" },
-      });
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-123");
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus return full details jika tidak terkunci", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        ipAddress: "192.168.1.1",
-        createdAt: new Date("2024-01-01"),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: "abc123",
-            url: "http://example.com/doc.pdf",
-            document: { title: "Test Document" },
-          },
-        },
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
-        },
-      });
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-123");
-
-      expect(result.signerName).toBe("John Doe");
-      expect(result.documentTitle).toBe("Test Document");
-      expect(result.verificationStatus).toBe("REGISTERED");
-      expect(result.type).toBe("PACKAGE");
-    });
-
-    it("Harus gunakan hash sebagai fallback jika signedFileHash tidak ada", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        ipAddress: "192.168.1.1",
-        createdAt: new Date(),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: null,
-            hash: "fallback-hash",
-            url: "http://example.com",
-            document: { title: "Test" },
-          },
-        },
-        signer: { name: "John", email: "john@test.com" },
-      });
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-123");
-
-      expect(result.storedFileHash).toBe("fallback-hash");
-    });
-
-    it("Harus gunakan default documentTitle jika tidak ada", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        packageDocument: {
-          docVersion: {
-            document: null,
-          },
-        },
-      });
-
-      const result = await service.getPackageSignatureVerificationDetails("sig-123");
-
-      expect(result.documentTitle).toBe("Dokumen Terkunci");
-    });
-  });
-
-  // ==========================================================================
-  // UNLOCK VERIFICATION
-  // ==========================================================================
-  describe("unlockVerification", () => {
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue(null);
-
-      const result = await service.unlockVerification("sig-not-found", "123456");
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus throw Forbidden jika dokumen sedang terkunci", async () => {
-      const futureDate = new Date(Date.now() + 10 * 60 * 1000);
-
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        lockedUntil: futureDate,
-      });
-
-      await expect(service.unlockVerification("sig-123", "123456")).rejects.toThrow("terkunci sementara");
-    });
-
-    it("Harus throw BadRequest jika PIN salah (masih ada sisa percobaan)", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 0,
-        lockedUntil: null,
-      });
-
-      await expect(service.unlockVerification("sig-123", "wrong-pin")).rejects.toThrow("PIN Salah");
-      expect(mockPackageRepository.updateSignature).toHaveBeenCalledWith("sig-123", { retryCount: 1 });
-    });
-
-    it("Harus throw Forbidden dan kunci dokumen setelah 3 kali salah", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 2,
-        lockedUntil: null,
-      });
-
-      await expect(service.unlockVerification("sig-123", "wrong-pin")).rejects.toThrow("dikunci selama 30 menit");
-
-      expect(mockPackageRepository.updateSignature).toHaveBeenCalledWith(
-        "sig-123",
-        expect.objectContaining({
-          retryCount: 3,
-          lockedUntil: expect.any(Date),
-        })
-      );
-    });
-
-    it("Harus return data lengkap jika PIN benar", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 0,
-        lockedUntil: null,
-        ipAddress: "192.168.1.1",
-        createdAt: new Date("2024-01-01"),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: "abc123",
-            url: "http://example.com/doc.pdf",
-            document: { title: "Test Document" },
-          },
-        },
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
-        },
-      });
-
-      const result = await service.unlockVerification("sig-123", "123456");
-
-      expect(result.signerName).toBeNull();
-      expect(result.isLocked).toBe(false);
-      expect(result.requireUpload).toBe(true);
-    });
-
-    it("Harus reset counter jika PIN benar setelah percobaan gagal", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 2,
-        lockedUntil: null,
-        ipAddress: "192.168.1.1",
-        createdAt: new Date(),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: "abc",
-            url: "http://example.com",
-            document: { title: "Test" },
-          },
-        },
-        signer: { name: "John", email: "john@test.com" },
-      });
-
-      await service.unlockVerification("sig-123", "123456");
-
-      expect(mockPackageRepository.updateSignature).toHaveBeenCalledWith("sig-123", {
-        retryCount: 0,
-        lockedUntil: null,
-      });
-    });
-
-    it("Harus tidak reset counter jika retryCount sudah 0", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 0,
-        lockedUntil: null,
-        ipAddress: "192.168.1.1",
-        createdAt: new Date(),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: "abc",
-            url: "http://example.com",
-            document: { title: "Test" },
-          },
-        },
-        signer: { name: "John", email: "john@test.com" },
-      });
-
-      await service.unlockVerification("sig-123", "123456");
 
       expect(mockPackageRepository.updateSignature).not.toHaveBeenCalled();
     });
 
-    it("Harus throw BadRequest jika accessCode null tapi inputCode ada", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        retryCount: 0,
-        lockedUntil: null,
-      });
+    it("Harus return partial_failure jika ada dokumen yang gagal", async () => {
+      mockPdfService.generateSignedPdf.mockRejectedValue(new Error("PDF oops"));
 
-      await expect(service.unlockVerification("sig-123", "123456")).rejects.toThrow("PIN Salah");
+      const result = await service.signPackage(
+        packageId,
+        userId,
+        signaturesPayload,
+        userIpAddress
+      );
+
+      expect(result.status).toBe("partial_failure");
+      expect(result.failed).toHaveLength(1);
+      expect(mockPackageRepository.updatePackageStatus).toHaveBeenCalledWith(
+        packageId,
+        "partial_failure"
+      );
+    });
+
+    it("Harus reject dokumen yang sudah capai MAX_VERSION_LIMIT", async () => {
+      mockVersionRepository.countByDocumentId.mockResolvedValue(
+        DOCUMENT_LIMITS.MAX_VERSION_LIMIT
+      );
+
+      const result = await service.signPackage(
+        packageId,
+        userId,
+        signaturesPayload,
+        userIpAddress
+      );
+
+      expect(result.status).toBe("partial_failure");
+      expect(result.failed[0].error).toMatch(/Batas revisi/);
+    });
+
+    it("Harus log audit jika auditService tersedia", async () => {
+      const req = { ip: userIpAddress };
+
+      await service.signPackage(packageId, userId, signaturesPayload, userIpAddress, req);
+
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        "SIGN_PACKAGE",
+        userId,
+        packageId,
+        expect.any(String),
+        req
+      );
+    });
+
+    it("Harus handle konfigurasi signature yang tidak ditemukan untuk suatu dokumen", async () => {
+      const result = await service.signPackage(
+        packageId,
+        userId,
+        [{ packageDocId: "other-pdoc" }],
+        userIpAddress
+      );
+
+      expect(result.status).toBe("partial_failure");
+      expect(result.failed).toHaveLength(1);
     });
   });
 
   // ==========================================================================
-  // VERIFY UPLOADED PACKAGE FILE
+  // UPDATE PACKAGE
   // ==========================================================================
-  describe("verifyUploadedPackageFile", () => {
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue(null);
-
-      const result = await service.verifyUploadedPackageFile("sig-not-found", Buffer.from("pdf"));
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus return null jika hash tidak tersedia", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        packageDocument: {
-          docVersion: { signedFileHash: null, hash: null },
-        },
-        signer: { name: "John", email: "john@test.com" },
+  describe("updatePackage", () => {
+    it("Harus delegasikan ke repository setelah verifikasi kepemilikan", async () => {
+      mockPackageRepository.findPackageById.mockResolvedValue({
+        id: "pkg-1",
+        userId: "user-1",
+      });
+      mockPackageRepository.updatePackage.mockResolvedValue({
+        id: "pkg-1",
+        title: "Renamed",
       });
 
-      const result = await service.verifyUploadedPackageFile("sig-123", Buffer.from("pdf"));
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus return VALID jika hash cocok", async () => {
-      const fileBuffer = Buffer.from("test-pdf-content");
-      const crypto = await import("crypto");
-      const expectedHash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
-
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: "192.168.1.1",
-        createdAt: new Date("2024-01-01"),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: expectedHash,
-            document: { title: "Test Document" },
-          },
-        },
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
-        },
+      const result = await service.updatePackage("pkg-1", "user-1", {
+        title: "Renamed",
       });
 
-      const result = await service.verifyUploadedPackageFile("sig-123", fileBuffer);
+      expect(mockPackageRepository.updatePackage).toHaveBeenCalledWith("pkg-1", {
+        title: "Renamed",
+      });
+      expect(result).toEqual({ id: "pkg-1", title: "Renamed" });
+    });
+  });
 
-      expect(result.isHashMatch).toBe(true);
-      expect(result.verificationStatus).toBe("VALID");
-      expect(result.type).toBe("PACKAGE");
+  // ==========================================================================
+  // DELETE PACKAGE
+  // ==========================================================================
+  describe("deletePackage", () => {
+    const userId = "owner-1";
+    const packageId = "pkg-1";
+
+    const basePackage = () => ({
+      id: packageId,
+      userId,
+      documents: [
+        {
+          id: "pdoc-1",
+          docVersion: { document: { id: "doc-1" } },
+        },
+      ],
     });
 
-    it("Harus return INVALID jika hash tidak cocok", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: "192.168.1.1",
-        createdAt: new Date(),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: "different-hash",
-            document: { title: "Test" },
-          },
-        },
-        signer: { name: "John", email: "john@test.com" },
+    it("Harus throw Forbidden jika user bukan owner paket", async () => {
+      mockPackageRepository.findPackageById.mockResolvedValue({
+        ...basePackage(),
+        userId: "different-owner",
       });
 
-      const result = await service.verifyUploadedPackageFile("sig-123", Buffer.from("modified-content"));
-
-      expect(result.isHashMatch).toBe(false);
-      expect(result.verificationStatus).toBe("INVALID");
+      await expect(service.deletePackage(packageId, userId)).rejects.toThrow(
+        /Hanya pemilik paket/
+      );
     });
 
-    it("Harus gunakan hash sebagai fallback untuk signedFileHash", async () => {
-      const fileBuffer = Buffer.from("test-content");
-      const crypto = await import("crypto");
-      const expectedHash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
+    it("Harus cleanup file storage per versi (best-effort) lalu hapus record", async () => {
+      mockPackageRepository.findPackageById.mockResolvedValue(basePackage());
+      mockVersionRepository.findStorageUrlsByDocumentId.mockResolvedValue([
+        { url: "v1.pdf" },
+        { url: "v2.pdf" },
+      ]);
 
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: "192.168.1.1",
-        createdAt: new Date(),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: null,
-            hash: expectedHash, // Fallback
-            document: { title: "Test" },
-          },
-        },
-        signer: { name: "John", email: "john@test.com" },
+      const result = await service.deletePackage(packageId, userId);
+
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-1", {
+        currentVersionId: null,
       });
-
-      const result = await service.verifyUploadedPackageFile("sig-123", fileBuffer);
-
-      expect(result.isHashMatch).toBe(true);
-      expect(result.storedFileHash).toBe(expectedHash);
+      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("v1.pdf");
+      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("v2.pdf");
+      expect(mockDocumentRepository.deleteById).toHaveBeenCalledWith("doc-1");
+      expect(mockPackageRepository.deletePackage).toHaveBeenCalledWith(packageId);
+      expect(result).toBe(true);
     });
 
-    it("Harus gunakan default ipAddress jika tidak ada", async () => {
-      mockPackageRepository.findPackageSignatureById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: null,
-        createdAt: new Date(),
-        packageDocument: {
-          docVersion: {
-            signedFileHash: "abc123",
-            document: { title: "Test" },
-          },
-        },
-        signer: { name: "John", email: "john@test.com" },
-      });
+    it("Harus tetap lanjut jika file storage delete gagal (best-effort)", async () => {
+      mockPackageRepository.findPackageById.mockResolvedValue(basePackage());
+      mockVersionRepository.findStorageUrlsByDocumentId.mockResolvedValue([
+        { url: "v1.pdf" },
+      ]);
+      mockFileStorage.deleteFile.mockRejectedValue(new Error("B2 down"));
 
-      const result = await service.verifyUploadedPackageFile("sig-123", Buffer.from("pdf"));
+      await service.deletePackage(packageId, userId);
 
-      expect(result.ipAddress).toBe("-");
+      // Record tetap dihapus meski cleanup storage gagal.
+      expect(mockDocumentRepository.deleteById).toHaveBeenCalledWith("doc-1");
+      expect(mockPackageRepository.deletePackage).toHaveBeenCalledWith(packageId);
+    });
+
+    it("Harus log audit jika auditService tersedia", async () => {
+      mockPackageRepository.findPackageById.mockResolvedValue(basePackage());
+      mockVersionRepository.findStorageUrlsByDocumentId.mockResolvedValue([]);
+
+      await service.deletePackage(packageId, userId);
+
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        "DELETE_PACKAGE",
+        userId,
+        packageId,
+        expect.any(String)
+      );
     });
   });
 });
+

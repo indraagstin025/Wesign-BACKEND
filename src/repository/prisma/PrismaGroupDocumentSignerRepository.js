@@ -48,6 +48,7 @@ export class PrismaGroupDocumentSignerRepository {
 
   /**
    * Mencari dokumen yang PERLU ditandatangani oleh User tertentu (Untuk Dashboard).
+   * [GP-2] Optimized: hanya select field yang dibutuhkan untuk list view.
    */
   async findPendingByUser(userId) {
     try {
@@ -56,11 +57,17 @@ export class PrismaGroupDocumentSignerRepository {
           userId,
           status: "PENDING",
         },
-        include: {
+        select: {
+          id: true,
+          status: true,
+          createdAt: true,
           document: {
-            include: {
-              currentVersion: true,
-              group: { select: { name: true } },
+            select: {
+              id: true,
+              title: true,
+              status: true,
+              createdAt: true,
+              group: { select: { id: true, name: true } },
             },
           },
         },
@@ -266,6 +273,56 @@ export class PrismaGroupDocumentSignerRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal membersihkan status signer member: ${err.message}`);
+    }
+  }
+
+  /**
+   * Update status signer menjadi REJECTED beserta alasan penolakan.
+   * Hanya bisa dilakukan jika status masih PENDING.
+   * @param {string} documentId
+   * @param {string} userId
+   * @param {string|null} reason - Alasan penolakan (opsional)
+   * @returns {Promise<{count: number}>}
+   */
+  async updateStatusToRejected(documentId, userId, reason = null) {
+    try {
+      const result = await this.prisma.groupDocumentSigner.updateMany({
+        where: {
+          documentId,
+          userId,
+          status: "PENDING",
+        },
+        data: {
+          status: "REJECTED",
+          rejectionReason: reason,
+        },
+      });
+
+      if (result.count === 0) {
+        console.warn(`[Warning] Gagal reject. User ${userId} tidak ada di list atau sudah bukan PENDING.`);
+      }
+
+      return result;
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal update status penolakan: ${err.message}`);
+    }
+  }
+
+  /**
+   * Menghitung jumlah signer yang REJECTED di dokumen.
+   * @param {string} documentId
+   * @returns {Promise<number>}
+   */
+  async countRejectedSigners(documentId) {
+    try {
+      return await this.prisma.groupDocumentSigner.count({
+        where: {
+          documentId,
+          status: "REJECTED",
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal menghitung rejected signers: ${err.message}`);
     }
   }
 }

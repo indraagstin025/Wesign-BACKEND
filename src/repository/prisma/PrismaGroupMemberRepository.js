@@ -23,12 +23,17 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
     try {
       // [POST-MIGRASI] Pakai findUnique compound karena schema sudah punya
       // @@unique([groupId, userId], name: "unique_member_per_group").
+      // [SB-3] Include group.name — caller (createGroupDocument, assignDocumentToGroup)
+      // akses `member.group.name` untuk notifikasi.
       const result = await this.prisma.groupMember.findUnique({
         where: {
           unique_member_per_group: {
             groupId,
             userId,
           },
+        },
+        include: {
+          group: { select: { id: true, name: true } },
         },
       });
       return result;

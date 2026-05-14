@@ -7,7 +7,7 @@
 
 import { jest } from "@jest/globals";
 
-// Mock pdfjs-dist (ESM) sebelum import service — `baseDocumentService` me-reach
+// Mock pdfjs-dist (ESM) sebelum import service — `DocumentAccessGuard` me-reach
 // pdfValidator → pdfjs-dist yang tidak bisa di-parse Jest tanpa transform.
 jest.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({}), { virtual: true });
 jest.mock("../../src/utils/pdfValidator.js", () => ({
@@ -69,18 +69,18 @@ describe("GroupDocumentService.updateGroupDocumentSigners", () => {
       emit: jest.fn(),
     };
 
-    service = new GroupDocumentService(
-      mockDocumentRepository,
-      mockVersionRepository,
-      mockGroupMemberRepository,
-      mockGroupDocumentSignerRepository,
-      mockGroupSignatureRepository,
-      mockFileStorage,
-      mockUserService,
-      mockPdfService,
-      mockNotificationService,
-      mockIo
-    );
+    service = new GroupDocumentService({
+      documentRepository: mockDocumentRepository,
+      versionRepository: mockVersionRepository,
+      groupMemberRepository: mockGroupMemberRepository,
+      groupDocumentSignerRepository: mockGroupDocumentSignerRepository,
+      groupSignatureRepository: mockGroupSignatureRepository,
+      fileStorage: mockFileStorage,
+      userService: mockUserService,
+      pdfService: mockPdfService,
+      notificationService: mockNotificationService,
+      io: mockIo,
+    });
   });
 
   afterEach(() => {
@@ -260,3 +260,4 @@ describe("GroupDocumentService.updateGroupDocumentSigners", () => {
     );
   });
 });
+

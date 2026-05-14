@@ -1,6 +1,6 @@
 /**
- * Unit Tests for BaseDocumentService — fokus pada FIX #42 (security:
- * `_verifyAccess` `isPersonalSigner` false-positive) dan FIX #44 (admin
+ * Unit Tests for DocumentAccessGuard — fokus pada FIX #42 (security:
+ * `verifyAccess` `isPersonalSigner` false-positive) dan FIX #44 (admin
  * grup branch dipakai bila `groupMemberRepository` di-inject).
  */
 
@@ -12,10 +12,10 @@ jest.mock("../../src/utils/pdfValidator.js", () => ({
   isPdfImageOnly: jest.fn().mockResolvedValue(false),
 }));
 
-import { BaseDocumentService } from "../../src/services/baseDocumentService.js";
+import { DocumentAccessGuard } from "../../src/domain/DocumentAccessGuard.js";
 import DocumentError from "../../src/errors/DocumentError.js";
 
-describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
+describe("DocumentAccessGuard.verifyAccess — security & admin grup", () => {
   const owner = "owner-1";
   const signer = "signer-1";
   const stranger = "stranger-1";
@@ -29,7 +29,7 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
     mockGroupMemberRepository = {
       findByGroupAndUser: jest.fn().mockResolvedValue(null),
     };
-    service = new BaseDocumentService({}, {}, mockGroupMemberRepository);
+    service = new DocumentAccessGuard({ groupMemberRepository: mockGroupMemberRepository });
   });
 
   // ----- FIX #42 ---------------------------------------------------
@@ -37,7 +37,7 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
   describe("[FIX #42] isPersonalSigner harus filter signerId === userId", () => {
     it("Owner langsung lolos (kontrol)", async () => {
       const doc = { userId: owner, versions: [], signerRequests: [] };
-      await expect(service._verifyAccess(doc, owner)).resolves.toBeUndefined();
+      await expect(service.verifyAccess(doc, owner)).resolves.toBeUndefined();
     });
 
     it("Stranger TIDAK boleh lolos hanya karena dokumen ada signature user lain (versions[].signaturesPersonal)", async () => {
@@ -48,7 +48,7 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
         ],
         signerRequests: [],
       };
-      await expect(service._verifyAccess(doc, stranger, "denied")).rejects.toBeInstanceOf(
+      await expect(service.verifyAccess(doc, stranger, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
     });
@@ -59,7 +59,7 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
         currentVersion: { signaturesPersonal: [{ signerId: signer }] },
         signerRequests: [],
       };
-      await expect(service._verifyAccess(doc, stranger, "denied")).rejects.toBeInstanceOf(
+      await expect(service.verifyAccess(doc, stranger, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
     });
@@ -70,7 +70,7 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
         versions: [{ signaturesPersonal: [{ signerId: signer }] }],
         signerRequests: [],
       };
-      await expect(service._verifyAccess(doc, signer)).resolves.toBeUndefined();
+      await expect(service.verifyAccess(doc, signer)).resolves.toBeUndefined();
     });
 
     it("Signer asli lolos pada currentVersion.signaturesPersonal", async () => {
@@ -79,22 +79,22 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
         currentVersion: { signaturesPersonal: [{ signerId: signer }] },
         signerRequests: [],
       };
-      await expect(service._verifyAccess(doc, signer)).resolves.toBeUndefined();
+      await expect(service.verifyAccess(doc, signer)).resolves.toBeUndefined();
     });
 
     it("Tidak crash bila versions / signaturesPersonal kosong / undefined", async () => {
       const doc1 = { userId: owner, signerRequests: [] };
-      await expect(service._verifyAccess(doc1, stranger, "denied")).rejects.toBeInstanceOf(
+      await expect(service.verifyAccess(doc1, stranger, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
 
       const doc2 = { userId: owner, versions: [], signerRequests: [] };
-      await expect(service._verifyAccess(doc2, stranger, "denied")).rejects.toBeInstanceOf(
+      await expect(service.verifyAccess(doc2, stranger, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
 
       const doc3 = { userId: owner, versions: [{}], signerRequests: [] };
-      await expect(service._verifyAccess(doc3, stranger, "denied")).rejects.toBeInstanceOf(
+      await expect(service.verifyAccess(doc3, stranger, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
     });
@@ -106,7 +106,7 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
         versions: [],
         signerRequests: [{ userId: signer }],
       };
-      await expect(service._verifyAccess(doc, signer)).resolves.toBeUndefined();
+      await expect(service.verifyAccess(doc, signer)).resolves.toBeUndefined();
     });
   });
 
@@ -121,7 +121,7 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
       });
 
       const doc = { userId: owner, groupId, signerRequests: [], versions: [] };
-      await expect(service._verifyAccess(doc, admin)).resolves.toBeUndefined();
+      await expect(service.verifyAccess(doc, admin)).resolves.toBeUndefined();
       expect(mockGroupMemberRepository.findByGroupAndUser).toHaveBeenCalledWith(groupId, admin);
     });
 
@@ -133,26 +133,27 @@ describe("BaseDocumentService._verifyAccess — security & admin grup", () => {
       });
 
       const doc = { userId: owner, groupId, signerRequests: [], versions: [] };
-      await expect(service._verifyAccess(doc, stranger, "denied")).rejects.toBeInstanceOf(
+      await expect(service.verifyAccess(doc, stranger, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
     });
 
     it("Bila groupMemberRepository == null, cabang admin grup di-skip & user akan ditolak", async () => {
-      const serviceNoRepo = new BaseDocumentService({}, {}, null);
+      const serviceNoRepo = new DocumentAccessGuard();
       const doc = { userId: owner, groupId, signerRequests: [], versions: [] };
 
-      await expect(serviceNoRepo._verifyAccess(doc, admin, "denied")).rejects.toBeInstanceOf(
+      await expect(serviceNoRepo.verifyAccess(doc, admin, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
     });
 
     it("Cabang admin grup tidak dipanggil bila document.groupId tidak ada", async () => {
       const doc = { userId: owner, groupId: null, signerRequests: [], versions: [] };
-      await expect(service._verifyAccess(doc, admin, "denied")).rejects.toBeInstanceOf(
+      await expect(service.verifyAccess(doc, admin, "denied")).rejects.toBeInstanceOf(
         DocumentError
       );
       expect(mockGroupMemberRepository.findByGroupAndUser).not.toHaveBeenCalled();
     });
   });
 });
+

@@ -1,6 +1,7 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { uploadDocumentsArray } from "../middleware/uploadMiddleware.js";
+import { packageUploadRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 /**
  * Membuat router untuk endpoint terkait Signing Package.
@@ -23,7 +24,7 @@ export const createPackageRoutes = (packageController) => {
    * @desc    Membuat paket baru dengan mengunggah beberapa dokumen sekaligus.
    * @access  Private
    */
-  router.post("/upload", authMiddleware, uploadDocumentsArray, packageController.uploadPackage);
+  router.post("/upload", authMiddleware, packageUploadRateLimiter, uploadDocumentsArray, packageController.uploadPackage);
 
   /**
    * @route   GET /api/packages

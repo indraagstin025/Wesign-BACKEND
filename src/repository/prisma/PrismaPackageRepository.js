@@ -48,15 +48,20 @@ export class PrismaPackageRepository extends PackageRepository {
   /**
    * @param packageId
    * @param userId
+   *
+   * [QP-3] Sebelumnya: OR clause + nested `some` subquery dalam satu query besar.
+   * Sekarang: pisah jadi 2 step — (1) cek akses ringan, (2) fetch data lengkap.
+   * Menghindari subquery EXISTS 2 level deep yang tidak bisa pakai index efisien.
    */
   async findPackageById(packageId, userId) {
     try {
-      const pkg = await this.prisma.signingPackage.findFirst({
+      // Step 1: Cek akses (ringan — hanya cek existence, tanpa include berat)
+      const hasAccess = await this.prisma.signingPackage.findFirst({
         where: {
           id: packageId,
           OR: [
             { userId: userId },
-            { 
+            {
               documents: {
                 some: {
                   signatures: {
@@ -67,26 +72,30 @@ export class PrismaPackageRepository extends PackageRepository {
             }
           ]
         },
+        select: { id: true },
+      });
+
+      if (!hasAccess) {
+        throw CommonError.NotFound(`Paket tanda tangan dengan ID '${packageId}' tidak ditemukan.`);
+      }
+
+      // Step 2: Fetch data lengkap (tanpa OR clause — langsung by PK, jauh lebih cepat)
+      return await this.prisma.signingPackage.findUnique({
+        where: { id: packageId },
         include: {
           documents: {
-            orderBy: {order: "asc"},
+            orderBy: { order: "asc" },
             include: {
               signatures: true,
               docVersion: {
                 include: {
-                  document: {select: {id: true, title: true}},
+                  document: { select: { id: true, title: true } },
                 },
               },
             },
           },
         },
       });
-
-      if (!pkg) {
-        throw CommonError.NotFound(`Paket tanda tangan dengan ID '${packageId}' tidak ditemukan.`);
-      }
-
-      return pkg;
     } catch (error) {
       if (error instanceof CommonError) throw error;
       throw CommonError.DatabaseError(`Gagal mencari paket: ${error.message}`);
@@ -113,43 +122,70 @@ export class PrismaPackageRepository extends PackageRepository {
 
   /**
    * @description Memindahkan relasi PackageDocument dari versi lama (Draft) ke versi baru (Signed).
+   *
+   * [QP-2] Sebelumnya: `findFirst` + `update` (2 round-trips per dokumen).
+   * Sekarang: `updateMany` (1 round-trip). Dalam `signPackage` yang proses
+   * N dokumen paralel, ini mengurangi dari 2N ke N round-trips total.
+   *
+   * @returns {Promise<{count: number}>} Jumlah record yang di-update (0 atau 1).
    */
   async updatePackageDocumentVersion(packageId, oldVersionId, newVersionId) {
     try {
-      const packageDoc = await this.prisma.packageDocument.findFirst({
+      const result = await this.prisma.packageDocument.updateMany({
         where: {
           packageId: packageId,
           docVersionId: oldVersionId,
         },
-      });
-
-      if (!packageDoc) {
-        console.warn(`[Repo] PackageDocument tidak ditemukan untuk dipindahkan. Pkg: ${packageId}, Ver: ${oldVersionId}`);
-        return null;
-      }
-
-      return await this.prisma.packageDocument.update({
-        where: {id: packageDoc.id},
         data: {
           docVersionId: newVersionId,
         },
       });
+
+      if (result.count === 0) {
+        console.warn(`[Repo] PackageDocument tidak ditemukan untuk dipindahkan. Pkg: ${packageId}, Ver: ${oldVersionId}`);
+      }
+
+      return result;
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal memindahkan versi dokumen paket: ${error.message}`);
     }
   }
 
   /**
-   * @description Menyimpan banyak signature sekaligus.
-   * UPDATE: Karena schema.prisma sudah ada ipAddress, method ini otomatis support
-   * selama objek 'signaturesData' memiliki properti ipAddress.
+   * @description Menyimpan banyak signature sekaligus dalam 1 round-trip.
+   *
+   * [QP-1] Sebelumnya: `Promise.all(map(create))` — N individual INSERT
+   * (N round-trips ke DB). Untuk 5 dokumen × 3 TTD = 15 round-trips.
+   * Sekarang: `createManyAndReturn` (Prisma 5.14+) — 1 round-trip.
+   * Fallback: `createMany` + `findMany` untuk Prisma < 5.14.
+   *
    * @param {object[]} signaturesData
+   * @returns {Promise<object[]>} Array of created signatures with IDs
    */
   async createPackageSignatures(signaturesData) {
     try {
-      const promises = signaturesData.map((data) => this.prisma.packageSignature.create({data: data}));
+      // Prisma 5.14+ supports createManyAndReturn
+      if (this.prisma.packageSignature.createManyAndReturn) {
+        return await this.prisma.packageSignature.createManyAndReturn({
+          data: signaturesData,
+        });
+      }
 
-      return await Promise.all(promises);
+      // Fallback for older Prisma: createMany + findMany (2 round-trips, still better than N)
+      await this.prisma.packageSignature.createMany({
+        data: signaturesData,
+      });
+
+      // Fetch back the created records by matching packageDocumentId + signerId
+      return await this.prisma.packageSignature.findMany({
+        where: {
+          OR: signaturesData.map((s) => ({
+            packageDocumentId: s.packageDocumentId,
+            signerId: s.signerId,
+          })),
+        },
+        orderBy: { createdAt: "asc" },
+      });
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal menyimpan data tanda tangan paket: ${error.message}`);
     }
@@ -223,36 +259,65 @@ export class PrismaPackageRepository extends PackageRepository {
 
 
   /**
-   * [NEW] Fetch all packages for a specific user.
+   * [NEW] Fetch all packages for a specific user with server-side pagination.
    * @param {string} userId
+   * @param {object} options - { page, limit, status, search }
+   * @returns {{ data: object[], meta: { total, page, limit, totalPages } }}
    */
-  async findAllPackages(userId) {
+  async findAllPackages(userId, { page = 1, limit = 5, status = null, search = null } = {}) {
     try {
-      return await this.prisma.signingPackage.findMany({
-        where: { userId: userId },
-        orderBy: { createdAt: 'desc' }, // Show newest packages first
-        select: {
-          id: true,
-          title: true,
-          label: true,
-          status: true,
-          createdAt: true,
-          documents: {
-            orderBy: { order: 'asc' },
-            take: 1, // Optimization: Only fetch the first document for preview/title
-            select: {
-              docVersion: {
-                select: {
-                  document: { select: { title: true } }
+      const skip = (page - 1) * limit;
+
+      const where = {
+        userId,
+        ...(status ? { status } : {}),
+        ...(search ? { title: { contains: search, mode: 'insensitive' } } : {}),
+      };
+
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.signingPackage.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            title: true,
+            label: true,
+            status: true,
+            createdAt: true,
+            documents: {
+              orderBy: { order: 'asc' },
+              take: 1,
+              select: {
+                docVersion: {
+                  select: {
+                    document: { select: { title: true } }
+                  }
                 }
               }
+            },
+            _count: {
+              select: { documents: true }
             }
-          },
-          _count: {
-            select: { documents: true } // Efficiently count total documents in the package
           }
-        }
-      });
+        }),
+        this.prisma.signingPackage.count({ where }),
+      ]);
+
+      return {
+        data: data.map(pkg => ({
+          ...pkg,
+          documentCount: pkg._count.documents,
+          previewDoc: pkg.documents[0]?.docVersion?.document?.title || pkg.title || 'Untitled Package',
+        })),
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+      };
     } catch (error) {
       throw CommonError.DatabaseError(`Failed to fetch package list: ${error.message}`);
     }
