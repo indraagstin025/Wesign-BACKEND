@@ -140,21 +140,58 @@ export class PrismaAdminRepository {
   }
 
   /**
-   * Mengambil semua dokumen untuk keperluan moderasi admin.
+   * Mengambil semua dokumen untuk keperluan moderasi admin (paginated).
+   *
+   * [H-11] Sebelumnya tanpa pagination — load semua dokumen sekaligus.
+   * Untuk produksi dengan ribuan dokumen, ini memicu OOM/latency tinggi.
+   * Sekarang server-side pagination dengan default sama seperti
+   * `findDeletedDocuments`. Backward compatible: caller lama tanpa argumen
+   * dapat default page=1, limit=10.
+   *
+   * @param {{page?:number, limit?:number, search?:string, status?:string}} [options]
    */
-  async findAllDocuments() {
-    return await this.prisma.document.findMany({
-      // Hapus 'take: limit' agar mengambil semua data
-      orderBy: { createdAt: "desc" },
-      include: {
-        owner: {
-          select: { name: true, email: true }
+  async findAllDocuments({ page = 1, limit = 10, search = null, status = null } = {}) {
+    try {
+      const skip = (page - 1) * limit;
+
+      const where = {
+        ...(status ? { status } : {}),
+        ...(search
+          ? {
+              OR: [
+                { title: { contains: search, mode: "insensitive" } },
+                { type: { contains: search, mode: "insensitive" } },
+              ],
+            }
+          : {}),
+      };
+
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.document.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          skip,
+          take: limit,
+          include: {
+            owner: { select: { name: true, email: true } },
+            group: { select: { name: true } },
+          },
+        }),
+        this.prisma.document.count({ where }),
+      ]);
+
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
         },
-        group: {
-          select: { name: true }
-        },
-      },
-    });
+      };
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal mengambil daftar dokumen: ${error.message}`);
+    }
   }
 
   async getTrafficStats() {

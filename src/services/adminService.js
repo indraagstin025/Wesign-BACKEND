@@ -115,10 +115,11 @@ export class AdminService {
   }
 
   /**
-   * Mengambil semua dokumen di sistem.
+   * Mengambil semua dokumen di sistem (paginated).
+   * @param {{page?:number, limit?:number, search?:string, status?:string}} [options]
    */
-  async getAllDocuments() {
-    return this.adminRepository.findAllDocuments();
+  async getAllDocuments(options = {}) {
+    return this.adminRepository.findAllDocuments(options);
   }
 
   /**

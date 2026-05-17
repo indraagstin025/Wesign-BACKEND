@@ -88,16 +88,18 @@ export const createAdminController = (adminService) => {
     }),
 
     /**
-     * @description Mengambil semua dokumen di sistem untuk moderasi
-     * @route GET /api/admin/documents
+     * @description Mengambil semua dokumen di sistem untuk moderasi (paginated).
+     * @route GET /api/admin/documents?page=1&limit=10&search=&status=
      * @access Admin only
      */
     getAllDocuments: asyncHandler(async (req, res) => {
-      const documents = await adminService.getAllDocuments();
-      return sendSuccess(res, "Daftar dokumen berhasil diambil.", {
-        count: documents.length,
-        documents: documents,
-      });
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+      const search = req.query.search || null;
+      const status = req.query.status || null;
+
+      const result = await adminService.getAllDocuments({ page, limit, search, status });
+      return sendSuccess(res, "Daftar dokumen berhasil diambil.", result);
     }),
 
     /**
