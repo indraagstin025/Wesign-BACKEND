@@ -15,27 +15,27 @@ Operasi multi-step tanpa transaksi, query N+1, security defense-in-depth yang le
 
 | ID | Issue | Status | File Utama | Effort | Commit |
 |----|-------|--------|------------|--------|--------|
-| [H-1](#h-1) | Race condition `signDocument` (pendingCount stale) | ⬜ Belum | `services/groupSignatureService.js` | 1-2 jam | — |
-| [H-2](#h-2) | `signDocument` partial state saat error | ⬜ Belum | `services/groupSignatureService.js` | 1 jam | — |
-| [H-3](#h-3) | `useOldVersion` non-atomic + file delete order | ⬜ Belum | `application/documents/DocumentUseCases.js` | 2 jam | — |
-| [H-4](#h-4) | `signPackage` non-atomic per dokumen | ⬜ Belum | `application/packages/PackageUseCases.js` | 3 jam | — |
+| [H-1](#h-1) | Race condition `signDocument` (pendingCount stale) | ✅ Selesai | `services/groupSignatureService.js` | 1-2 jam | `80f7a37` |
+| [H-2](#h-2) | `signDocument` partial state saat error | ✅ Selesai | `services/groupSignatureService.js` | 1 jam | `80f7a37` |
+| [H-3](#h-3) | `useOldVersion` non-atomic + file delete order | ✅ Selesai | `application/documents/DocumentUseCases.js` | 2 jam | `bf5d580` |
+| [H-4](#h-4) | `signPackage` non-atomic per dokumen | ✅ Selesai | `application/packages/PackageUseCases.js` | 3 jam | `ecf21c5` |
 
 ### Bagian 2.2 — Performance
 
 | ID | Issue | Status | File Utama | Effort | Commit |
 |----|-------|--------|------------|--------|--------|
-| [H-5](#h-5) | N+1 query `validateSignerMembership` | ⬜ Belum | `application/group-documents/GroupDocumentUseCases.js` | 30 min | — |
-| [H-6](#h-6) | Over-fetch `documentRepository.findById` | ⬜ Belum | `repository/prisma/PrismaDocumentRepository.js` | 2 jam | — |
-| [H-11](#h-11) | `findAllDocuments` admin no pagination | ⬜ Belum | `repository/prisma/PrismaAdminRepository.js` | 30 min | — |
+| [H-5](#h-5) | N+1 query `validateSignerMembership` | ✅ Selesai | `application/group-documents/GroupDocumentUseCases.js` | 30 min | `bfcd5dc` |
+| [H-6](#h-6) | Over-fetch `documentRepository.findById` | ✅ Selesai | `repository/prisma/PrismaDocumentRepository.js` | 2 jam | `75adb9e` |
+| [H-11](#h-11) | `findAllDocuments` admin no pagination | ✅ Selesai | `repository/prisma/PrismaAdminRepository.js` | 30 min | `fdd4a97` |
 
 ### Bagian 2.3 — Bug & Security
 
 | ID | Issue | Status | File Utama | Effort | Commit |
 |----|-------|--------|------------|--------|--------|
-| [H-7](#h-7) | Regenerasi signed URL tiap request | ⬜ Belum | `services/signatureAssetService.js` | 1 jam | — |
-| [H-8](#h-8) | Race `setDefault(null)` di signature asset | ⬜ Belum | `services/signatureAssetService.js` | 30 min | — |
-| [H-9](#h-9) | Mass-assignment `documentRepository.update` | ⬜ Belum | `repository/prisma/PrismaDocumentRepository.js` | 1 jam | — |
-| [H-10](#h-10) | Refresh token reuse detection terlalu agresif | ⬜ Belum | `repository/prisma/PrismaAuthRepository.js` | 1-2 jam | — |
+| [H-7](#h-7) | Regenerasi signed URL tiap request | ✅ Selesai | `services/signatureAssetService.js` | 1 jam | `3d1dec7` |
+| [H-8](#h-8) | Race `setDefault(null)` di signature asset | ✅ Selesai | `services/signatureAssetService.js` | 30 min | `4306c41` |
+| [H-9](#h-9) | Mass-assignment `documentRepository.update` | ✅ Selesai | `repository/prisma/PrismaDocumentRepository.js` | 1 jam | `0b98073` |
+| [H-10](#h-10) | Refresh token reuse detection terlalu agresif | ✅ Selesai | `repository/prisma/PrismaAuthRepository.js` | 1-2 jam | `388f42e` |
 
 **Legend:** ⬜ Belum · 🟡 Progress · ✅ Selesai · ⛔ Blocked
 
@@ -53,6 +53,51 @@ Operasi multi-step tanpa transaksi, query N+1, security defense-in-depth yang le
 ### Catatan Pengerjaan
 
 Update kolom **Status** dan **Commit** di tabel atas saat masing-masing fix selesai. Strategi pengerjaan: dari risiko terendah ke tertinggi (H-8 → H-11 → H-5 → H-9 → H-1 → H-2 → H-6 → H-3 → H-7 → H-4 → H-10).
+
+### Yang Perlu Dilakukan Operator (saat deploy)
+
+#### 1. Database Migration
+
+Sprint 2 menambahkan 1 migration baru:
+
+```bash
+npx prisma migrate deploy
+```
+
+Migration: `20260518100000_add_refresh_token_revoked_metadata` — tambahkan kolom `revoked_at` dan `replaced_by_id` ke `refresh_tokens`. Idempotent (`ADD COLUMN IF NOT EXISTS`).
+
+#### 2. Breaking API Changes
+
+| Endpoint | Sebelum | Sesudah |
+|----------|---------|---------|
+| `GET /api/admin/documents` | Response `{count, documents}` (semua, no pagination) | Response `{data, meta}` dengan pagination. Default `page=1, limit=10`. Support `?search=&status=` |
+
+Frontend admin perlu di-update untuk pakai pagination component.
+
+#### 3. Behavior Changes (non-breaking)
+
+- **Group signing concurrent**: 2 user TTD bersamaan tidak akan trigger notif admin ganda (SELECT FOR UPDATE serialization).
+- **Multi-tab refresh token**: 2 tab refresh hampir bersamaan (dalam 10 detik) tidak akan revoke semua sesi user. Token replacement akan re-issue ke tab yang kalah race.
+- **Signature asset list**: lebih cepat (cache 24h), URL stale TIDAK akan terjadi karena cache invalidate saat asset di-delete.
+
+#### 4. Smoke Test setelah Deploy
+
+| # | Aksi | Expected |
+|---|------|----------|
+| 1 | Concurrent: 2 user TTD dokumen group bersamaan | Admin dapat 1 notif (bukan ganda) |
+| 2 | Sign personal/group/package, simulate DB error di tengah | Audit log + signature consistent (rollback bila salah satu gagal) |
+| 3 | Rollback `useOldVersion` dengan storage error simulation | DB konsisten, file orphan akan dibersihkan cron |
+| 4 | Assign 10 signer ke dokumen group | 1 query batch (bukan 10) — verify via Prisma query log |
+| 5 | `GET /api/admin/documents?page=1&limit=10` | Response shape `{data, meta}` dengan pagination |
+| 6 | Upload signature asset baru | Hanya 1 row dengan `isDefault: true` per type (verify di DB) |
+| 7 | Multi-tab refresh dalam 10 detik | Tidak revoke semua sesi, kedua tab tetap login |
+| 8 | Update document dengan `req.body = {userId: "evil"}` | Field non-whitelist di-reject (silent ignore + warn log) |
+
+#### 5. Rollback Plan
+
+- **H-1, H-2, H-3, H-4** — revert commit, redeploy. Tidak ada perubahan DB struktur.
+- **H-5, H-6, H-7, H-8, H-9, H-11** — revert commit cukup, tidak ada side effect di DB.
+- **H-10** — revert commit aman. Field `revoked_at` & `replaced_by_id` boleh tetap ada di DB (tidak akan di-write tanpa kode baru).
 
 ---
 
