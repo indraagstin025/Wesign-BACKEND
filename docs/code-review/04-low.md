@@ -6,6 +6,35 @@ Refactor, cleanup, dan technical debt. Bisa dikerjakan sambil lalu saat menyentu
 
 ---
 
+## Progress Tracker
+
+**Branch:** `fix/sprint4-low`
+**Target merge:** `fix/sprint3-medium` → `main`
+
+| ID | Issue | Status | File Utama | Effort | Commit |
+|----|-------|--------|------------|--------|--------|
+| [L-1](#l-1) | Extract `validateSignatureImageUrl` helper | ⬜ Belum | `domain/SignatureValidator.js` (baru) | 30 min | — |
+| [L-2](#l-2) | Extract `AuditTrailUploader` | ⬜ Belum | `infrastructure/pdf/AuditTrailUploader.js` (baru) | 45 min | — |
+| [L-3](#l-3) | Extract `buildVerificationUrl` helper | ⬜ Belum | `utils/urlHelper.js` | 15 min | — |
+| [L-4](#l-4) | Replace `dummyTrends` dengan kalkulasi real | ⬜ Belum | `services/adminService.js` | 2 jam | — |
+| [L-5](#l-5) | Implement `cleanupExpiredLocks` cron | ⬜ Belum | `cron/cleanupExpiredLocks.js` (baru) | 1 jam | — |
+
+**Legend:** ⬜ Belum · 🟡 Progress · ✅ Selesai · ⛔ Blocked
+
+### Validation Checklist
+
+- [ ] `validateSignatureImageUrl` dipanggil dari 3 service via 1 helper, semua test pass
+- [ ] Audit trail upload via 1 helper, hasil sama persis
+- [ ] Build verification URL via 1 helper, semua test pass
+- [ ] `getDashboardStats` return trends real (bukan hardcoded 12.5/5.4/2.0/8.5)
+- [ ] `cleanupExpiredLocks` cron registered (skip kalau Live Lock feature belum aktif)
+
+### Catatan Pengerjaan
+
+Update kolom **Status** dan **Commit** saat selesai. Strategi: L-3 → L-1 → L-2 → L-4 → L-5 (helper extraction dulu, baru fitur baru).
+
+---
+
 <a id="l-1"></a>
 ## L-1 · Duplikasi `_validateSignatureImageUrl` di 3 service
 
