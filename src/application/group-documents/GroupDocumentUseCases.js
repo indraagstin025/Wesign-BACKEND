@@ -6,6 +6,7 @@ import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeli
 import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
 import { Hasher } from "../../infrastructure/hashing/Hasher.js";
+import { buildVerificationUrl } from "../../utils/urlHelper.js";
 
 /**
  * Service khusus untuk menangani operasional dokumen di dalam grup.
@@ -332,7 +333,8 @@ export class GroupDocumentUseCases {
       signerEmail: sig.signer?.email || "-",
     }));
 
-    const verificationUrl = `${(process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "")}/verify/${allSignatures[0].id}`;
+    // [L-3] Pakai helper terpusat
+    const verificationUrl = buildVerificationUrl(allSignatures[0].id);
 
     const { signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
       document.currentVersionId,

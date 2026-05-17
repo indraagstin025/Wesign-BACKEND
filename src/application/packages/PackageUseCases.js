@@ -7,6 +7,7 @@ import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
 import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeline.js";
 import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { Hasher } from "../../infrastructure/hashing/Hasher.js";
+import { buildVerificationUrl } from "../../utils/urlHelper.js";
 
 const DEFAULT_UPLOAD_CONCURRENCY = 4;
 
@@ -404,8 +405,8 @@ export class PackageUseCases {
     const createdSignatureIds = createdSignatures.map(s => s.id);
 
     try {
-      const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
-      const verificationUrl = `${base}/verify/${firstSignatureId}`;
+      // [L-3] Pakai helper terpusat
+      const verificationUrl = buildVerificationUrl(firstSignatureId);
       const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
 
       const signaturesForPdf = signaturesForThisDoc.map((sig, index) => ({

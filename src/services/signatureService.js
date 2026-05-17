@@ -3,6 +3,7 @@ import CommonError from "../errors/CommonError.js";
 import crypto from "crypto";
 import { DOCUMENT_LIMITS } from "../config/constants.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
+import { buildVerificationUrl } from "../utils/urlHelper.js";
 
 /**
  * @file signatureService.js
@@ -100,8 +101,8 @@ export class SignatureService {
     const createdSignatures = await this.signatureRepository.createMany(signatureDataArray);
     const firstSignatureId = createdSignatures[0].id;
 
-    const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
-    const verificationUrl = `${base}/verify/${firstSignatureId}`;
+    // [L-3] Pakai helper terpusat
+    const verificationUrl = buildVerificationUrl(firstSignatureId);
 
     const signaturesForPdf = signatures.map((sig, index) => ({
       ...sig,
