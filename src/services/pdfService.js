@@ -212,7 +212,6 @@ export class PDFService {
         ipAddress: signaturesToEmbed[0]?.ipAddress || "-",
         signers: signaturesToEmbed.filter((sig) => {
           const cat = sig.category || 'signing';
-          console.log(`[AuditTrail-Filter] method="${sig.method}", category="${cat}", included=${cat === 'signing'}`);
           return cat === 'signing';
         }).map((sig) => ({
           name: sig.signerName || "Unknown Signer",

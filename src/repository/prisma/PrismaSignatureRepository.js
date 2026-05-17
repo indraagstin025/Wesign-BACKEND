@@ -46,9 +46,7 @@ export class PrismaSignatureRepository extends SignatureRepository {
       for (const data of dataArray) {
         // 'signature' dari frontend di-map ke 'canvas' di database
         if (data.method === 'signature') data.method = 'canvas';
-        
-        console.log(`[PrismaSignatureRepository] Processing: method="${data.method}", category="${data.category}", valid=${VALID_METHODS.includes(data.method)}`);
-        
+
         if (data.method && !VALID_METHODS.includes(data.method)) {
           console.warn(`[PrismaSignatureRepository] Invalid method "${data.method}", falling back to "canvas"`);
           data.method = 'canvas';
