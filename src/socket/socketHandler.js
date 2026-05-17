@@ -11,6 +11,16 @@ const REDIS_URL = process.env.REDIS_URL;
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_BUCKET = "avatar";
 
+// [CR-3] Fail-fast: ACCESS_TOKEN_SECRET wajib diset.
+// Sebelumnya pakai fallback string literal "super-secret-key-123" yang sudah
+// bocor di repo — bila env miss-config, attacker bisa menandatangani JWT
+// sembarangan dengan secret default dan bypass autentikasi WebSocket.
+// Pola sama dengan PrismaAuthRepository yang juga throw saat env hilang.
+const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
+if (!ACCESS_TOKEN_SECRET) {
+    throw new Error("ACCESS_TOKEN_SECRET harus didefinisikan di environment variables (Socket auth).");
+}
+
 /**
  * Helper: Mengubah path relatif menjadi Full URL Public Supabase.
  * Menggunakan 'supabaseBucket' yang diimport dari config/supabaseAdmin.js
@@ -102,8 +112,9 @@ export const initSocket = (io) => {
             let user = null;
 
             try {
-                const secret = process.env.ACCESS_TOKEN_SECRET || "super-secret-key-123";
-                const decoded = jwt.verify(accessToken, secret);
+                // [CR-3] Pakai ACCESS_TOKEN_SECRET dari module-level constant
+                // (sudah divalidasi non-null saat module load).
+                const decoded = jwt.verify(accessToken, ACCESS_TOKEN_SECRET);
                 if (decoded?.userId) {
                     user = { id: decoded.userId };
                 }
