@@ -1,4 +1,5 @@
 import CommonError from "../errors/CommonError.js";
+import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
 
 /**
  * @file groupSignatureService.js
@@ -271,19 +272,13 @@ export class GroupSignatureService {
     }
 
     /**
-     * [GS-2] Validasi signatureImageUrl — hanya terima data URI, reject external URL.
-     * Mencegah XSS via SVG external atau tracking pixel.
+     * [GS-2, L-1] Validasi signatureImageUrl — delegasi ke helper terpusat.
+     * Mencegah XSS via SVG external atau tracking pixel. Allow https untuk
+     * Backblaze signed URL saved assets.
      * @private
      */
     _validateSignatureImageUrl(url) {
-        if (!url) return;
-        // Izinkan data URI dan URL remote (Backblaze signed URL untuk saved assets)
-        if (!url.startsWith("data:image/") && !url.startsWith("https://")) {
-            throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar atau URL yang diperbolehkan.");
-        }
-        if (url.startsWith("data:image/") && url.length > 700_000) {
-            throw CommonError.BadRequest("Ukuran gambar tanda tangan terlalu besar (maks ~500KB).");
-        }
+        return validateSignatureImageUrl(url, { allowHttps: true });
     }
 
     /**

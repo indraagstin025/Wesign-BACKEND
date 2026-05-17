@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { DOCUMENT_LIMITS } from "../config/constants.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../utils/urlHelper.js";
+import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
 
 /**
  * @file signatureService.js
@@ -34,19 +35,11 @@ export class SignatureService {
   }
 
   /**
-   * [SS-1] Validasi signatureImageUrl — reject external URL, hanya data URI.
+   * [SS-1, L-1] Validasi signatureImageUrl — delegasi ke helper terpusat.
    * @private
    */
   _validateSignatureImageUrl(url) {
-    if (!url) return;
-    // Izinkan data URI dan URL remote (Backblaze signed URL untuk saved assets)
-    if (!url.startsWith("data:image/") && !url.startsWith("https://")) {
-      throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar atau URL yang diperbolehkan.");
-    }
-    // Validasi ukuran hanya untuk data URI (URL remote tidak bisa dicek panjangnya di sini)
-    if (url.startsWith("data:image/") && url.length > 700_000) {
-      throw CommonError.BadRequest("Ukuran gambar tanda tangan terlalu besar (maks ~500KB).");
-    }
+    return validateSignatureImageUrl(url, { allowHttps: true });
   }
 
   /**

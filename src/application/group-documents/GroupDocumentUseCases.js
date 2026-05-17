@@ -7,6 +7,7 @@ import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
 import { Hasher } from "../../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
+import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
 
 /**
  * Service khusus untuk menangani operasional dokumen di dalam grup.
@@ -94,19 +95,12 @@ export class GroupDocumentUseCases {
   }
 
   /**
-   * [GS-2] Validasi signatureImageUrl — hanya terima data URI, reject external URL.
+   * [GS-2, L-1] Validasi signatureImageUrl — delegasi ke helper terpusat.
+   * Strict: hanya menerima data URI (tidak terima https://).
    * @private
    */
   _validateSignatureImageUrl(url) {
-    if (!url) return;
-    const isDataUri = url.startsWith("data:image/");
-    if (!isDataUri) {
-      throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar yang diperbolehkan.");
-    }
-    // Safety: max ~500KB base64 (base64 overhead ~33%, jadi ~375KB raw image)
-    if (url.length > 700_000) {
-      throw CommonError.BadRequest("Ukuran gambar tanda tangan terlalu besar (maks ~500KB).");
-    }
+    return validateSignatureImageUrl(url, { allowHttps: false });
   }
 
   /**
