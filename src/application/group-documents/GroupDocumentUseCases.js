@@ -426,7 +426,10 @@ export class GroupDocumentUseCases {
 
   /**
    * Mengambil dokumen grup yang sudah di-soft-delete.
-   * Hanya member grup yang boleh melihat.
+   *
+   * [M-8] Member non-admin hanya lihat dokumen miliknya sendiri (Document Owner
+   *   pattern). Admin grup tetap lihat semua. Konsisten dengan rekomendasi
+   *   roadmap di docs/group-permission-roadmap.md.
    */
   async getDeletedGroupDocuments(groupId, userId, { page = 1, limit = 10 } = {}) {
     // Verifikasi user adalah member grup
@@ -435,7 +438,15 @@ export class GroupDocumentUseCases {
       throw CommonError.Forbidden("Anda bukan anggota grup ini.");
     }
 
-    return this.documentRepository.findDeleted({ page, limit, scope: "group", groupId });
+    const isAdmin = member.role === "admin_group";
+    return this.documentRepository.findDeleted({
+      page,
+      limit,
+      scope: "group",
+      groupId,
+      // [M-8] Filter ke dokumen sendiri jika bukan admin.
+      userId: isAdmin ? null : String(userId),
+    });
   }
 
   /**
