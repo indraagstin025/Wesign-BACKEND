@@ -289,6 +289,11 @@ export class DocumentUseCases {
 
   /**
    * Rollback ke versi asal (Personal).
+   *
+   * [H-3] DB ops di-bungkus tx via `documentRepository.rollbackToVersion`
+   *   (atomic). File fisik dihapus DI LUAR tx setelah commit sukses —
+   *   bila DB rollback fails, file tetap utuh; bila file delete fails,
+   *   DB sudah konsisten dan file orphan akan dibersihkan cron cleanup.
    */
   async useOldVersion(documentId, versionId, userId, req = null) {
     const document = await this.getDocumentById(documentId, userId);
@@ -300,33 +305,22 @@ export class DocumentUseCases {
       throw CommonError.BadRequest("Hanya dapat melakukan rollback ke versi Asli (V1).");
     }
 
-    const v1 = allVersions[0];
     const versionsToRemove = allVersions.slice(1);
     const removedVersionIds = versionsToRemove.map((v) => v.id);
 
-    const updatedDoc = await this.documentRepository.update(documentId, {
-      currentVersionId: v1.id,
-      status: DOCUMENT_STATUS.PENDING,
-      signedFileUrl: null,
-    });
+    // [H-3] Atomic DB ops dalam 1 transaksi.
+    const { updatedDoc, removedFileUrls } = await this.documentRepository.rollbackToVersion(
+      documentId,
+      { targetVersionId: versionId, removedVersionIds }
+    );
 
-    for (const v of versionsToRemove) {
-      if (this.signatureRepository?.deleteBySignerAndVersion) {
-        try {
-          await this.signatureRepository.deleteBySignerAndVersion(null, v.id);
-        } catch (err) {
-          console.warn(
-            `[Warning] Gagal cleanup signaturePersonal untuk versi ${v.id}:`,
-            err.message
-          );
-        }
+    // [H-3] File cleanup DI LUAR tx — best-effort, log warning bila gagal.
+    for (const url of removedFileUrls) {
+      try {
+        await this._safeDeleteUploadedFile(url);
+      } catch (err) {
+        console.warn(`[useOldVersion] Gagal hapus file ${url}: ${err.message}. Akan dibersihkan cron.`);
       }
-    }
-
-    await this.versionRepository.deleteManyByIds(removedVersionIds);
-
-    for (const v of versionsToRemove) {
-      await this._safeDeleteUploadedFile(v.url);
     }
 
     if (this.auditService) {

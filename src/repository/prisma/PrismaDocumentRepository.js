@@ -477,6 +477,62 @@ export class PrismaDocumentRepository {
     return this.update(documentId, safe);
   }
 
+  /**
+   * @description [H-3] Atomic rollback dokumen ke versi target. Semua DB ops
+   *   (update document.currentVersionId + status + signedFileUrl, delete
+   *   signaturePersonal pada versi-versi yang akan dihapus, deleteMany versi)
+   *   dalam satu transaksi.
+   *
+   *   File fisik TIDAK dihapus di sini — return list URL agar caller (service)
+   *   bisa hapus file fisik DI LUAR tx setelah commit sukses. Ini mencegah
+   *   inkonsistensi: file hilang tapi DB rollback (orphan reference).
+   *
+   * @param {string} documentId
+   * @param {{targetVersionId: string, removedVersionIds: string[]}} params
+   * @returns {Promise<{updatedDoc: object, removedFileUrls: string[]}>}
+   */
+  async rollbackToVersion(documentId, { targetVersionId, removedVersionIds }) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // 1. Ambil URL versi yang akan dihapus (untuk file cleanup di luar tx).
+        const versionsToDelete = await tx.documentVersion.findMany({
+          where: { id: { in: removedVersionIds } },
+          select: { id: true, url: true },
+        });
+        const removedFileUrls = versionsToDelete.map((v) => v.url).filter(Boolean);
+
+        // 2. Update document → currentVersionId target + status + clear signedFileUrl
+        const updatedDoc = await tx.document.update({
+          where: { id: documentId },
+          data: {
+            currentVersion: { connect: { id: targetVersionId } },
+            status: "pending",
+            signedFileUrl: null,
+          },
+          include: {
+            currentVersion: true,
+          },
+        });
+
+        // 3. Hapus signaturePersonal di versi yang akan dihapus (cascade tidak otomatis di Prisma layer).
+        if (removedVersionIds.length > 0) {
+          await tx.signaturePersonal.deleteMany({
+            where: { documentVersionId: { in: removedVersionIds } },
+          });
+
+          // 4. Hapus versi yang akan dihapus.
+          await tx.documentVersion.deleteMany({
+            where: { id: { in: removedVersionIds } },
+          });
+        }
+
+        return { updatedDoc, removedFileUrls };
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal rollback dokumen: ${err.message}`);
+    }
+  }
+
   async findPersonalByTitle(userId, title, { excludeDocumentId = null } = {}) {
     try {
       return await this.prisma.document.findFirst({
