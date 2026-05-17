@@ -3,6 +3,7 @@
  * Import dan inisialisasi semua cron jobs di sini.
  */
 import { cleanupDeletedRecords } from "./cleanupDeletedRecords.js";
+import { cleanupExpiredLocks } from "./cleanupExpiredLocks.js";
 
 /**
  * @param {object} deps - Dependencies yang di-inject dari app.js
@@ -29,6 +30,22 @@ export const initAllCronJobs = (deps = {}) => {
     }, TWENTY_FOUR_HOURS);
 
     console.log("  📋 [Cron] Cleanup deleted records: setiap 24 jam (retensi 30 hari)");
+  }
+
+  // [L-5] Cleanup expired PIN verification locks — jalan setiap 5 menit.
+  if (prisma) {
+    const FIVE_MINUTES = 5 * 60 * 1000;
+
+    // Jalankan pertama kali setelah 2 menit.
+    setTimeout(() => {
+      cleanupExpiredLocks(prisma);
+    }, 2 * 60 * 1000);
+
+    setInterval(() => {
+      cleanupExpiredLocks(prisma);
+    }, FIVE_MINUTES);
+
+    console.log("  🔓 [Cron] Cleanup expired locks: setiap 5 menit");
   }
 
   console.log("✅ [Cron] All cron jobs initialized.");
