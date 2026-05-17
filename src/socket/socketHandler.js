@@ -94,14 +94,12 @@ export const initSocket = (io) => {
         try {
             let accessToken = null;
 
-            // PRIMARY: Token dari handshake auth (frontend kirim dari localStorage)
+            // PRIMARY: Token dari handshake auth (frontend kirim dari localStorage).
+            // [M-1] Fallback `socket.handshake.query.token` dihapus — token via
+            // query string ter-log di proxy/access log dan browser history,
+            // memunculkan resiko leakage. Frontend wajib pakai handshake.auth.token.
             if (socket.handshake.auth?.token) {
                 accessToken = socket.handshake.auth.token;
-            }
-
-            // FALLBACK: Token dari query param (untuk compatibility)
-            if (!accessToken && socket.handshake.query?.token) {
-                accessToken = socket.handshake.query.token;
             }
 
             if (!accessToken) {
