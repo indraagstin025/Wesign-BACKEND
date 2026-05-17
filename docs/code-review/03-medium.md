@@ -6,6 +6,45 @@ Konsistensi & UX bugs, security hardening, dan beberapa edge case. Tidak blockin
 
 ---
 
+## Progress Tracker
+
+**Branch:** `fix/sprint3-medium`
+**Target merge:** `fix/sprint2-high` → `main`
+
+| ID | Issue | Status | File Utama | Effort | Commit |
+|----|-------|--------|------------|--------|--------|
+| [M-1](#m-1) | Hapus token query string di socket | ⬜ Belum | `socket/socketHandler.js` | 15 min | — |
+| [M-2](#m-2) | CSRF bind userId + Redis store | ⬜ Belum | `middleware/csrfMiddleware.js` | 4 jam | — |
+| [M-3](#m-3) | Refresh signer list dari DB sebelum diff | ⬜ Belum | `application/group-documents/GroupDocumentUseCases.js` | 30 min | — |
+| [M-4](#m-4) | Dokumentasi perilaku verifikasi multi-type | ⬜ Belum | `services/verificationService.js` | 30 min | — |
+| [M-5](#m-5) | Hapus debug `console.log` di hot path | ⬜ Belum | `services/pdfService.js` + `repository/prisma/PrismaSignatureRepository.js` | 15 min | — |
+| [M-6](#m-6) | Notifikasi multi-admin saat ready finalize | ⬜ Belum | `services/groupSignatureService.js` | 1 jam | — |
+| [M-7](#m-7) | Emit socket di `deleteDocument` untuk dokumen grup | ⬜ Belum | `application/documents/DocumentUseCases.js` | 30 min | — |
+| [M-8](#m-8) | Filter trash grup berdasarkan adminship | ⬜ Belum | `application/group-documents/GroupDocumentUseCases.js` | 1 jam | — |
+| [M-9](#m-9) | Standardize `findByIdForVerification` | ⬜ Belum | `services/verificationService.js` | 30 min | — |
+| [M-10](#m-10) | Cron hapus file audit trail | ⬜ Belum | `cron/cleanupDeletedRecords.js` | 30 min | — |
+| [M-11](#m-11) | `pdfService` heavy version fetch | ⬜ Belum | `services/pdfService.js` | 30 min | — |
+
+**Legend:** ⬜ Belum · 🟡 Progress · ✅ Selesai · ⛔ Blocked
+
+### Validation Checklist
+
+- [ ] Connect socket dengan token query string → reject
+- [ ] Buka 2 window dengan akun berbeda → CSRF token user A tidak bisa dipakai user B
+- [ ] Edit signer list saat signer concurrent → state konsisten
+- [ ] Dokumen group dengan 3 admin → semua dapat notif WhatsApp saat ready finalize
+- [ ] Hapus dokumen group via personal delete endpoint → semua member group dapat socket event
+- [ ] Member non-admin akses group trash → hanya lihat dokumen miliknya sendiri
+- [ ] Cron cleanup → file audit trail ikut terhapus
+- [ ] Verify any signature ID → log Prisma query kurang heavy include
+- [ ] Sign dokumen dengan banyak signature → tidak ada `console.log` di output
+
+### Catatan Pengerjaan
+
+Update kolom **Status** dan **Commit** saat masing-masing fix selesai. Strategi: dari termudah (M-5, M-1, M-7, M-10, M-11) ke yang butuh refactor lebih dalam (M-2, M-8, M-6, M-3, M-9, M-4).
+
+---
+
 <a id="m-1"></a>
 ## M-1 · `socket.handshake.query.token` fallback expose token via URL
 
