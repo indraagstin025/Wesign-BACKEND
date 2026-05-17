@@ -201,7 +201,16 @@ export class PrismaDocumentRepository {
               },
             },
           },
-          signerRequests: { include: { user: true } },
+          // [H-6] Pakai `select` ketat — DocumentAccessGuard hanya butuh
+          // `userId`, `status`, dan optional `user` (untuk error msg). Sebelumnya
+          // include user penuh (semua field).
+          signerRequests: {
+            select: {
+              userId: true,
+              status: true,
+              user: { select: { id: true, name: true } },
+            },
+          },
           // [QP-4] Hanya fetch versi ID + signature match untuk auth check.
           versions: {
             select: {
@@ -214,24 +223,27 @@ export class PrismaDocumentRepository {
           },
           currentVersion: {
             include: {
-              // [QP-5] Limit signatures sebagai safety net
-              signaturesPersonal: { take: 100 },
-              signaturesGroup: {
-                include: {
-                  signer: {
-                    select: { id: true, name: true, email: true },
-                  },
-                },
-                orderBy: { signedAt: "asc" },
+              // [H-6] AccessGuard hanya butuh `signerId` untuk match. Sebelumnya
+              // load full row (positionX/Y, signatureImageUrl, dll) sampai 100
+              // record per dokumen — payload bisa puluhan KB tidak terpakai.
+              signaturesPersonal: {
+                where: { signerId: userId },
+                select: { id: true, signerId: true },
                 take: 100,
               },
+              // [H-6] signaturesGroup TIDAK dipakai oleh AccessGuard sama sekali.
+              // Caller yang butuh list signature group harus query terpisah
+              // (mis. via groupSignatureRepository.findAllByVersionId).
+              // Hapus dari findById agar payload turun drastis.
               packages: {
-                include: {
+                select: {
+                  id: true,
                   package: {
                     select: { userId: true },
                   },
                   signatures: {
                     where: { signerId: userId },
+                    select: { id: true, signerId: true },
                   },
                 },
               },
