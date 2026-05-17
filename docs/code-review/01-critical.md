@@ -36,6 +36,49 @@ Setelah semua fix selesai, verifikasi:
 
 Update kolom **Status** dan **Commit** di tabel atas saat masing-masing fix selesai. Format commit reference: `<short-hash>` (mis. `a1b2c3d`).
 
+### Yang Perlu Dilakukan Operator (saat deploy)
+
+Setelah branch `fix/sprint1-critical` di-merge, lakukan langkah berikut di lingkungan staging/production:
+
+#### 1. Database Migration
+
+Jalankan migration untuk apply enum `DELETE_DOCUMENT` & `DELETE_VERSION`:
+
+```bash
+npx prisma migrate deploy
+```
+
+Migration name: `20260518000000_add_audit_action_delete_doc_and_version`. Aman dijalankan berkali-kali (idempotent dengan `IF NOT EXISTS`).
+
+#### 2. Environment Variables (untuk SSRF guard)
+
+Wajib (sudah ada, pastikan tidak hilang):
+- `ACCESS_TOKEN_SECRET` — server akan refuse-to-boot bila tidak diset (CR-3)
+- `SUPABASE_URL` — auto-ditambahkan ke allowlist outbound
+
+Opsional (untuk kustomisasi SSRF allowlist):
+- `BACKBLAZE_S3_ENDPOINT` — kalau pakai custom S3 endpoint Backblaze (mis. `https://s3.us-west-002.backblazeb2.com`). Host endpoint otomatis di-allow.
+- `OUTBOUND_HOST_ALLOWLIST` — comma-separated tambahan host yang boleh di-fetch oleh server (mis. `cdn.example.com,assets.example.com`).
+
+Default Backblaze hosts (`f000.backblazeb2.com` sampai `f005.backblazeb2.com`) sudah di-allow tanpa env tambahan.
+
+#### 3. Smoke Test setelah Deploy
+
+| # | Endpoint / Aksi | Expected |
+|---|-----------------|----------|
+| 1 | `POST /api/packages` dengan `documentIds` array | Status 201, paket terbuat (sebelumnya 500) |
+| 2 | Admin: `DELETE /api/admin/documents/:id` (force delete) | File fisik hilang dari Backblaze (cek bucket), row hilang dari DB |
+| 3 | User: `DELETE /api/documents/:id/versions/:vid` | Entry baru di `audit_logs` dengan `action = 'DELETE_VERSION'` |
+| 4 | User soft-delete dokumen via `DELETE /api/documents/:id` | Entry baru di `audit_logs` dengan `action = 'DELETE_DOCUMENT'` |
+| 5 | Boot server dengan env `ACCESS_TOKEN_SECRET` di-unset | Server gagal start dengan error message (fail-fast) |
+| 6 | Coba sign dokumen dengan `signatureImageUrl: "https://169.254.169.254/foo"` | Image di-skip (log warning), sisa flow lanjut |
+
+#### 4. Rollback Plan
+
+Bila ada masalah produksi setelah deploy:
+- **CR-3, CR-1, CR-2, CR-5** — revert commit (`git revert`) dan redeploy. Tidak ada perubahan DB yang perlu di-rollback.
+- **CR-4** — enum value `DELETE_DOCUMENT` & `DELETE_VERSION` tidak bisa dihapus tanpa hard migration. Aman ditinggal ada di DB; tidak ada effect bila tidak dipakai.
+
 ---
 
 <a id="cr-1"></a>
