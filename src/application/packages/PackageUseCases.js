@@ -8,6 +8,7 @@ import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeli
 import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { Hasher } from "../../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
+import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
 
 const DEFAULT_UPLOAD_CONCURRENCY = 4;
 
@@ -430,16 +431,9 @@ export class PackageUseCases {
 
       const hash = this.hasher.sha256Hex(signedFileBuffer);
 
-      // Upload audit trail terpisah jika ada
-      let auditTrailUrl = null;
-      if (auditTrailBuffer) {
-        try {
-          const auditPath = `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
-          auditTrailUrl = await this.fileStorage.uploadFile(auditPath, auditTrailBuffer, "application/pdf");
-        } catch (err) {
-          console.warn("[PackageService] Gagal upload audit trail terpisah:", err.message);
-        }
-      }
+      // [L-2] Upload audit trail terpisah via helper terpusat.
+      const auditUploader = new AuditTrailUploader(this.fileStorage);
+      const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
 
       // [H-4] Atomic: create version + updatePackageDocumentVersion + updateDocument
       // dalam 1 transaksi. Bila gagal di tengah, rollback semua agar tidak ada

@@ -5,6 +5,7 @@ import { DOCUMENT_LIMITS } from "../config/constants.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../utils/urlHelper.js";
 import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
+import { AuditTrailUploader } from "../infrastructure/pdf/AuditTrailUploader.js";
 
 /**
  * @file signatureService.js
@@ -131,18 +132,9 @@ export class SignatureService {
 
     const signedFileHash = this.hasher.sha256Hex(signedFileBuffer);
 
-    // BE-AT-2: Upload audit trail terpisah ke storage (jika ada)
-    let auditTrailUrl = null;
-    if (auditTrailBuffer) {
-      try {
-        const auditPath = `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
-        await this.fileStorage.uploadFile(auditPath, auditTrailBuffer, "application/pdf");
-        // Simpan path (bukan signed URL) — frontend akan request signed URL via API
-        auditTrailUrl = auditPath;
-      } catch (err) {
-        console.warn("[signatureService] Gagal upload audit trail terpisah:", err.message);
-      }
-    }
+    // [L-2] BE-AT-2: Upload audit trail terpisah via helper terpusat.
+    const auditUploader = new AuditTrailUploader(this.fileStorage);
+    const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
 
     const newVersion = await this.versionRepository.create({
       documentId: documentVersion.documentId,

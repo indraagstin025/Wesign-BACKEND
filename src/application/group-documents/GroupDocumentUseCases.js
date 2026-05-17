@@ -8,6 +8,7 @@ import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.j
 import { Hasher } from "../../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
+import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
 
 /**
  * Service khusus untuk menangani operasional dokumen di dalam grup.
@@ -342,18 +343,9 @@ export class GroupDocumentUseCases {
 
     const newHash = this.hasher.sha256Hex(signedFileBuffer);
 
-    // Upload audit trail terpisah jika ada
-    let auditTrailUrl = null;
-    if (auditTrailBuffer) {
-      try {
-        const crypto = await import("crypto");
-        const auditPath = `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
-        await this.fileStorage.uploadFile(auditPath, auditTrailBuffer, "application/pdf");
-        auditTrailUrl = auditPath;
-      } catch (err) {
-        console.warn("[GroupDocument] Gagal upload audit trail terpisah:", err.message);
-      }
-    }
+    // [L-2] Upload audit trail terpisah via helper terpusat.
+    const auditUploader = new AuditTrailUploader(this.fileStorage);
+    const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
 
     const newVersion = await this.versionRepository.create({
       documentId,
