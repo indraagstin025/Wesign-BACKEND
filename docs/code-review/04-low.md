@@ -13,11 +13,11 @@ Refactor, cleanup, dan technical debt. Bisa dikerjakan sambil lalu saat menyentu
 
 | ID | Issue | Status | File Utama | Effort | Commit |
 |----|-------|--------|------------|--------|--------|
-| [L-1](#l-1) | Extract `validateSignatureImageUrl` helper | ⬜ Belum | `domain/SignatureValidator.js` (baru) | 30 min | — |
-| [L-2](#l-2) | Extract `AuditTrailUploader` | ⬜ Belum | `infrastructure/pdf/AuditTrailUploader.js` (baru) | 45 min | — |
-| [L-3](#l-3) | Extract `buildVerificationUrl` helper | ⬜ Belum | `utils/urlHelper.js` | 15 min | — |
-| [L-4](#l-4) | Replace `dummyTrends` dengan kalkulasi real | ⬜ Belum | `services/adminService.js` | 2 jam | — |
-| [L-5](#l-5) | Implement `cleanupExpiredLocks` cron | ⬜ Belum | `cron/cleanupExpiredLocks.js` (baru) | 1 jam | — |
+| [L-1](#l-1) | Extract `validateSignatureImageUrl` helper | ✅ Selesai | `domain/SignatureValidator.js` (baru) | 30 min | `09505ab` |
+| [L-2](#l-2) | Extract `AuditTrailUploader` | ✅ Selesai | `infrastructure/pdf/AuditTrailUploader.js` (baru) | 45 min | `8ae6525` |
+| [L-3](#l-3) | Extract `buildVerificationUrl` helper | ✅ Selesai | `utils/urlHelper.js` | 15 min | `c8c3edc` |
+| [L-4](#l-4) | Replace `dummyTrends` dengan kalkulasi real | ✅ Selesai | `services/adminService.js` | 2 jam | `6a89f95` |
+| [L-5](#l-5) | Implement `cleanupExpiredLocks` cron | ✅ Selesai | `cron/cleanupExpiredLocks.js` (baru) | 1 jam | `1a0bf84` |
 
 **Legend:** ⬜ Belum · 🟡 Progress · ✅ Selesai · ⛔ Blocked
 
@@ -32,6 +32,33 @@ Refactor, cleanup, dan technical debt. Bisa dikerjakan sambil lalu saat menyentu
 ### Catatan Pengerjaan
 
 Update kolom **Status** dan **Commit** saat selesai. Strategi: L-3 → L-1 → L-2 → L-4 → L-5 (helper extraction dulu, baru fitur baru).
+
+### Yang Perlu Dilakukan Operator (saat deploy)
+
+#### 1. Database Migration
+
+Sprint 4 **tidak ada** migration baru. Semua perubahan code-level.
+
+#### 2. Behavior Changes (non-breaking)
+
+- **Admin dashboard trends**: angka growth sekarang real (7 hari vs 7 hari sebelumnya). User produksi yang lihat 12.5% (placeholder) sekarang akan lihat angka real. Bisa drop drastis bila baseline minim.
+- **Cron baru**: `cleanupExpiredLocks` jalan setiap 5 menit. Beban DB minimal (3 updateMany dengan filter index `lockedUntil`).
+
+#### 3. Smoke Test setelah Deploy
+
+| # | Aksi | Expected |
+|---|------|----------|
+| 1 | Sign dokumen personal/group/package | `signatureImageUrl` validation tetap konsisten (data URI + https allowed); group document upload reject https (strict) |
+| 2 | Audit trail upload separate mode | Berhasil sama seperti sebelum, error best-effort log warning |
+| 3 | Verify URL konsisten (`/verify/<id>` dengan trailing slash di `VERIFICATION_URL`) | Slash terakhir otomatis di-strip |
+| 4 | Login sebagai admin → buka dashboard | Trends bukan 12.5/5.4/2.0/8.5 lagi |
+| 5 | User salah PIN 3x → tunggu 30 menit → cron jalan | `retryCount` reset ke 0, user bisa retry tanpa lock baru |
+
+#### 4. Rollback Plan
+
+- **L-1, L-2, L-3** — revert commit, redeploy. Helper file boleh tetap ada (tidak dipanggil = no effect).
+- **L-4** — revert commit, hardcoded trends balik. Aman.
+- **L-5** — revert + hapus registrasi cron di `cron/index.js`. Aman, tidak ada side effect.
 
 ---
 
