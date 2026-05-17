@@ -56,6 +56,8 @@ model RefreshToken {
   ipAddress String?  @map("ip_address")
   createdAt DateTime @default(now()) @map("created_at")
   isRevoked Boolean  @default(false) @map("is_revoked")
+  revokedAt DateTime? @map("revoked_at")
+  replacedById String? @map("replaced_by_id") @db.Uuid
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])

@@ -135,14 +135,45 @@ class PrismaAuthRepository extends AuthRepository {
         throw AuthError.InvalidToken("Refresh token tidak ditemukan. Silakan login kembali.");
       }
 
-      // 3. 🛡️ TOKEN REUSE DETECTION (Replay Attack Defense)
-      // Jika token sudah di-revoke tapi masih digunakan, ini indikasi token dicuri.
-      // Sebagai langkah defensif: revoke SEMUA refresh token milik user tersebut.
+      // 3. 🛡️ TOKEN REUSE DETECTION dengan GRACE PERIOD
+      //
+      // [H-10] Sebelumnya: setiap token revoked yang dipakai ulang langsung
+      //   revoke ALL sesi user — agresif untuk skenario benign multi-tab di
+      //   mana 2 tab refresh hampir bersamaan, salah satu lihat token revoked
+      //   dari tab lain dan ter-trigger.
+      //
+      //   Sekarang: cek `revokedAt` — kalau revoke baru terjadi dalam
+      //   GRACE_SECONDS terakhir, asumsikan benign rotation race. Re-issue
+      //   token dari `replacedById` (token baru yang sudah dibuat sebelumnya)
+      //   alih-alih revoke semua. Bila revoked > grace period → masih asumsi
+      //   theft, revoke semua sesuai pattern semula.
+      const GRACE_SECONDS = 10;
       if (storedToken.isRevoked) {
-        console.warn(`[SECURITY] Token reuse terdeteksi untuk user ${storedToken.userId}. Mencabut semua sesi.`);
+        const revokedAt = storedToken.revokedAt;
+        const withinGrace = revokedAt && (Date.now() - new Date(revokedAt).getTime()) < GRACE_SECONDS * 1000;
+
+        if (withinGrace && storedToken.replacedById) {
+          // Benign reuse — kembalikan token replacement (yang sudah ada).
+          const replacement = await this.prisma.refreshToken.findUnique({
+            where: { id: storedToken.replacedById },
+            include: { user: true },
+          });
+          if (replacement && !replacement.isRevoked && replacement.expiresAt > new Date()) {
+            console.warn(`[AUTH] Benign refresh reuse dalam ${GRACE_SECONDS}s grace untuk user ${storedToken.userId} — re-issue dari replacement.`);
+            const user = replacement.user;
+            const newAccessToken = this._generateAccessToken(user);
+            return {
+              session: { access_token: newAccessToken, refresh_token: replacement.token, expires_in: 900 },
+              user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
+            };
+          }
+        }
+
+        // Reuse di luar grace period atau replacement tidak valid → token theft.
+        console.warn(`[SECURITY] Token reuse terdeteksi untuk user ${storedToken.userId} (di luar grace ${GRACE_SECONDS}s). Mencabut semua sesi.`);
         await this.prisma.refreshToken.updateMany({
-          where: { userId: storedToken.userId },
-          data: { isRevoked: true }
+          where: { userId: storedToken.userId, isRevoked: false },
+          data: { isRevoked: true, revokedAt: new Date() }
         });
         throw AuthError.InvalidToken(
           "Aktivitas mencurigakan terdeteksi. Semua sesi telah dicabut untuk keamanan. Silakan login kembali."
@@ -154,27 +185,32 @@ class PrismaAuthRepository extends AuthRepository {
         throw AuthError.SessionExpired("Refresh token telah kadaluarsa. Silakan login kembali.");
       }
 
-      // 5. ROTASI TOKEN dengan Transaction untuk mencegah Race Condition
+      // 5. ROTASI TOKEN — Atomic transaction.
+      //   [H-10] Track replacement chain (replacedById + revokedAt) agar
+      //   benign reuse di tab lain bisa dideteksi via grace period.
       const user = storedToken.user;
       const newAccessToken = this._generateAccessToken(user);
       const newRefreshToken = this._generateRefreshToken(user);
 
-      // Atomic transaction: revoke old token dan create new token dalam sekali operasi
       await this.prisma.$transaction(async (tx) => {
-        // Revoke old token (mark sebagai revoked, jangan delete — untuk reuse detection)
-        await tx.refreshToken.update({
-          where: { id: storedToken.id },
-          data: { isRevoked: true }
-        });
-
-        // Simpan Refresh Token baru
-        await tx.refreshToken.create({
+        // Create token baru DULU agar dapat ID-nya untuk replacedById.
+        const newRow = await tx.refreshToken.create({
           data: {
             token: newRefreshToken,
             userId: user.id,
             ipAddress: fingerprint.ip,
             userAgent: fingerprint.userAgent,
             expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+          }
+        });
+
+        // Revoke token lama dengan timestamp + replacedById.
+        await tx.refreshToken.update({
+          where: { id: storedToken.id },
+          data: {
+            isRevoked: true,
+            revokedAt: new Date(),
+            replacedById: newRow.id,
           }
         });
       });
