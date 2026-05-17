@@ -27,6 +27,48 @@ export default (documentController) => {
   router.get("/", authMiddleware, documentController.getAllDocuments);
 
   /**
+   * @route   GET /api/documents/types
+   * @desc    Mengambil daftar tipe dokumen yang boleh dipilih user.
+   * @access  Private
+   */
+  router.get("/types", authMiddleware, documentController.getDocumentTypes);
+
+  /**
+   * @route   GET /api/documents/trash
+   * @desc    Mengambil dokumen milik user yang sudah dihapus (soft delete).
+   * @access  Private
+   */
+  router.get("/trash", authMiddleware, documentController.getMyTrash);
+
+  /**
+   * @route   POST /api/documents/trash/:documentId/restore
+   * @desc    Restore dokumen milik user dari trash.
+   * @access  Private
+   */
+  router.post("/trash/:documentId/restore", authMiddleware, documentController.restoreMyDocument);
+
+  /**
+   * @route   GET /api/documents/:documentId/versions
+   * @desc    Mengambil semua riwayat versi dari sebuah dokumen.
+   * @access  Private
+   */
+  router.get("/:documentId/versions", authMiddleware, documentController.getDocumentHistory);
+
+  /**
+   * @route   GET /api/documents/:documentId/file
+   * @desc    Menghasilkan signed URL untuk mengakses file dokumen private.
+   * @access  Private
+   */
+  router.get("/:documentId/file", authMiddleware, documentController.getDocumentFile);
+
+  /**
+   * @route   GET /api/documents/:documentId/audit-trail
+   * @desc    Menghasilkan signed URL untuk mengakses audit trail PDF terpisah.
+   * @access  Private
+   */
+  router.get("/:documentId/audit-trail", authMiddleware, documentController.getAuditTrail);
+
+  /**
    * @route   GET /api/documents/:id
    * @desc    Mengambil detail satu dokumen spesifik berdasarkan ID.
    * @access  Private
@@ -47,28 +89,12 @@ export default (documentController) => {
    */
   router.delete("/:id", authMiddleware, documentController.deleteDocument);
 
-  // --- Document Version Routes ---
-
-  /**
-   * @route   GET /api/documents/:documentId/versions
-   * @desc    Mengambil semua riwayat versi dari sebuah dokumen.
-   * @access  Private
-   */
-  router.get("/:documentId/versions", authMiddleware, documentController.getDocumentHistory);
-
   /**
    * @route   POST /api/documents/:documentId/versions/:versionId/use
    * @desc    Menjadikan versi lama sebagai versi aktif (current version).
    * @access  Private
    */
   router.put("/:documentId/versions/:versionId/use", authMiddleware, documentController.useOldVersion);
-
-  /**
-   * @route   GET /api/documents/:documentId/file
-   * @desc    Menghasilkan signed URL untuk mengakses file dokumen private.
-   * @access  Private
-   */
-  router.get("/:documentId/file", authMiddleware, documentController.getDocumentFile);
 
   /**
    * @route   DELETE /api/documents/:documentId/versions/:versionId
@@ -83,13 +109,5 @@ export default (documentController) => {
    * @access  Private
    */
   router.get("/:documentId/versions/:versionId/file", authMiddleware, documentController.getVersionFile);
-
-  /**
-   * @route   POST /api/documents/:documentId/analyze
-   * @desc    Menganalisis isi dokumen (Ringkasan, Risiko, Pihak).
-   * @access  Private
-   */
-  router.post("/:documentId/analyze", authMiddleware, documentController.analyzeDocument);
-
   return router;
 };

@@ -1,6 +1,9 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
+import { parseGroupId, safeJsonParse } from "../utils/validationUtils.js";
 import GroupError from "../errors/GroupError.js";
+
+const MAX_TITLE_LENGTH = 200;
 
 /**
  * Controller untuk menangani operasional dokumen di dalam Grup.
@@ -11,15 +14,6 @@ import GroupError from "../errors/GroupError.js";
  * @returns {Object} Handler rute untuk dokumen grup.
  */
 export const createGroupDocumentController = (groupDocumentService, io) => {
-  /**
-   * Helper internal untuk memvalidasi ID Grup.
-   */
-  const parseGroupId = (idParam) => {
-    const groupId = parseInt(idParam, 10);
-    if (isNaN(groupId)) throw GroupError.BadRequest("ID Grup harus berupa angka.");
-    return groupId;
-  };
-
   return {
     /**
      * Upload dokumen baru khusus untuk grup.
@@ -30,16 +24,30 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       const file = req.file;
       const { title, signerUserIds } = req.body;
 
-      let parsedSigners = [];
-      if (signerUserIds) {
-        parsedSigners = typeof signerUserIds === "string" ? JSON.parse(signerUserIds) : signerUserIds;
+      // [FIX #21] Validasi file & title sebelum diteruskan ke service.
+      if (!file) {
+        throw GroupError.BadRequest("File dokumen wajib diunggah.");
+      }
+      const trimmedTitle = typeof title === "string" ? title.trim() : "";
+      if (!trimmedTitle) {
+        throw GroupError.BadRequest("Judul dokumen wajib diisi.");
+      }
+      if (trimmedTitle.length > MAX_TITLE_LENGTH) {
+        throw GroupError.BadRequest(`Judul dokumen maksimal ${MAX_TITLE_LENGTH} karakter.`);
       }
 
-      if (!Array.isArray(parsedSigners) || parsedSigners.length === 0) {
-        throw GroupError.BadRequest("Minimal harus ada 1 penanda tangan.");
+      // [FIX #22] safeJsonParse memberi error 400 yang ramah saat malformed.
+      const parsedSigners = signerUserIds
+        ? safeJsonParse(signerUserIds, "signerUserIds")
+        : [];
+
+      // Boleh kosong → dokumen masuk status DRAFT (signer bisa ditambah belakangan
+      // via `updateDocumentSigners`). Hanya validasi tipe.
+      if (!Array.isArray(parsedSigners)) {
+        throw GroupError.BadRequest("signerUserIds harus berupa array.");
       }
 
-      const newDoc = await groupDocumentService.createGroupDocument(userId, groupId, file, title, parsedSigners);
+      const newDoc = await groupDocumentService.createGroupDocument(userId, groupId, file, trimmedTitle, parsedSigners);
 
       return sendSuccess(res, "Dokumen grup berhasil diunggah.", newDoc, 201);
     }),
@@ -79,9 +87,13 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       const { signerUserIds } = req.body;
       const requestorId = req.user?.id;
 
-      let parsedSigners = [];
-      if (signerUserIds) {
-        parsedSigners = typeof signerUserIds === "string" ? JSON.parse(signerUserIds) : signerUserIds;
+      // [FIX #22] safe parse + validasi tipe.
+      const parsedSigners = signerUserIds
+        ? safeJsonParse(signerUserIds, "signerUserIds")
+        : [];
+
+      if (!Array.isArray(parsedSigners)) {
+        throw GroupError.BadRequest("signerUserIds harus berupa array.");
       }
 
       const updatedDocument = await groupDocumentService.updateGroupDocumentSigners(groupId, documentId, requestorId, parsedSigners);
@@ -108,15 +120,44 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       const groupId = parseGroupId(req.params.groupId);
       const { documentId } = req.params;
       const requestorId = req.user?.id;
+      const auditTrailMode = req.body?.auditTrailMode || "embedded";
 
-      // Memanggil logic finalisasi (pastikan method ini ada di service)
-      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, requestorId);
+      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, requestorId, { auditTrailMode });
 
       return sendSuccess(res, "Dokumen berhasil difinalisasi.", {
         url: result.url,
         accessCode: result.accessCode,
         document: result.document,
       });
+    }),
+
+    // ── Trash (Soft Delete) — Group Document ────────────────────────────────
+
+    /**
+     * @description Mengambil dokumen grup yang sudah di-soft-delete.
+     * @route GET /api/groups/:groupId/documents/trash
+     */
+    getDeletedGroupDocuments: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+
+      const result = await groupDocumentService.getDeletedGroupDocuments(groupId, userId, { page, limit });
+      return sendSuccess(res, "Dokumen terhapus grup berhasil diambil.", result);
+    }),
+
+    /**
+     * @description Restore dokumen grup dari trash.
+     * @route POST /api/groups/:groupId/documents/trash/:documentId/restore
+     */
+    restoreGroupDocument: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const { documentId } = req.params;
+      const userId = req.user?.id;
+
+      const restored = await groupDocumentService.restoreGroupDocument(groupId, documentId, userId);
+      return sendSuccess(res, "Dokumen grup berhasil di-restore.", restored);
     }),
   };
 };

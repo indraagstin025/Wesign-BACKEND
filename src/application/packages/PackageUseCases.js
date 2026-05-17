@@ -1,0 +1,542 @@
+import CommonError from "../../errors/CommonError.js";
+import DocumentError from "../../errors/DocumentError.js";
+import crypto from "crypto";
+
+import { DOCUMENT_LIMITS } from "../../config/constants.js";
+import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
+import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeline.js";
+import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
+import { Hasher } from "../../infrastructure/hashing/Hasher.js";
+import { buildVerificationUrl } from "../../utils/urlHelper.js";
+import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
+
+const DEFAULT_UPLOAD_CONCURRENCY = 4;
+
+const resolveUploadConcurrency = (value = process.env.UPLOAD_CONCURRENCY) => {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_UPLOAD_CONCURRENCY;
+  return parsed;
+};
+
+const allSettledWithConcurrency = async (items, concurrency, mapper) => {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  const workers = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (nextIndex < items.length) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        try {
+          results[currentIndex] = {
+            status: "fulfilled",
+            value: await mapper(items[currentIndex], currentIndex),
+          };
+        } catch (reason) {
+          results[currentIndex] = { status: "rejected", reason };
+        }
+      }
+    }
+  );
+
+  await Promise.all(workers);
+  return results;
+};
+
+/**
+ * @file packageService.js
+ * @description Service untuk manajemen paket dokumen (Bulk Signing).
+ * Menggunakan komponen upload, cleanup, akses, dan hashing lewat composition.
+ */
+export class PackageUseCases {
+  /**
+   * @param {Object} packageRepository
+   * @param {Object} documentRepository
+   * @param {Object} versionRepository
+   * @param {Object} pdfService
+   * @param {Object} auditService
+   * @param {Object} userService
+   * @param {Object} fileStorage
+   */
+  constructor({
+    packageRepository,
+    documentRepository,
+    versionRepository,
+    pdfService,
+    auditService,
+    userService,
+    fileStorage,
+    uploadPipeline = null,
+    storageCleaner = null,
+    accessGuard = null,
+    hasher = null,
+    uploadConcurrency = null,
+  } = {}) {
+    if (!packageRepository || !documentRepository || !versionRepository || !pdfService || !auditService) {
+      throw CommonError.InternalServerError("PackageService: Semua Repository dan Service pendukung wajib diberikan.");
+    }
+
+    this.packageRepository = packageRepository;
+    this.documentRepository = documentRepository;
+    this.versionRepository = versionRepository;
+    this.pdfService = pdfService;
+    this.auditService = auditService;
+    this.userService = userService;
+    this.fileStorage = fileStorage;
+    this.uploadPipeline = uploadPipeline || new FileUploadPipeline({ fileStorage });
+    this.storageCleaner = storageCleaner || new StorageCleaner({ fileStorage });
+    this.accessGuard = accessGuard || new DocumentAccessGuard();
+    this.hasher = hasher || new Hasher();
+    this.uploadConcurrency = resolveUploadConcurrency(uploadConcurrency);
+  }
+
+  async _processDocumentUpload(userId, file) {
+    return this.uploadPipeline.upload(userId, file);
+  }
+
+  async _safeDeleteUploadedFile(filePath) {
+    return this.storageCleaner.safeDelete(filePath);
+  }
+
+  async _verifyAccess(document, userId, errorMessage) {
+    return this.accessGuard.verifyAccess(document, userId, errorMessage);
+  }
+
+  /**
+   * Membuat paket dari dokumen-dokumen yang sudah ada di sistem.
+   *
+   * [CR-1] Sebelumnya: `createPackageWithDocuments(userId, title, docVersionIds)` —
+   *   3 argumen, padahal repo butuh 4 (`label` di posisi 3). Akibatnya
+   *   `docVersionIds` masuk ke posisi `label` dan parameter `docVersionIds`
+   *   di repo `undefined` → `TypeError: Cannot read properties of undefined`
+   *   saat `.map()`. Endpoint `POST /api/packages` selalu gagal 500.
+   *
+   *   Sekarang: terima `label` opsional dari caller (default "General")
+   *   dan teruskan ke repo dengan urutan argumen yang benar. Konsisten
+   *   dengan flow `createPackageMultiUpload`.
+   */
+  async createPackage(userId, title, documentIds, label = "General") {
+    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS;
+
+    if (documentIds.length > limit) {
+      throw CommonError.BadRequest(`Maksimal ${limit} dokumen per paket.`);
+    }
+
+    const docVersionIds = [];
+    const docs = await Promise.all(
+      documentIds.map((docId) => this.documentRepository.findById(docId, userId))
+    );
+
+    for (let i = 0; i < docs.length; i++) {
+      const doc = docs[i];
+      if (!doc) throw DocumentError.NotFound(`Dokumen dengan ID '${documentIds[i]}' tidak ditemukan.`);
+      await this._verifyAccess(doc, userId, `Anda tidak memiliki izin atas dokumen '${doc.title}'.`);
+      if (!doc.currentVersionId) throw DocumentError.InvalidVersion("Dokumen tidak memiliki versi aktif.", doc.id);
+      if (doc.status === "completed") throw CommonError.BadRequest(`Dokumen '${doc.title}' sudah selesai.`);
+      docVersionIds.push(doc.currentVersionId);
+    }
+
+    if (docVersionIds.length === 0) throw CommonError.BadRequest("Daftar dokumen tidak boleh kosong.");
+
+    return await this.packageRepository.createPackageWithDocuments(
+      userId,
+      title || "Paket Baru",
+      label || "General",
+      docVersionIds
+    );
+  }
+
+  /**
+   * Membuat paket sekaligus mengunggah file-file baru secara bulk.
+   *
+   * Strategi: PARTIAL SUCCESS
+   * File yang valid tetap tersimpan dan dimasukkan ke paket. File yang gagal
+   * validasi (encrypted, image-only, size, dll) dilaporkan per-file ke caller.
+   * Paket hanya dibuat jika minimal 1 file berhasil.
+   *
+   * Response shape:
+   *   { package, uploaded: [...], failed: [...], status: "success"|"partial_success" }
+   */
+  async createPackageMultiUpload(userId, title, label, files) {
+    const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS;
+    if (files.length > limit) {
+      throw CommonError.BadRequest(`Terlalu banyak dokumen dalam satu paket. Maksimal ${limit} file.`);
+    }
+
+    const seenHashes = new Map();
+    for (const f of files) {
+      if (!f?.buffer || f.size === 0) {
+        throw CommonError.BadRequest("Salah satu file dokumen tidak valid atau kosong.");
+      }
+      const hash = this.hasher.sha256Hex(f.buffer);
+      const firstFileName = seenHashes.get(hash);
+      if (firstFileName) {
+        throw CommonError.BadRequest(
+          `File duplikat dalam paket: "${f.originalname}" memiliki konten yang sama dengan "${firstFileName}".`
+        );
+      }
+      seenHashes.set(hash, f.originalname);
+    }
+
+    const uploaded = [];
+    const failed = [];
+    const uploadedPaths = [];
+
+    const processFile = async (file) => {
+      const fileName = file.originalname;
+
+      let hash, filePath;
+      try {
+        ({ hash, filePath } = await this._processDocumentUpload(userId, file));
+        uploadedPaths.push(filePath);
+      } catch (err) {
+        failed.push({
+          fileName,
+          reason: err.message,
+          code: err.errorCode || err.code || "VALIDATION_ERROR",
+        });
+        return;
+      }
+
+      try {
+        const document = await this.documentRepository.createWithFirstVersion(
+          userId,
+          fileName,
+          filePath,
+          hash,
+          "PackageItem"
+        );
+        uploaded.push({
+          fileName,
+          documentId: document.id,
+          versionId: document.currentVersionId,
+        });
+      } catch (err) {
+        await this._safeDeleteUploadedFile(filePath);
+        const idx = uploadedPaths.indexOf(filePath);
+        if (idx !== -1) uploadedPaths.splice(idx, 1);
+        failed.push({
+          fileName,
+          reason: err.message,
+          code: err.errorCode || err.code || "DB_ERROR",
+        });
+      }
+    };
+
+    await allSettledWithConcurrency(files, this.uploadConcurrency, processFile);
+
+    if (uploaded.length === 0) {
+      for (const path of uploadedPaths) {
+        await this._safeDeleteUploadedFile(path);
+      }
+      throw CommonError.BadRequest(
+        `Semua file gagal divalidasi. Tidak ada dokumen yang bisa disimpan.`,
+        { errors: failed }
+      );
+    }
+
+    const docVersionIds = uploaded.map((u) => u.versionId);
+
+    let pkg;
+    try {
+      pkg = await this.packageRepository.createPackageWithDocuments(
+        userId,
+        title || "Paket Multi-Upload",
+        label || "General",
+        docVersionIds
+      );
+    } catch (err) {
+      for (const item of uploaded) {
+        try {
+          await this.documentRepository.update(item.documentId, { currentVersionId: null });
+          await this.documentRepository.deleteById(item.documentId);
+        } catch (cleanupErr) {
+          console.warn(`[PackageService] cleanup orphan doc gagal (${item.documentId}):`, cleanupErr.message);
+        }
+      }
+      for (const path of uploadedPaths) {
+        await this._safeDeleteUploadedFile(path);
+      }
+      throw err;
+    }
+
+    const status = failed.length === 0 ? "success" : "partial_success";
+
+    return {
+      package: pkg,
+      uploaded,
+      failed,
+      status,
+      summary: {
+        total: files.length,
+        success: uploaded.length,
+        failed: failed.length,
+      },
+    };
+  }
+
+  /**
+   * Mengambil semua paket milik seorang user dengan server-side pagination.
+   * @param {string} userId
+   * @param {object} options - { page, limit, status, search }
+   */
+  async getAllPackages(userId, { page = 1, limit = 5, status = null, search = null } = {}) {
+    const result = await this.packageRepository.findAllPackages(userId, { page, limit, status, search });
+    return {
+      data: result.data.map(pkg => ({
+        id: pkg.id,
+        title: pkg.title,
+        label: pkg.label,
+        status: pkg.status,
+        createdAt: pkg.createdAt,
+        documentCount: pkg.documentCount,
+        signedCount: pkg.signedCount,
+        previewDoc: pkg.previewDoc,
+      })),
+      meta: result.meta,
+    };
+  }
+
+  /**
+   * Mengambil detail lengkap isi paket (Dokumen & Versi).
+   */
+  async getPackageDetails(packageId, userId) {
+    const pkg = await this.packageRepository.findPackageById(packageId, userId);
+    if (!pkg) throw CommonError.NotFound("Paket tidak ditemukan.");
+    return pkg;
+  }
+
+  /**
+   * Menandatangani seluruh dokumen dalam sebuah paket (Bulk Signing).
+   */
+  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded") {
+    const pkg = await this.getPackageDetails(packageId, userId);
+    if (pkg.status === "completed") throw CommonError.BadRequest("Paket ini sudah difinalisasi.");
+
+    // Izinkan retry jika status partial_failure — cleanup signatures lama dulu
+    if (pkg.status === "partial_failure") {
+      console.log("[PackageService] Retry signing — cleaning up old signatures from failed attempt...");
+      for (const packageDoc of pkg.documents) {
+        // Hanya cleanup dokumen yang belum completed
+        const doc = packageDoc.docVersion.document;
+        if (doc.status !== "completed") {
+          const existingSigs = packageDoc.signatures || [];
+          if (existingSigs.length > 0) {
+            const sigIds = existingSigs.map(s => s.id);
+            await this.packageRepository.deleteSignaturesByIds(sigIds).catch(() => {});
+          }
+        }
+      }
+    }
+
+    const user = await this.userService.findById(userId);
+    if (!user) throw CommonError.NotFound("User tidak ditemukan.");
+
+    const results = { success: [], failed: [] };
+    const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
+    const signedAt = new Date(); // Satu timestamp konsisten untuk seluruh paket
+
+    const processPromises = pkg.documents.map(async (packageDoc) => {
+      const originalDocId = packageDoc.docVersion.document.id;
+      const originalVersionId = packageDoc.docVersion.id;
+      const docTitle = packageDoc.docVersion.document.title;
+
+      try {
+        const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
+        if (currentVersionCount >= versionLimit) {
+          throw DocumentError.RevisionLimitReached(`Batas revisi "${docTitle}" tercapai.`);
+        }
+
+        const signaturesForThisDoc = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
+        if (signaturesForThisDoc.length === 0) throw new Error("Konfigurasi tanda tangan tidak ditemukan.");
+
+        await this._signSinglePackageItem(
+          userId,
+          user,
+          packageDoc,
+          signaturesForThisDoc,
+          userIpAddress,
+          signedAt,
+          auditTrailMode
+        );
+
+        results.success.push(originalDocId);
+      } catch (error) {
+        console.error(`[PackageService] ❌ Failed signing: ${docTitle}:`, error.message);
+        results.failed.push({ documentId: originalDocId, error: error.message });
+      }
+    });
+
+    await Promise.all(processPromises);
+
+    const status = results.failed.length === 0 ? "completed" : "partial_failure";
+    await this.packageRepository.updatePackageStatus(packageId, status);
+
+    if (this.auditService) {
+      await this.auditService.log("SIGN_PACKAGE", userId, packageId, "Menandatangani paket dokumen secara bulk.", req);
+    }
+
+    return { packageId, status, ...results };
+  }
+
+  /**
+   * Helper internal untuk memproses signing satu dokumen di dalam paket.
+   * @private
+   */
+  async _signSinglePackageItem(userId, user, packageDoc, signaturesForThisDoc, userIpAddress, signedAt, auditTrailMode) {
+    const originalDocId = packageDoc.docVersion.document.id;
+    const originalVersionId = packageDoc.docVersion.id;
+    const packageId = packageDoc.packageId;
+
+    const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
+      packageDocumentId: packageDoc.id,
+      signerId: userId,
+      signatureImageUrl: sig.signatureImageUrl,
+      pageNumber: sig.pageNumber, positionX: sig.positionX, positionY: sig.positionY,
+      width: sig.width, height: sig.height,
+      method: sig.method || 'canvas',
+      category: sig.category || 'signing',
+      metadata: sig.metadata || undefined,
+      ipAddress: userIpAddress,
+    }));
+
+    const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
+    const firstSignatureId = createdSignatures[0].id;
+    const createdSignatureIds = createdSignatures.map(s => s.id);
+
+    try {
+      // [L-3] Pakai helper terpusat
+      const verificationUrl = buildVerificationUrl(firstSignatureId);
+      const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
+
+      const signaturesForPdf = signaturesForThisDoc.map((sig, index) => ({
+        ...sig,
+        id: createdSignatures[index].id,
+        signerName: user.name,
+        signerEmail: user.email,
+        ipAddress: userIpAddress,
+        signedAt: signedAt,
+      }));
+
+      const { signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
+        originalVersionId,
+        signaturesForPdf,
+        { displayQrCode, verificationUrl, auditTrailMode: auditTrailMode || "embedded" }
+      );
+
+      if (accessCode) {
+        await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+      }
+
+      const hash = this.hasher.sha256Hex(signedFileBuffer);
+
+      // [L-2] Upload audit trail terpisah via helper terpusat.
+      const auditUploader = new AuditTrailUploader(this.fileStorage);
+      const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
+
+      // [H-4] Atomic: create version + updatePackageDocumentVersion + updateDocument
+      // dalam 1 transaksi. Bila gagal di tengah, rollback semua agar tidak ada
+      // version baru tanpa link ke PackageDocument atau document yang completed
+      // tapi currentVersionId-nya stale.
+      await this.packageRepository.finalizePackageItemDb({
+        packageId,
+        documentId: originalDocId,
+        oldVersionId: originalVersionId,
+        newVersionData: {
+          userId,
+          url: publicUrl,
+          hash,
+          signedFileHash: hash,
+          auditTrailUrl,
+        },
+        signedFileUrl: publicUrl,
+      });
+
+      return { publicUrl, accessCode };
+    } catch (err) {
+      // Rollback: hapus signatures yang sudah dibuat jika proses gagal
+      console.warn(`[PackageService] Rollback signatures for doc ${originalDocId}:`, err.message);
+      await this.packageRepository.deleteSignaturesByIds(createdSignatureIds).catch(() => {});
+      throw err;
+    }
+  }
+
+  /**
+   * Mengubah judul atau label paket.
+   */
+  async updatePackage(packageId, userId, data) {
+    await this.getPackageDetails(packageId, userId);
+    return await this.packageRepository.updatePackage(packageId, data);
+  }
+
+  /**
+   * Menghapus paket secara soft-delete.
+   *
+   * [SOFT-DELETE] Sebelumnya hard-delete paket + semua dokumen + file fisiknya.
+   *   Sekarang: extension mengintercept `delete` paket menjadi update `deletedAt`,
+   *   dan tiap dokumen turunan (PackageItem) juga di-soft-delete via
+   *   `documentRepository.deleteById`. File TIDAK dihapus agar paket bisa
+   *   di-restore. File akan dibersihkan oleh cron cleanup setelah retensi
+   *   30 hari (sama seperti dokumen).
+   *
+   * [FIX SECURITY-M6] Strict-auth: HANYA pemilik paket (`pkg.userId === userId`)
+   *   yang boleh menghapus. Sebelumnya `getPackageDetails` (-> `findPackageById`)
+   *   meloloskan signer dari salah satu dokumen di paket — yang berarti signer
+   *   biasa bisa menghapus seluruh paket + semua dokumen + file fisiknya.
+   *   Pola ini selaras dengan `groupDocumentService.deleteGroupDocument` yang
+   *   memerlukan OWNER atau ADMIN_GROUP saja.
+   */
+  async deletePackage(packageId, userId) {
+    const pkg = await this.getPackageDetails(packageId, userId);
+
+    if (String(pkg.userId) !== String(userId)) {
+      throw CommonError.Forbidden("Hanya pemilik paket yang dapat menghapus paket ini.");
+    }
+
+    // Soft delete dokumen-dokumen turunan (PackageItem) — ekstensi akan
+    // mengintercept menjadi update deletedAt. File tetap utuh.
+    for (const packageDoc of pkg.documents) {
+      const docId = packageDoc.docVersion?.document?.id;
+      if (!docId) continue;
+      try {
+        await this.documentRepository.deleteById(docId);
+      } catch (e) {
+        console.warn(`[PackageService] soft-delete dokumen ${docId} gagal:`, e.message);
+      }
+    }
+
+    // Soft delete paket itu sendiri (extension intercept).
+    await this.packageRepository.deletePackage(packageId);
+
+    if (this.auditService) {
+      await this.auditService.log("DELETE_PACKAGE", userId, packageId, "Menghapus paket (soft delete).");
+    }
+    return true;
+  }
+
+  // ── Trash (Soft Delete) — User Self-Service ─────────────────────────────
+
+  /**
+   * Mengambil paket milik user yang sudah di-soft-delete.
+   */
+  async getMyDeletedPackages(userId, { page = 1, limit = 10 } = {}) {
+    return this.packageRepository.findDeletedPackages({ page, limit, userId });
+  }
+
+  /**
+   * Restore paket milik user dari trash.
+   * Hanya pemilik yang boleh restore. Saat restore: paket + semua dokumen
+   * turunan PackageItem juga ikut ter-restore (deletedAt = null).
+   */
+  async restoreMyPackage(packageId, userId) {
+    const pkg = await this.packageRepository.findDeletedPackageById(packageId);
+    if (!pkg) throw CommonError.NotFound("Paket tidak ditemukan di trash.");
+
+    if (String(pkg.userId) !== String(userId)) {
+      throw CommonError.Forbidden("Anda hanya bisa me-restore paket milik sendiri.");
+    }
+
+    return this.packageRepository.restorePackage(packageId);
+  }
+}

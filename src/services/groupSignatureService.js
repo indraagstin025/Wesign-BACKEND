@@ -1,4 +1,5 @@
 import CommonError from "../errors/CommonError.js";
+import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
 
 /**
  * @file groupSignatureService.js
@@ -6,16 +7,17 @@ import CommonError from "../errors/CommonError.js";
  */
 export class GroupSignatureService {
     /**
-     * @param {Object} groupSignatureRepository
-     * @param {Object} groupDocumentSignerRepository
-     * @param {Object} documentRepository
-     * @param {Object} versionRepository
-     * @param {Object} groupMemberRepository
-     * @param {Object} auditService
-     * @param {Object} io
-     * @param {Object} notificationService
+     * @param {Object} deps - Dependencies via object DI
+     * @param {Object} deps.groupSignatureRepository
+     * @param {Object} deps.groupDocumentSignerRepository
+     * @param {Object} deps.documentRepository
+     * @param {Object} deps.versionRepository
+     * @param {Object} deps.groupMemberRepository
+     * @param {Object} deps.auditService
+     * @param {Object} deps.io
+     * @param {Object} deps.notificationService
      */
-    constructor(
+    constructor({
         groupSignatureRepository,
         groupDocumentSignerRepository,
         documentRepository,
@@ -23,8 +25,8 @@ export class GroupSignatureService {
         groupMemberRepository,
         auditService,
         io,
-        notificationService
-    ) {
+        notificationService,
+    } = {}) {
         this.groupSignatureRepository = groupSignatureRepository;
         this.groupDocumentSignerRepository = groupDocumentSignerRepository;
         this.documentRepository = documentRepository;
@@ -37,26 +39,43 @@ export class GroupSignatureService {
 
     /**
      * [DRAFT] Menyimpan Draft Tanda Tangan Group (Auto-save Drag & Drop).
+     * [FIX #3] Validasi authoritative:
+     *   - User HARUS terdaftar sebagai signer PENDING di dokumen ini.
+     *   - Client tidak bisa lagi menentukan `id` signature (backend yang putuskan).
+     *   - Dokumen harus dalam status PENDING (bukan DRAFT/COMPLETED).
      */
     async saveDraft(userId, documentId, signatureData) {
         const safeUserId = String(userId);
 
+        // [GS-2] Validasi signatureImageUrl — reject external URL
+        this._validateSignatureImageUrl(signatureData.signatureImageUrl);
+
         const document = await this.documentRepository.findByIdSimple(documentId);
         if (!document) throw CommonError.NotFound("Dokumen tidak ditemukan.");
-
-        let targetId = signatureData.id;
-        const existingDraft = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, document.currentVersionId);
-
-        if (existingDraft) {
-            targetId = existingDraft.id;
+        if (!document.currentVersionId) {
+            throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+        }
+        if (document.status !== "pending") {
+            throw CommonError.BadRequest("Tanda tangan hanya dapat disimpan untuk dokumen yang sedang menunggu (pending).");
         }
 
+        // [FIX #3] Validasi signer eligibility — user harus pending signer di doc ini.
+        const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
+        if (!signerRequest) {
+            throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan dokumen ini, atau sudah selesai menandatangani.");
+        }
+
+        const existingDraft = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, document.currentVersionId);
+
+        // [FIX #11] JANGAN trust client `signatureData.id`. Pakai existingDraft.id bila ada,
+        // selain itu biarkan repo generate UUID baru di create.
         const payload = {
-            id: targetId,
             userId: safeUserId,
             documentVersionId: document.currentVersionId,
             status: "draft",
             method: signatureData.method || "canvas",
+            category: signatureData.category || "signing",
+            metadata: signatureData.metadata || undefined,
             signatureImageUrl: signatureData.signatureImageUrl,
             positionX: signatureData.positionX,
             positionY: signatureData.positionY,
@@ -65,9 +84,11 @@ export class GroupSignatureService {
             height: signatureData.height || 0,
         };
 
-        const result = existingDraft ? await this.groupSignatureRepository.update(targetId, payload) : await this.groupSignatureRepository.create(payload);
+        const result = existingDraft
+            ? await this.groupSignatureRepository.update(existingDraft.id, payload)
+            : await this.groupSignatureRepository.create(payload);
 
-        // ✅ HUBUNGKAN: Pastikan SignerRequest di-link ke ID tanda tangan ini (Penting untuk Sinkronisasi Awal)
+        // Hubungkan SignerRequest ke ID tanda tangan (sinkronisasi awal).
         await this.groupDocumentSignerRepository.updateSignatureId(documentId, safeUserId, result.id);
 
         this._emitToGroup(document.groupId, "group_document_update", {
@@ -81,13 +102,16 @@ export class GroupSignatureService {
 
     /**
      * [UPDATE POSITION] Update posisi draft group (Drag/Resize).
+     * [FIX #4] Hanya bisa diubah bila status masih 'draft' (bukan 'final').
      */
     async updateDraftPosition(userId, signatureId, positionData) {
-        // ✅ Security: Verifikasi kepemilikan draft
         const existing = await this.groupSignatureRepository.findById(signatureId);
         if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
         if (String(existing.signerId) !== String(userId)) {
             throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
+        }
+        if (existing.status !== "draft") {
+            throw CommonError.BadRequest("Tanda tangan final tidak dapat diubah posisinya.");
         }
 
         const updated = await this.groupSignatureRepository.update(signatureId, {
@@ -102,13 +126,16 @@ export class GroupSignatureService {
 
     /**
      * [DELETE] Hapus Draft Group.
+     * [FIX #4] Hanya draft yang boleh dihapus; signature 'final' bagian dari audit trail.
      */
     async deleteDraft(userId, signatureId) {
-        // ✅ Security: Verifikasi kepemilikan draft
         const existing = await this.groupSignatureRepository.findById(signatureId);
         if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
         if (String(existing.signerId) !== String(userId)) {
             throw CommonError.Forbidden("Anda tidak memiliki izin menghapus tanda tangan ini.");
+        }
+        if (existing.status !== "draft") {
+            throw CommonError.BadRequest("Tanda tangan final tidak dapat dihapus.");
         }
 
         const result = await this.groupSignatureRepository.delete(signatureId);
@@ -117,28 +144,56 @@ export class GroupSignatureService {
 
     /**
      * [USER ACTION] Menandatangani Dokumen (Finalisasi Tanda Tangan Individu).
+     * [FIX #8]  Validasi document status PENDING & memiliki currentVersion.
+     * [FIX #10] Reset `accessCode` agar tidak terbawa dari draft.
+     * [FIX #11] Tidak trust client `signatureData.id` — pakai existingSignature.id atau biarkan auto.
+     *
+     * [H-1] Race condition pendingCount: 2 user concurrent → keduanya count == 0 →
+     *   keduanya emit `isReadyToFinalize: true` → admin dapat notif ganda.
+     *   Solusi: SELECT FOR UPDATE row Document sebagai serialization point —
+     *   tx kedua akan menunggu sampai tx pertama commit. Hanya tx terakhir
+     *   yang lihat `pending == 0` dan akan flag `shouldNotify = true`.
+     *
+     * [H-2] Atomicity: signature save + status signer update + count pending
+     *   harus dalam satu transaksi. Bila salah satu gagal, rollback semua.
+     *   Audit log + notifikasi tetap di luar tx (best-effort, side-effect external).
      */
     async signDocument(userId, documentId, signatureData, auditData, req = null) {
         const safeUserId = String(userId);
 
-        // 1. Cek Hak Akses
+        // [GS-2] Validasi signatureImageUrl — reject external URL
+        this._validateSignatureImageUrl(signatureData.signatureImageUrl);
+
+        // 1. Cek Hak Akses (signer eligible & belum SIGNED).
         const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
         if (!signerRequest) throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
 
         const document = await this.documentRepository.findByIdSimple(documentId);
         if (!document) throw CommonError.NotFound();
 
+        // [FIX #8] Validasi document state.
+        if (!document.currentVersionId) {
+            throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+        }
+        if (document.status !== "pending") {
+            throw CommonError.BadRequest("Dokumen tidak dalam status pending — tidak bisa ditandatangani.");
+        }
+
         const currentVersionId = document.currentVersionId;
 
-        // 2. Simpan Tanda Tangan
+        // 2-4. Atomic transaction: simpan signature, update status signer, hitung sisa pending.
+        // [H-1] SELECT FOR UPDATE pada Document row sebagai serialization point untuk
+        //   mencegah race count antar concurrent signer.
+        // [H-2] Bila salah satu step gagal, rollback semua.
         const existingSignature = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, currentVersionId);
-        
+
         const payload = {
-            id: signatureData.id,
             userId: safeUserId,
             documentVersionId: currentVersionId,
             status: "final",
             method: signatureData.method || "canvas",
+            category: signatureData.category || "signing",
+            metadata: signatureData.metadata || undefined,
             signatureImageUrl: signatureData.signatureImageUrl,
             positionX: signatureData.positionX,
             positionY: signatureData.positionY,
@@ -147,25 +202,26 @@ export class GroupSignatureService {
             height: signatureData.height || 0,
             ipAddress: auditData.ipAddress,
             userAgent: auditData.userAgent,
+            // [FIX #10] Reset accessCode draft. accessCode resmi diisi ulang saat finalize PDF (oleh pdfService).
+            accessCode: null,
             signedAt: new Date(),
         };
 
-        const finalSignature = existingSignature 
-            ? await this.groupSignatureRepository.update(existingSignature.id, payload)
-            : await this.groupSignatureRepository.create(payload);
+        const { finalSignature, pendingCount } = await this.groupSignatureRepository.signWithTransaction({
+            documentId,
+            userId: safeUserId,
+            existingSignatureId: existingSignature?.id || null,
+            payload,
+        });
 
-        // 3. Update Status Signer
-        await this.groupDocumentSignerRepository.updateStatusToSigned(documentId, safeUserId, finalSignature.id);
+        const isReadyToFinalize = pendingCount === 0;
 
+        // 5. Audit log (di luar tx — best-effort)
         if (this.auditService) {
             await this.auditService.log("SIGN_DOCUMENT_GROUP", safeUserId, documentId, `User menandatangani dokumen: ${document.title}`, req);
         }
 
-        // 4. Cek Sisa Signer
-        const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
-        const isReadyToFinalize = pendingCount === 0;
-
-        // 5. Emit Real-time & Notify
+        // 6. Emit Real-time
         this._emitToGroup(document.groupId, "group_document_update", {
             action: "signature_added",
             documentId,
@@ -175,15 +231,24 @@ export class GroupSignatureService {
             message: `Satu tanda tangan ditambahkan. ${isReadyToFinalize ? "Dokumen siap difinalisasi!" : ""}`,
         });
 
-        // 6. Notifikasi via WhatsApp jika sudah siap finalisasi
+        // 6. Notifikasi via WhatsApp ke SEMUA admin grup jika sudah siap finalisasi.
+        // [M-6] Sebelumnya hanya 1 admin (findAdminByGroupId pertama). Sekarang
+        //   loop semua admin agar grup dengan multi-admin tidak "kehilangan" notif.
         if (isReadyToFinalize && this.notificationService) {
-            const adminData = await this.groupMemberRepository.findAdminByGroupId(document.groupId);
-            if (adminData?.userId) {
-                await this.notificationService.notifyAdminReadyToFinalize(
-                    adminData.userId, 
-                    document.title, 
-                    adminData.group?.name || "Grup"
-                );
+            const admins = await this.groupMemberRepository.findAllAdminsByGroupId(document.groupId);
+            if (admins.length === 0) {
+                console.warn(`[groupSignatureService] Tidak ada admin grup ${document.groupId} untuk dinotifikasi.`);
+            }
+            for (const admin of admins) {
+                try {
+                    await this.notificationService.notifyAdminReadyToFinalize(
+                        admin.userId,
+                        document.title,
+                        admin.group?.name || "Grup"
+                    );
+                } catch (err) {
+                    console.warn(`[groupSignatureService] Gagal notify admin ${admin.userId}: ${err.message}`);
+                }
             }
         }
 
@@ -204,5 +269,66 @@ export class GroupSignatureService {
         if (this.io && groupId) {
             this.io.to(`group_${groupId}`).emit(event, data);
         }
+    }
+
+    /**
+     * [GS-2, L-1] Validasi signatureImageUrl — delegasi ke helper terpusat.
+     * Mencegah XSS via SVG external atau tracking pixel. Allow https untuk
+     * Backblaze signed URL saved assets.
+     * @private
+     */
+    _validateSignatureImageUrl(url) {
+        return validateSignatureImageUrl(url, { allowHttps: true });
+    }
+
+    /**
+     * [BARU] Menolak dokumen.
+     * - Admin grup: bisa reject langsung (bekukan dokumen) tanpa perlu jadi signer.
+     * - Signer PENDING: reject sebagai individu + bekukan dokumen.
+     * Setelah reject, status dokumen → DRAFT → semua signer lain tidak bisa sign.
+     */
+    async rejectDocument(userId, documentId, reason = null) {
+        const safeUserId = String(userId);
+
+        // 1. Cek document state
+        const document = await this.documentRepository.findByIdSimple(documentId);
+        if (!document) throw CommonError.NotFound("Dokumen tidak ditemukan.");
+        if (document.status !== "pending") {
+            throw CommonError.BadRequest("Dokumen tidak dalam status pending — tidak bisa ditolak.");
+        }
+
+        // 2. HANYA admin grup yang boleh reject
+        if (!document.groupId) {
+            throw CommonError.BadRequest("Dokumen ini bukan dokumen grup.");
+        }
+        const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, safeUserId);
+        if (!member || member.role !== "admin_group") {
+            throw CommonError.Forbidden("Hanya admin grup yang dapat menolak dokumen.");
+        }
+
+        // 3. Jika admin juga signer, update status signer-nya
+        const adminSignerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
+        if (adminSignerRequest) {
+            await this.groupDocumentSignerRepository.updateStatusToRejected(documentId, safeUserId, reason);
+            await this.groupSignatureRepository.deleteDrafts(documentId, safeUserId);
+        }
+
+        // 4. Bekukan dokumen → DRAFT
+        await this.documentRepository.update(documentId, { status: "draft" });
+
+        // 5. Emit realtime
+        this._emitToGroup(document.groupId, "group_document_update", {
+            action: "signature_rejected",
+            documentId,
+            actorId: safeUserId,
+            reason: reason || null,
+            message: "Admin telah menolak dokumen. Proses tanda tangan dihentikan.",
+        });
+
+        return {
+            message: "Dokumen ditolak. Proses tanda tangan dihentikan.",
+            documentId,
+            reason,
+        };
     }
 }

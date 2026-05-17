@@ -60,7 +60,12 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
 
     next();
   } catch (error) {
-    console.error("JWT Verification Error:", error.message);
+    // [FIX SECURITY-L3] Log nama error saja (mis. `TokenExpiredError`,
+    // `JsonWebTokenError`) — bukan `error.message` yang bisa berisi detail
+    // implementasi (`"jwt malformed"`, `"invalid signature"`, dll). Detail
+    // tersebut bermanfaat untuk debug tapi memberi profile sistem ke pihak
+    // yang membaca log aggregator. Nama error cukup untuk diagnostik umum.
+    console.error("JWT Verification Error:", error.name || "UnknownError");
     if (error.name === "TokenExpiredError") {
       throw AuthError.SessionExpired("Sesi berakhir. Silakan login kembali.");
     }

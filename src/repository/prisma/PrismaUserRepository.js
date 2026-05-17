@@ -67,6 +67,16 @@ class PrismaUserRepository extends UserRepository {
   }
 
   /**
+   * @description Mengambil banyak pengguna berdasarkan array ID.
+   * Dipakai oleh NotificationService untuk batch fetch signer data.
+   * @param {object} query - Prisma-style query object { where, select }
+   * @returns {Promise<object[]>}
+   */
+  async findMany(query = {}) {
+    return this.prisma.user.findMany(query);
+  }
+
+  /**
    * @description Mengambil semua pengguna.
    */
   async findAll() {

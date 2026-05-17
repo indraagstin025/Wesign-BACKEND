@@ -12,18 +12,16 @@ export class GroupService {
    * @param {Object} groupMemberRepository
    * @param {Object} groupInvitationRepository
    * @param {Object} io - Socket.IO instance.
-   * @param {Object} userService
+   * @param {Object} userService - Dipertahankan di signature untuk back-compat (tidak dipakai setelah Phase 0)
    */
-  constructor(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService) {
+  constructor(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, groupDocumentSignerRepository = null) {
     this.groupRepository = groupRepository;
     this.groupMemberRepository = groupMemberRepository;
     this.groupInvitationRepository = groupInvitationRepository;
     this.io = io;
-    this.userService = userService;
-  }
-
-  async _isPremium(userId) {
-    return await this.userService.isUserPremium(userId);
+    // [GQ-2] userService tidak lagi dipakai setelah Phase 0 (hapus _isPremium).
+    // Dipertahankan di signature agar DI assembly di app.js tidak perlu diubah.
+    this.groupDocumentSignerRepository = groupDocumentSignerRepository;
   }
 
   /**
@@ -32,8 +30,7 @@ export class GroupService {
   async createGroup(adminId, name) {
     if (!name?.trim()) throw GroupError.BadRequest("Nama grup tidak boleh kosong.");
 
-    const isPremium = await this._isPremium(adminId);
-    const limitGroup = USER_QUOTAS.MAX_OWNED_GROUPS_FREE; // Bypassed
+    const limitGroup = USER_QUOTAS.MAX_OWNED_GROUPS;
     const ownedGroupsCount = await this.groupRepository.countByAdminId(adminId);
 
     if (ownedGroupsCount >= limitGroup) {
@@ -64,10 +61,11 @@ export class GroupService {
       throw GroupError.UnauthorizedAccess("Hanya admin grup yang dapat membuat undangan.");
     }
 
-    const group = await this.groupRepository.findById(groupId);
-    const isOwnerPremium = await this._isPremium(group.adminId);
+    // [GB-2] Sebelumnya: `const group = await this.groupRepository.findById(groupId)` —
+    // heavy query (include members, documents, dll) tapi hasilnya tidak dipakai
+    // (sisa dari dead code `isOwnerPremium`). Dihapus.
 
-    const maxMembers = USER_QUOTAS.MAX_MEMBERS_PER_GROUP_FREE; // Bypassed
+    const maxMembers = USER_QUOTAS.MAX_MEMBERS_PER_GROUP;
     const currentCount = await this.groupMemberRepository.countByGroupId(groupId);
     if (currentCount >= maxMembers) {
       throw CommonError.Forbidden("Kapasitas anggota grup penuh.");
@@ -96,10 +94,11 @@ export class GroupService {
     const existing = await this.groupMemberRepository.findByGroupAndUser(invitation.groupId, userId);
     if (existing) throw GroupError.AlreadyMember();
 
-    const group = await this.groupRepository.findById(invitation.groupId);
-    const isOwnerPremium = await this._isPremium(group.adminId);
+    // [GB-3] Sebelumnya: `const group = await this.groupRepository.findById(invitation.groupId)` —
+    // heavy query hanya untuk mendapatkan `adminId` (yang sudah tidak dipakai setelah Phase 0).
+    // `countByGroupId` sudah cukup untuk limit check.
     const currentCount = await this.groupMemberRepository.countByGroupId(invitation.groupId);
-    if (currentCount >= USER_QUOTAS.MAX_MEMBERS_PER_GROUP_FREE) {
+    if (currentCount >= USER_QUOTAS.MAX_MEMBERS_PER_GROUP) {
       throw CommonError.Forbidden("Grup sudah penuh.");
     }
 
@@ -135,6 +134,14 @@ export class GroupService {
     if (group.adminId === userIdToRemove) throw GroupError.BadRequest("Tidak bisa mengeluarkan pemilik grup.");
 
     await this.groupMemberRepository.deleteById(target.id);
+
+    if (this.groupDocumentSignerRepository) {
+      try {
+        await this.groupDocumentSignerRepository.deletePendingSignersByGroupAndUser(groupId, userIdToRemove);
+      } catch (err) {
+        console.warn(`[groupService.removeMember] Gagal cleanup pending signers user ${userIdToRemove}:`, err.message);
+      }
+    }
 
     if (this.io) {
       this.io.to(`group_${groupId}`).emit("group_member_update", {
@@ -183,7 +190,7 @@ export class GroupService {
     const memberships = await this.groupMemberRepository.findAllByUserId(userId, {
       include: { group: { include: { _count: { select: { members: true, documents: true } }, admin: { select: { userStatus: true } } } } },
     });
-    
+
     return memberships
       .map(m => m.group && ({
         id: m.group.id,
@@ -193,5 +200,30 @@ export class GroupService {
         adminStatus: m.group.admin?.userStatus || "FREE",
         ownerId: m.group.adminId,
       }))
+  }
+
+  /**
+   * Mengambil dokumen grup dengan pagination.
+   * @param {number} groupId
+   * @param {string} userId - Untuk verifikasi membership
+   * @param {object} options - { page, limit, search, status }
+   */
+  async getGroupDocuments(groupId, userId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest' } = {}) {
+    const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
+    if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
+
+    const result = await this.groupRepository.findDocumentsByGroupId(groupId, { page, limit, search, status, sortBy });
+
+    // Client-side sort untuk kriteria yang tidak bisa di-DB
+    if (sortBy === 'status') {
+      const STATUS_ORDER = { pending: 0, draft: 1, completed: 2, archived: 3 };
+      result.data.sort((a, b) => {
+        const aOrder = STATUS_ORDER[a.status?.toLowerCase()] ?? 99;
+        const bOrder = STATUS_ORDER[b.status?.toLowerCase()] ?? 99;
+        return aOrder - bOrder;
+      });
+    }
+
+    return result;
   }
 }

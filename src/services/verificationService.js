@@ -5,6 +5,35 @@ import CommonError from "../errors/CommonError.js";
  * @file verificationService.js
  * @description Layanan terpusat untuk verifikasi QR Code, PIN Lock, dan File Hashing.
  * Menghilangkan duplikasi logika di SignatureService, GroupSignatureService, dan PackageService.
+ *
+ * ## Discovery Mode (M-4)
+ *
+ * Endpoint publik verifikasi (`/api/signatures/verify/:id`) tidak tahu apakah ID
+ * yang dikirim merupakan PERSONAL, GROUP, atau PACKAGE signature. Untuk handle
+ * ini ada "Discovery Mode" — `searchVerificationDetails` / `searchUnlock` /
+ * `searchVerifyFile` looping `[PERSONAL, PACKAGE, GROUP]` dan return match pertama.
+ *
+ * **Trade-off & batasan:**
+ * - **UUID v4 collision risk: nyaris nol** (~1 in 2^122). Aman untuk asumsi
+ *   ID unique cross-type.
+ * - **Urutan iterasi penting**: PERSONAL dulu, lalu PACKAGE, lalu GROUP.
+ *   Dipilih karena PERSONAL paling banyak volume; GROUP terakhir karena ada
+ *   logic khusus error handling (bila dokumen group belum finalized,
+ *   `verifyUploadedFile` re-throw error langsung di `searchVerifyFile`).
+ * - **Fail-fast**: pada `searchUnlock`, error 400 (PIN salah) atau 403 (terkunci)
+ *   akan langsung di-throw — tidak coba tipe berikutnya. Hindari brute-force
+ *   PIN lintas tipe.
+ * - **Performance**: worst case = 3 query DB sebelum return null. Untuk
+ *   trafik produksi tinggi, frontend bisa inject `type` hint di header
+ *   untuk skip discovery (TODO future improvement).
+ *
+ * ## Repository Map
+ *
+ * Constructor menerima `repositories: { PERSONAL, GROUP, PACKAGE }`. Semua repo
+ * harus implement variant light untuk verifikasi:
+ * - PERSONAL & GROUP: `findByIdForVerification(id)` — light select.
+ * - PACKAGE: `findPackageSignatureById(id)` (nama berbeda untuk konsistensi
+ *   API legacy).
  */
 export class VerificationService {
     /**
@@ -29,16 +58,31 @@ export class VerificationService {
     }
 
     /**
+     * Helper internal — fetch signature lengkap dengan relasi untuk verifikasi.
+     *
+     * [M-9] Sebelumnya inline pattern `(repo.findByIdForVerification || repo.findById).call(repo, ...)`
+     *   yang fallback ke method heavy-include bila variant light belum ada.
+     *   Sekarang semua repo (PERSONAL, GROUP, PACKAGE) sudah punya variant
+     *   verification-specific, jadi tidak perlu fallback. Centralize di helper.
+     * @private
+     */
+    async _findSignatureForVerification(type, signatureId) {
+        const repo = this._getRepository(type);
+        if (type === 'PACKAGE') {
+            return await repo.findPackageSignatureById(signatureId);
+        }
+        // PERSONAL & GROUP — pakai variant light yang sudah ada di kedua repo.
+        return await repo.findByIdForVerification(signatureId);
+    }
+
+    /**
      * Mendapatkan detail verifikasi untuk tampilan QR Gatekeeper.
      * Mendukung pencarian otomatis jika tipe tidak diketahui (Discovery Mode).
      */
     async getVerificationDetails(signatureId, type = null) {
         if (!type) return await this.searchVerificationDetails(signatureId);
 
-        const repo = this._getRepository(type);
-        const sig = type === 'PACKAGE' 
-            ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+        const sig = await this._findSignatureForVerification(type, signatureId);
 
         if (!sig) return null;
 
@@ -67,9 +111,7 @@ export class VerificationService {
      */
     async unlockVerification(signatureId, type, inputCode) {
         const repo = this._getRepository(type);
-        const sig = type === 'PACKAGE' 
-            ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+        const sig = await this._findSignatureForVerification(type, signatureId);
 
         if (!sig) return null;
 
@@ -111,10 +153,7 @@ export class VerificationService {
      * Verifikasi integritas file yang diunggah dengan membandingkan hash.
      */
     async verifyUploadedFile(signatureId, type, uploadedFileBuffer, inputAccessCode = null) {
-        const repo = this._getRepository(type);
-        const sig = type === 'PACKAGE' 
-            ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+        const sig = await this._findSignatureForVerification(type, signatureId);
 
         if (!sig) return null;
 

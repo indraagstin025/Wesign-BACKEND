@@ -3,9 +3,7 @@ import multer from 'multer';
 // 1. Konfigurasi Storage (Wajib MemoryStorage karena Service butuh Buffer)
 const storage = multer.memoryStorage();
 
-// 2. Batasan Ukuran File GLOBAL
-// [PENTING] Set ini ke angka MAKSIMAL yang diizinkan untuk PREMIUM (misal 50MB atau 60MB).
-// Jika diset 10MB, User Premium akan tertolak di sini sebelum masuk Service.
+// 2. Batasan Ukuran File GLOBAL (default 50 MB, override via env MAX_FILE_SIZE_MB)
 const MAX_SIZE_MB = parseInt(process.env.MAX_FILE_SIZE_MB) || 50;
 const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
 

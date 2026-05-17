@@ -20,7 +20,6 @@ export class PrismaGroupInvitationRepository extends GroupInvitationRepository {
    */
   async create(data) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupInvitation.create({
         data,
       });
@@ -37,7 +36,6 @@ export class PrismaGroupInvitationRepository extends GroupInvitationRepository {
    */
   async findByToken(token) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupInvitation.findUnique({
         where: { token },
       });
@@ -55,7 +53,6 @@ export class PrismaGroupInvitationRepository extends GroupInvitationRepository {
    */
   async update(invitationId, data) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupInvitation.update({
         where: { id: invitationId },
         data: data,

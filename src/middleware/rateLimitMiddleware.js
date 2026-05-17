@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
 /**
  * Handler Khusus saat User Terkena Limit
@@ -37,6 +37,25 @@ export const documentUploadRateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   handler: rateLimitHandler,
+  // [FIX SECURITY-L8] Limiter berjalan per-user (post-auth) bila tersedia,
+  // fallback ke IP. Mencegah bypass via rotasi IP / proxy pool untuk endpoint
+  // yang sudah ber-auth. Endpoint upload dokumen selalu di-protect authMiddleware.
+  keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
+});
+
+/**
+ * Rate limiter khusus upload paket. Endpoint ini bisa menerima banyak file
+ * dalam satu request, jadi limit dibuat lebih ketat daripada upload dokumen
+ * tunggal agar storage dan CPU validasi PDF tidak mudah dibanjiri.
+ */
+export const packageUploadRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  message: "Batas upload paket tercapai (10 request/jam). Silakan coba lagi nanti.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitHandler,
+  keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
 });
 
 /**
@@ -50,9 +69,11 @@ export const refreshTokenRateLimiter = rateLimit({
   message: "Terlalu banyak percobaan refresh token. Silakan coba lagi setelah beberapa saat.",
   standardHeaders: true,
   legacyHeaders: false,
+  // [FIX SECURITY-L4] Header bypass `x-skip-rate-limit` dihapus. Sebelumnya
+  // skip() mengembalikan true bila NODE_ENV === "development" DAN header
+  // tersebut diset. Bila NODE_ENV salah set di production (config drift),
+  // attacker dapat bypass limiter dan brute force refresh-token. Bypass
+  // dev-only sebaiknya dilakukan di tooling test (mock limiter), bukan
+  // di-bake ke binary production.
   handler: rateLimitHandler,
-  skip: (req) => {
-    // Skip rate limit untuk development environment jika header x-skip-rate-limit di-set
-    return process.env.NODE_ENV === "development" && req.headers["x-skip-rate-limit"] === "true";
-  },
 });

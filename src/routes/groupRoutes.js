@@ -79,7 +79,7 @@ export default (groupController, groupDocumentController) => {
         "/:groupId/invitations",
         [
             param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
-            body("role").isIn(["admin_group", "signer", "viewer"]).withMessage("Role tidak valid."),
+            body("role").isIn(["admin_group", "member", "signer", "viewer"]).withMessage("Role tidak valid."),
         ],
         validate,
         groupController.createInvitation
@@ -88,6 +88,33 @@ export default (groupController, groupDocumentController) => {
     // ==========================================
     // 4. DOCUMENT MANAGEMENT (GROUP CONTEXT)
     // ==========================================
+
+    // GET documents with pagination
+    router.get(
+        "/:groupId/documents",
+        param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
+        validate,
+        groupController.getGroupDocuments
+    );
+
+    // GET deleted documents (trash) for group
+    router.get(
+        "/:groupId/documents/trash",
+        param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
+        validate,
+        groupDocumentController.getDeletedGroupDocuments
+    );
+
+    // POST restore deleted document from group trash
+    router.post(
+        "/:groupId/documents/trash/:documentId/restore",
+        [
+            param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
+            param("documentId").isUUID().withMessage("ID Dokumen tidak valid."),
+        ],
+        validate,
+        groupDocumentController.restoreGroupDocument
+    );
 
     router.post(
         "/:groupId/documents/upload",

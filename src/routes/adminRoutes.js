@@ -40,13 +40,14 @@ export default (adminController) => {
     adminController.forceDeleteDocument
   );
 
-  // --- [BARU] Manual Cron Job Trigger ---
-  // Endpoint untuk testing cron job tanpa menunggu jadwal
-  router.post("/cron/premium-expiry", adminController.triggerPremiumExpiryCheck);
-
   // --- [BARU] User Reports (Feedback/Bug) ---
   router.get("/reports", adminController.getAllReports);
   router.patch("/reports/:reportId", adminController.updateReportStatus);
+
+  // --- Trash Management (Soft Delete) ---
+  router.get("/trash", adminController.getTrash);
+  router.post("/trash/:documentId/restore", adminController.restoreDocument);
+  router.delete("/trash/:documentId/permanent", adminController.permanentDelete);
 
   return router;
 };

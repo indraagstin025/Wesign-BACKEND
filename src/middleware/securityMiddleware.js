@@ -13,15 +13,24 @@ export const securityMiddleware = (req, res, next) => {
   res.locals.nonce = nonce;
 
   // 1. Content Security Policy (CSP)
-  // Menggunakan nonce untuk mencegah XSS attacks
+  // Menggunakan nonce untuk mencegah XSS attacks.
+  //
+  // [FIX SECURITY-L2] Setelah migrasi storage dokumen ke Backblaze B2,
+  // domain `https://*.backblazeb2.com` ditambahkan ke `img-src` & `connect-src`
+  // agar fetch signed URL tidak diblokir CSP. Avatar tetap di Supabase
+  // (`https://*.supabase.co`). Origin localhost dibatasi pada non-production
+  // saja supaya CSP production tidak permisif terhadap loopback.
+  const isProduction = process.env.NODE_ENV === "production";
+  const devConnectSrc = isProduction ? "" : " http://localhost:3000 http://localhost:5173";
+
   res.setHeader(
     "Content-Security-Policy",
     `default-src 'self'; ` +
       `script-src 'self' 'nonce-${nonce}' https://unpkg.com https://cdnjs.cloudflare.com; ` +
       `style-src 'self' 'nonce-${nonce}' https://fonts.googleapis.com; ` +
       `font-src 'self' https://fonts.gstatic.com; ` +
-      `img-src 'self' data: https://*.supabase.co; ` +
-      `connect-src 'self' https://*.supabase.co http://localhost:3000; ` +
+      `img-src 'self' data: https://*.supabase.co https://*.backblazeb2.com; ` +
+      `connect-src 'self' https://*.supabase.co https://*.backblazeb2.com${devConnectSrc}; ` +
       `frame-ancestors 'none'; ` +
       `object-src 'none'; ` +
       `base-uri 'self'; ` +

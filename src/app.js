@@ -17,8 +17,8 @@ import swaggerJsdoc from "swagger-jsdoc";
 import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger } from "./middleware/trafficLogger.js";
 import logger from "./utils/logger.js";
-import { supabaseBucket } from "./config/supabaseAdmin.js";
 import FileStorage from "./repository/interface/FileStorage.js";
+import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
 import errorHandler from "./middleware/errorHandler.js";
 import AuthError from "./errors/AuthError.js";
 import CommonError from "./errors/CommonError.js";
@@ -29,9 +29,12 @@ import PrismaUserRepository from "./repository/prisma/PrismaUserRepository.js";
 import { PrismaDocumentRepository } from "./repository/prisma/PrismaDocumentRepository.js";
 import { PrismaVersionRepository } from "./repository/prisma/PrismaVersionRepository.js";
 import { PrismaSignatureRepository } from "./repository/prisma/PrismaSignatureRepository.js";
+import { PrismaSignatureAssetRepository } from "./repository/prisma/PrismaSignatureAssetRepository.js";
 import { PrismaDashboardRepository } from "./repository/prisma/PrismaDashboardRepository.js";
 import PrismaAuthRepository from "./repository/prisma/PrismaAuthRepository.js";
-import SupabaseFileStorage from "./repository/supabase/SupabaseFileStorage.js";
+// [MIGRASI] Storage untuk DOKUMEN sekarang pakai Backblaze B2 (S3-compatible).
+// Avatar/foto profil TETAP pakai Supabase via FileStorage di atas.
+import BackblazeFileStorage from "./repository/backblaze/BackblazeFileStorage.js";
 
 import { PrismaGroupRepository } from "./repository/prisma/PrismaGroupRepository.js";
 import { PrismaGroupMemberRepository } from "./repository/prisma/PrismaGroupMemberRepository.js";
@@ -44,20 +47,20 @@ import { PrismaGroupSignatureRepository } from "./repository/prisma/PrismaGroupS
 
 import { AuthService } from "./services/authService.js";
 import { UserService } from "./services/userService.js";
-import { DocumentService } from "./services/documentService.js";
+import { DocumentUseCases } from "./application/documents/DocumentUseCases.js";
 import { SignatureService } from "./services/signatureService.js";
+import { SignatureAssetService } from "./services/signatureAssetService.js";
 import { PDFService } from "./services/pdfService.js";
 import { AdminService } from "./services/adminService.js";
 import { GroupService } from "./services/groupService.js";
-import { PackageService } from "./services/packageService.js";
+import { PackageUseCases } from "./application/packages/PackageUseCases.js";
 import { DashboardService } from "./services/dashboardService.js";
 import { HistoryService } from "./services/historyService.js";
 import { AuditService } from "./services/auditService.js";
-import { aiService } from "./services/aiService.js";
 import { GroupSignatureService } from "./services/groupSignatureService.js";
-import { GroupDocumentService } from "./services/groupDocumentService.js";
+import { GroupDocumentUseCases } from "./application/group-documents/GroupDocumentUseCases.js";
 import { NotificationService } from "./services/notificationService.js";
-import { PaymentService } from "./services/paymentService.js";
+
 import { VerificationService } from "./services/verificationService.js";
 
 import { createAuthController } from "./controllers/authController.js";
@@ -65,25 +68,27 @@ import { createUserController } from "./controllers/userController.js";
 import { createAdminController } from "./controllers/adminController.js";
 import { createDocumentController } from "./controllers/documentController.js";
 import { createSignatureController } from "./controllers/signatureController.js";
+import { createSignatureAssetController } from "./controllers/signatureAssetController.js";
 import { createGroupController } from "./controllers/groupController.js";
 import { createPackageController } from "./controllers/packageController.js";
 import { createDashboardController } from "./controllers/dashboardController.js";
 import { createHistoryController } from "./controllers/historyController.js";
 import { createGroupDocumentController } from "./controllers/groupDocumentController.js";
 import { createGroupSignatureController } from "./controllers/groupSignatureController.js";
-import { createPaymentController } from "./controllers/paymentController.js";
+
 
 import createAuthRoutes from "./routes/authRoutes.js";
 import createUserRoutes from "./routes/userRoutes.js";
 import createDocumentRoutes from "./routes/documentRoutes.js";
 import createSignatureRoutes from "./routes/signatureRoutes.js";
+import { signatureAssetRoutes } from "./routes/signatureAssetRoutes.js";
 import { createGroupSignatureRoutes } from "./routes/groupSignatureRoutes.js";
 import createAdminRoutes from "./routes/adminRoutes.js";
 import createGroupRoutes from "./routes/groupRoutes.js";
 import { createPackageRoutes } from "./routes/packageRoutes.js";
 import createDashboardRoutes from "./routes/dashboardRoutes.js";
 import { createHistoryRoutes } from "./routes/historyRoutes.js";
-import createPaymentRoutes from "./routes/paymentRoutes.js";
+
 
 // Cron Jobs
 import { initAllCronJobs } from "./cron/index.js";
@@ -103,7 +108,8 @@ app.use(securityMiddleware);
 app.use(requestFingerprint);
 
 const httpServer = createServer(app);
-const prisma = new PrismaClient();
+const basePrisma = new PrismaClient();
+const prisma = applySoftDeleteExtension(basePrisma);
 
 /**
  * Konfigurasi CORS
@@ -236,13 +242,19 @@ app.use(csrfValidation);
 /**
  * Dependency Injection (Repositories + Services + Controllers)
  */
-const authRepository = new PrismaAuthRepository(prisma);
+import { EmailService } from "./infrastructure/email/EmailService.js";
+const emailService = new EmailService();
+
+const authRepository = new PrismaAuthRepository(prisma, { emailService });
 const adminRepository = new PrismaAdminRepository(prisma);
 const userRepository = new PrismaUserRepository(prisma);
 const documentRepository = new PrismaDocumentRepository(prisma);
 const versionRepository = new PrismaVersionRepository(prisma);
 const signatureRepository = new PrismaSignatureRepository(prisma);
-const fileStorage = new SupabaseFileStorage(prisma, supabaseBucket);
+const signatureAssetRepository = new PrismaSignatureAssetRepository(prisma);
+// [MIGRASI] fileStorage (DOKUMEN) -> Backblaze B2 (S3-compatible).
+// avatarStorage (FOTO PROFIL) TETAP pakai Supabase Storage via FileStorage.
+const fileStorage = new BackblazeFileStorage();
 const avatarStorage = new FileStorage();
 const groupRepository = new PrismaGroupRepository(prisma);
 const groupMemberRepository = new PrismaGroupMemberRepository(prisma);
@@ -257,34 +269,74 @@ const prismaGroupSignatureRepository = new PrismaGroupSignatureRepository(prisma
 const dashboardService = new DashboardService(dashboardRepository, groupDocumentSignerRepository);
 const authService = new AuthService(authRepository);
 const auditService = new AuditService(auditRepository);
-const adminService = new AdminService(adminRepository, auditService);
+const adminService = new AdminService(adminRepository, auditService, fileStorage);
 const historyService = new HistoryService(historyRepository);
 const userService = new UserService(userRepository, avatarStorage);
 const notificationService = new NotificationService(userRepository);
 
 const pdfService = new PDFService(versionRepository, signatureRepository, fileStorage);
 
-const signatureService = new SignatureService(signatureRepository, documentRepository, versionRepository, pdfService, auditService, userService);
+const signatureService = new SignatureService({
+  signatureRepository,
+  documentRepository,
+  versionRepository,
+  pdfService,
+  auditService,
+  userService,
+  fileStorage,
+});
 
-const groupSignatureService = new GroupSignatureService(prismaGroupSignatureRepository, groupDocumentSignerRepository, documentRepository, versionRepository, groupMemberRepository, auditService, io, notificationService);
+const signatureAssetService = new SignatureAssetService(signatureAssetRepository, fileStorage);
 
-const documentService = new DocumentService(documentRepository, versionRepository, signatureRepository, fileStorage, userService, aiService);
-const groupDocumentService = new GroupDocumentService(
+const groupSignatureService = new GroupSignatureService({
+  groupSignatureRepository: prismaGroupSignatureRepository,
+  groupDocumentSignerRepository,
+  documentRepository,
+  versionRepository,
+  groupMemberRepository,
+  auditService,
+  io,
+  notificationService,
+});
+
+// [FIX #44] Inject `groupMemberRepository` agar `_verifyAccess` admin-grup branch aktif.
+// [FIX #49] Inject `auditService` agar `useOldVersion` dapat mencatat rollback.
+// [FIX #57] Inject `io` agar `useOldVersion` dapat emit realtime ke room grup
+//   tanpa controller perlu tahu (pola sama dengan groupDocumentService).
+const documentUseCases = new DocumentUseCases({
+  documentRepository,
+  versionRepository,
+  signatureRepository,
+  fileStorage,
+  userService,
+  groupMemberRepository,
+  auditService,
+  io,
+});
+const groupDocumentUseCases = new GroupDocumentUseCases({
   documentRepository,
   versionRepository,
   groupMemberRepository,
   groupDocumentSignerRepository,
-  prismaGroupSignatureRepository,
+  groupSignatureRepository: prismaGroupSignatureRepository,
   fileStorage,
   userService,
   pdfService,
   notificationService,
   io,
-);
+});
 
-const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService);
+const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, groupDocumentSignerRepository);
 
-const packageService = new PackageService(packageRepository, documentRepository, versionRepository, pdfService, auditService, userService, fileStorage);
+const packageUseCases = new PackageUseCases({
+  packageRepository,
+  documentRepository,
+  versionRepository,
+  pdfService,
+  auditService,
+  userService,
+  fileStorage,
+});
 
 const verificationService = new VerificationService({
   PERSONAL: signatureRepository,
@@ -292,7 +344,7 @@ const verificationService = new VerificationService({
   PACKAGE: packageRepository,
 });
 
-const paymentService = new PaymentService();
+
 
 /**
  * Controllers
@@ -300,15 +352,19 @@ const paymentService = new PaymentService();
 const authController = createAuthController(authService);
 const userController = createUserController(userService);
 const adminController = createAdminController(adminService);
-const documentController = createDocumentController(documentService, signatureRepository, fileStorage, io);
-const groupDocumentController = createGroupDocumentController(groupDocumentService, io);
-const groupSignatureController = createGroupSignatureController(groupSignatureService, groupDocumentService, io);
+// [FIX #60] Tidak meneruskan `signatureRepository`/`fileStorage`/`io` ke factory
+//   karena tidak digunakan controller (signatureRepository & fileStorage adalah
+//   dead injection lama; io sudah pindah ke service di FIX #57).
+const documentController = createDocumentController(documentUseCases);
+const groupDocumentController = createGroupDocumentController(groupDocumentUseCases, io);
+const groupSignatureController = createGroupSignatureController(groupSignatureService, groupDocumentUseCases, io);
 const signatureController = createSignatureController(signatureService, verificationService);
+const signatureAssetController = createSignatureAssetController(signatureAssetService);
 const groupController = createGroupController(groupService);
-const packageController = createPackageController(packageService);
+const packageController = createPackageController(packageUseCases);
 const dashboardController = createDashboardController(dashboardService);
 const historyController = createHistoryController(historyService);
-const paymentController = createPaymentController(paymentService);
+
 
 /**
  * ======================================================
@@ -337,13 +393,14 @@ app.use("/api/auth", createAuthRoutes(authController));
 app.use("/api/users", createUserRoutes(userController, adminController));
 app.use("/api/admin", createAdminRoutes(adminController));
 app.use("/api/documents", createDocumentRoutes(documentController));
+app.use("/api/signatures/assets", signatureAssetRoutes(signatureAssetController));
 app.use("/api/signatures", createSignatureRoutes(signatureController));
 app.use("/api/groups", createGroupRoutes(groupController, groupDocumentController));
 app.use("/api/packages", createPackageRoutes(packageController));
 app.use("/api/dashboard", createDashboardRoutes(dashboardController));
 app.use("/api/history", createHistoryRoutes(historyController));
 app.use("/api/group-signatures", createGroupSignatureRoutes(groupSignatureController));
-app.use("/api/payments", createPaymentRoutes(paymentController));
+
 app.use("/api/health", (req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date() });
 });
@@ -371,7 +428,7 @@ const port = process.env.PORT || 3000;
 const server = httpServer.listen(port, () => {
   logger.info(`Server berjalan pada http://localhost:${port} (WebSocket Ready)`);
   // Initialize all cron jobs after server starts
-  initAllCronJobs();
+  initAllCronJobs({ prisma, fileStorage });
 });
 
 server.keepAliveTimeout = 65000;
