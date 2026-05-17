@@ -39,6 +39,17 @@ export class PrismaSignatureAssetRepository {
     }
   }
 
+  async unsetDefaults(userId, type) {
+    try {
+      return await this.prisma.signatureAsset.updateMany({
+        where: { userId, type, isDefault: true },
+        data: { isDefault: false },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal un-set default: ${err.message}`);
+    }
+  }
+
   async setDefault(id, userId, type) {
     try {
       // Un-set semua default untuk tipe ini

@@ -59,9 +59,13 @@ export class SignatureAssetService {
     // Jika isDefault atau pertama kali, set sebagai default
     const shouldBeDefault = isDefault !== false || count === 0;
 
-    // Un-set default lama jika perlu
+    // [H-8] Un-set semua default lama untuk type ini sebelum create yang baru.
+    // Sebelumnya pakai `setDefault(null, userId, type)` yang throw error karena
+    // method butuh `id` non-null — error di-swallow dengan `.catch(() => {})`,
+    // sehingga aksi un-set TIDAK terjadi → bisa muncul 2+ row dengan
+    // `isDefault: true` per type.
     if (shouldBeDefault) {
-      await this.repo.setDefault(null, userId, type).catch(() => {}); // ignore jika belum ada
+      await this.repo.unsetDefaults(userId, type);
     }
 
     // Simpan ke DB
