@@ -197,4 +197,115 @@ export class PrismaGroupSignatureRepository {
             where: whereCondition,
         });
     }
+
+    /**
+     * [H-1, H-2] Atomic transaction untuk flow signing group:
+     *   1. SELECT FOR UPDATE pada Document row → serialize concurrent signers
+     *      pada dokumen yang sama (mencegah race count pending → notif ganda).
+     *   2. Create/update signature row (final).
+     *   3. Update GroupDocumentSigner status PENDING → SIGNED.
+     *   4. Count pending signers → decide isReadyToFinalize.
+     *
+     * Bila salah satu step gagal, semua di-rollback (atomic).
+     *
+     * @param {object} params
+     * @param {string} params.documentId
+     * @param {string} params.userId
+     * @param {string|null} params.existingSignatureId - bila ada draft, update; selain itu create.
+     * @param {object} params.payload - data signature (sudah divalidasi caller).
+     * @returns {Promise<{finalSignature: object, pendingCount: number}>}
+     */
+    async signWithTransaction({ documentId, userId, existingSignatureId, payload }) {
+        return await this.prisma.$transaction(async (tx) => {
+            // Step 1: SELECT FOR UPDATE pada Document — serialization point.
+            // Postgres akan blocking tx lain yang juga lock row Document yang sama.
+            await tx.$executeRaw`
+                SELECT "id" FROM "public"."documents"
+                WHERE "id" = ${documentId}::uuid
+                FOR UPDATE
+            `;
+
+            // Step 2: Create atau Update signature row.
+            const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+            let method = payload.method || "canvas";
+            if (method === 'signature') method = 'canvas';
+            if (!VALID_METHODS.includes(method)) method = 'canvas';
+
+            let finalSignature;
+            if (existingSignatureId) {
+                finalSignature = await tx.signatureGroup.update({
+                    where: { id: existingSignatureId },
+                    data: {
+                        positionX: parseFloat(payload.positionX),
+                        positionY: parseFloat(payload.positionY),
+                        width: parseFloat(payload.width || 0),
+                        height: parseFloat(payload.height || 0),
+                        pageNumber: payload.pageNumber,
+                        signatureImageUrl: payload.signatureImageUrl,
+                        method,
+                        status: payload.status || "final",
+                        ipAddress: payload.ipAddress || null,
+                        userAgent: payload.userAgent || null,
+                        accessCode: payload.accessCode ?? null,
+                        signedAt: payload.signedAt || new Date(),
+                    },
+                    include: {
+                        signer: { select: { id: true, name: true, email: true } },
+                    },
+                });
+            } else {
+                finalSignature = await tx.signatureGroup.create({
+                    data: {
+                        documentVersion: { connect: { id: payload.documentVersionId } },
+                        signer: { connect: { id: userId } },
+                        pageNumber: payload.pageNumber,
+                        positionX: parseFloat(payload.positionX),
+                        positionY: parseFloat(payload.positionY),
+                        width: parseFloat(payload.width || 0),
+                        height: parseFloat(payload.height || 0),
+                        signatureImageUrl: payload.signatureImageUrl || "",
+                        method,
+                        category: payload.category || "signing",
+                        metadata: payload.metadata || undefined,
+                        status: payload.status || "final",
+                        ipAddress: payload.ipAddress || null,
+                        userAgent: payload.userAgent || null,
+                        accessCode: payload.accessCode ?? null,
+                        signedAt: payload.signedAt || new Date(),
+                    },
+                    include: {
+                        signer: { select: { id: true, name: true, email: true } },
+                    },
+                });
+            }
+
+            // Step 3: Update GroupDocumentSigner status PENDING → SIGNED.
+            const updateResult = await tx.groupDocumentSigner.updateMany({
+                where: {
+                    documentId,
+                    userId,
+                    status: "PENDING",
+                },
+                data: {
+                    status: "SIGNED",
+                    signatureGroupId: finalSignature.id,
+                },
+            });
+
+            if (updateResult.count === 0) {
+                // User sudah SIGNED atau di-remove dari signer list dalam window ini.
+                throw CommonError.BadRequest("Anda sudah menandatangani atau bukan signer aktif untuk dokumen ini.");
+            }
+
+            // Step 4: Count pending signers (dalam tx yang sama, akurat).
+            const pendingCount = await tx.groupDocumentSigner.count({
+                where: {
+                    documentId,
+                    status: "PENDING",
+                },
+            });
+
+            return { finalSignature, pendingCount };
+        });
+    }
 }

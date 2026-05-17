@@ -146,6 +146,16 @@ export class GroupSignatureService {
      * [FIX #8]  Validasi document status PENDING & memiliki currentVersion.
      * [FIX #10] Reset `accessCode` agar tidak terbawa dari draft.
      * [FIX #11] Tidak trust client `signatureData.id` — pakai existingSignature.id atau biarkan auto.
+     *
+     * [H-1] Race condition pendingCount: 2 user concurrent → keduanya count == 0 →
+     *   keduanya emit `isReadyToFinalize: true` → admin dapat notif ganda.
+     *   Solusi: SELECT FOR UPDATE row Document sebagai serialization point —
+     *   tx kedua akan menunggu sampai tx pertama commit. Hanya tx terakhir
+     *   yang lihat `pending == 0` dan akan flag `shouldNotify = true`.
+     *
+     * [H-2] Atomicity: signature save + status signer update + count pending
+     *   harus dalam satu transaksi. Bila salah satu gagal, rollback semua.
+     *   Audit log + notifikasi tetap di luar tx (best-effort, side-effect external).
      */
     async signDocument(userId, documentId, signatureData, auditData, req = null) {
         const safeUserId = String(userId);
@@ -170,10 +180,12 @@ export class GroupSignatureService {
 
         const currentVersionId = document.currentVersionId;
 
-        // 2. Simpan Tanda Tangan
+        // 2-4. Atomic transaction: simpan signature, update status signer, hitung sisa pending.
+        // [H-1] SELECT FOR UPDATE pada Document row sebagai serialization point untuk
+        //   mencegah race count antar concurrent signer.
+        // [H-2] Bila salah satu step gagal, rollback semua.
         const existingSignature = await this.groupSignatureRepository.findBySignerAndVersion(safeUserId, currentVersionId);
 
-        // [FIX #11] Tidak pakai signatureData.id dari client.
         const payload = {
             userId: safeUserId,
             documentVersionId: currentVersionId,
@@ -194,22 +206,21 @@ export class GroupSignatureService {
             signedAt: new Date(),
         };
 
-        const finalSignature = existingSignature
-            ? await this.groupSignatureRepository.update(existingSignature.id, payload)
-            : await this.groupSignatureRepository.create(payload);
+        const { finalSignature, pendingCount } = await this.groupSignatureRepository.signWithTransaction({
+            documentId,
+            userId: safeUserId,
+            existingSignatureId: existingSignature?.id || null,
+            payload,
+        });
 
-        // 3. Update Status Signer
-        await this.groupDocumentSignerRepository.updateStatusToSigned(documentId, safeUserId, finalSignature.id);
+        const isReadyToFinalize = pendingCount === 0;
 
+        // 5. Audit log (di luar tx — best-effort)
         if (this.auditService) {
             await this.auditService.log("SIGN_DOCUMENT_GROUP", safeUserId, documentId, `User menandatangani dokumen: ${document.title}`, req);
         }
 
-        // 4. Cek Sisa Signer
-        const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
-        const isReadyToFinalize = pendingCount === 0;
-
-        // 5. Emit Real-time & Notify
+        // 6. Emit Real-time
         this._emitToGroup(document.groupId, "group_document_update", {
             action: "signature_added",
             documentId,
