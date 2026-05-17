@@ -5,6 +5,35 @@ import CommonError from "../errors/CommonError.js";
  * @file verificationService.js
  * @description Layanan terpusat untuk verifikasi QR Code, PIN Lock, dan File Hashing.
  * Menghilangkan duplikasi logika di SignatureService, GroupSignatureService, dan PackageService.
+ *
+ * ## Discovery Mode (M-4)
+ *
+ * Endpoint publik verifikasi (`/api/signatures/verify/:id`) tidak tahu apakah ID
+ * yang dikirim merupakan PERSONAL, GROUP, atau PACKAGE signature. Untuk handle
+ * ini ada "Discovery Mode" — `searchVerificationDetails` / `searchUnlock` /
+ * `searchVerifyFile` looping `[PERSONAL, PACKAGE, GROUP]` dan return match pertama.
+ *
+ * **Trade-off & batasan:**
+ * - **UUID v4 collision risk: nyaris nol** (~1 in 2^122). Aman untuk asumsi
+ *   ID unique cross-type.
+ * - **Urutan iterasi penting**: PERSONAL dulu, lalu PACKAGE, lalu GROUP.
+ *   Dipilih karena PERSONAL paling banyak volume; GROUP terakhir karena ada
+ *   logic khusus error handling (bila dokumen group belum finalized,
+ *   `verifyUploadedFile` re-throw error langsung di `searchVerifyFile`).
+ * - **Fail-fast**: pada `searchUnlock`, error 400 (PIN salah) atau 403 (terkunci)
+ *   akan langsung di-throw — tidak coba tipe berikutnya. Hindari brute-force
+ *   PIN lintas tipe.
+ * - **Performance**: worst case = 3 query DB sebelum return null. Untuk
+ *   trafik produksi tinggi, frontend bisa inject `type` hint di header
+ *   untuk skip discovery (TODO future improvement).
+ *
+ * ## Repository Map
+ *
+ * Constructor menerima `repositories: { PERSONAL, GROUP, PACKAGE }`. Semua repo
+ * harus implement variant light untuk verifikasi:
+ * - PERSONAL & GROUP: `findByIdForVerification(id)` — light select.
+ * - PACKAGE: `findPackageSignatureById(id)` (nama berbeda untuk konsistensi
+ *   API legacy).
  */
 export class VerificationService {
     /**
