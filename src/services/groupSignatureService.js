@@ -230,15 +230,24 @@ export class GroupSignatureService {
             message: `Satu tanda tangan ditambahkan. ${isReadyToFinalize ? "Dokumen siap difinalisasi!" : ""}`,
         });
 
-        // 6. Notifikasi via WhatsApp jika sudah siap finalisasi
+        // 6. Notifikasi via WhatsApp ke SEMUA admin grup jika sudah siap finalisasi.
+        // [M-6] Sebelumnya hanya 1 admin (findAdminByGroupId pertama). Sekarang
+        //   loop semua admin agar grup dengan multi-admin tidak "kehilangan" notif.
         if (isReadyToFinalize && this.notificationService) {
-            const adminData = await this.groupMemberRepository.findAdminByGroupId(document.groupId);
-            if (adminData?.userId) {
-                await this.notificationService.notifyAdminReadyToFinalize(
-                    adminData.userId, 
-                    document.title, 
-                    adminData.group?.name || "Grup"
-                );
+            const admins = await this.groupMemberRepository.findAllAdminsByGroupId(document.groupId);
+            if (admins.length === 0) {
+                console.warn(`[groupSignatureService] Tidak ada admin grup ${document.groupId} untuk dinotifikasi.`);
+            }
+            for (const admin of admins) {
+                try {
+                    await this.notificationService.notifyAdminReadyToFinalize(
+                        admin.userId,
+                        document.title,
+                        admin.group?.name || "Grup"
+                    );
+                } catch (err) {
+                    console.warn(`[groupSignatureService] Gagal notify admin ${admin.userId}: ${err.message}`);
+                }
             }
         }
 

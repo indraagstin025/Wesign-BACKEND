@@ -197,6 +197,35 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
   }
 
   /**
+   * @description Menemukan SEMUA Admin dari sebuah grup.
+   *
+   * [M-6] Sebelumnya hanya `findAdminByGroupId` (return 1 admin). Schema
+   *   memungkinkan multiple admin per grup, tapi notifikasi finalize hanya
+   *   ke 1 admin pertama. Sekarang return list, caller bisa loop notify.
+   *
+   * @param {number} groupId
+   * @returns {Promise<Array<{userId: string, group: {name: string}}>>}
+   */
+  async findAllAdminsByGroupId(groupId) {
+    try {
+      return await this.prisma.groupMember.findMany({
+        where: {
+          groupId,
+          role: "admin_group",
+        },
+        select: {
+          userId: true,
+          group: {
+            select: { name: true },
+          },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari semua Admin grup: ${err.message}`);
+    }
+  }
+
+  /**
    * @description Menemukan Admin dari sebuah grup.
    * @param {number} groupId
    * @returns {Promise<object|null>} Data admin (userId) dan nama grup.
