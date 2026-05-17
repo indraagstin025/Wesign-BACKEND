@@ -29,23 +29,25 @@ export async function cleanupDeletedRecords(prisma, fileStorage) {
         deletedAt: { not: null, lt: cutoffDate },
       },
       include: {
-        versions: { select: { url: true } },
+        versions: { select: { url: true, auditTrailUrl: true } },
       },
     });
 
     if (expiredDocs.length === 0) {
       console.log("[Cleanup] Tidak ada dokumen expired di trash.");
     } else {
-      // Hapus file dari storage (best-effort)
+      // Hapus file dari storage (best-effort) — termasuk audit trail PDF terpisah.
+      // [M-10] Sebelumnya hanya hapus version.url; auditTrailUrl orphan di Backblaze.
       for (const doc of expiredDocs) {
         for (const version of doc.versions) {
-          try {
-            if (version.url) {
-              await fileStorage.deleteFile(version.url);
+          for (const filePath of [version.url, version.auditTrailUrl]) {
+            if (!filePath) continue;
+            try {
+              await fileStorage.deleteFile(filePath);
               summary.files++;
+            } catch (err) {
+              console.warn(`[Cleanup] Gagal hapus file ${filePath}:`, err.message);
             }
-          } catch (err) {
-            console.warn(`[Cleanup] Gagal hapus file ${version.url}:`, err.message);
           }
         }
       }
