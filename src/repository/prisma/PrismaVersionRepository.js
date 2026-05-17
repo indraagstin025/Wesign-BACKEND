@@ -124,6 +124,38 @@ export class PrismaVersionRepository extends VersionRepository {
    * `pdfService.generateSignedPdf`. Untuk kebutuhan light-fetch, gunakan
    * `findByIdSimple` di bawah.
    */
+  /**
+   * @description [M-11] Light variant findById khusus pdfService.generateSignedPdf.
+   *   Hanya select field yang dibutuhkan (`url`, `hash`, `userId`, `documentId`,
+   *   `document.id`, `document.title`) — tanpa heavy include `signaturesPersonal`,
+   *   `signaturesGroup`, `packages.signatures` yang dipakai `findById`.
+   *
+   *   Untuk dokumen dengan banyak signature, payload bisa puluhan KB tidak
+   *   terpakai. Variant ini bisa kurangi DB JOIN signifikan saat finalisasi.
+   *
+   * @param {string} versionId
+   * @returns {Promise<{id, documentId, userId, url, hash, document: {id, title}}|null>}
+   */
+  async findForPdfGeneration(versionId) {
+    try {
+      return await this.prisma.documentVersion.findUnique({
+        where: { id: versionId },
+        select: {
+          id: true,
+          documentId: true,
+          userId: true,
+          url: true,
+          hash: true,
+          document: {
+            select: { id: true, title: true },
+          },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil versi dokumen untuk PDF generation: ${err.message}`);
+    }
+  }
+
   async findById(versionId) {
     try {
       return await this.prisma.documentVersion.findUnique({

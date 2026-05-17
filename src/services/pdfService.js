@@ -60,7 +60,9 @@ export class PDFService {
     // 1. Load Data
     let version;
     try {
-      version = await this.versionRepository.findById(documentVersionId);
+      // [M-11] Pakai variant light — pdfService hanya butuh url, hash, userId,
+      //   documentId, document.title. Tidak butuh signaturesPersonal/Group/packages.
+      version = await this.versionRepository.findForPdfGeneration(documentVersionId);
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil versi dokumen: ${err.message}`);
     }
