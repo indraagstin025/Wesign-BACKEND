@@ -242,6 +242,10 @@ export class GroupDocumentUseCases {
 
   /**
    * Memperbarui daftar penanda tangan dokumen grup.
+   *
+   * [M-3] Diff dihitung dari state DB terkini (`findAllByDocumentId`) alih-alih
+   *   snapshot `document.signerRequests` dari findById. Ini mencegah race
+   *   bila ada update signers concurrent dari tab/admin lain.
    */
   async updateGroupDocumentSigners(groupId, documentId, userId, newUserIds) {
     const document = await this.documentRepository.findById(documentId, userId);
@@ -251,7 +255,8 @@ export class GroupDocumentUseCases {
 
     if (document.status === DOCUMENT_STATUS.COMPLETED) throw CommonError.BadRequest("Dokumen sudah selesai.");
 
-    const currentSigners = document.signerRequests || [];
+    // [M-3] Refresh signer list dari DB (bukan dari snapshot findById).
+    const currentSigners = await this.groupDocumentSignerRepository.findAllByDocumentId(documentId);
     const currentSignerIds = currentSigners.map(s => s.userId);
     const toAdd = newUserIds.filter(id => !currentSignerIds.includes(id));
     const toRemove = currentSignerIds.filter(id => !newUserIds.includes(id));

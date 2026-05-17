@@ -7,6 +7,29 @@ export class PrismaGroupDocumentSignerRepository {
   }
 
   /**
+   * @description [M-3] List signer aktif per dokumen — untuk re-validation diff.
+   *   Dipakai oleh `updateGroupDocumentSigners` agar diff dihitung dari state
+   *   DB terkini, bukan snapshot dari findById awal yang bisa stale (mis. ada
+   *   tab lain yang manipulasi signers concurrent).
+   * @param {string} documentId
+   * @returns {Promise<Array<{userId: string, status: string, user?: {name: string}}>>}
+   */
+  async findAllByDocumentId(documentId) {
+    try {
+      return await this.prisma.groupDocumentSigner.findMany({
+        where: { documentId },
+        select: {
+          userId: true,
+          status: true,
+          user: { select: { id: true, name: true } },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil daftar signer dokumen: ${err.message}`);
+    }
+  }
+
+  /**
    * Membuat daftar penanda tangan (Bulk Create).
    */
   async createSigners(documentId, userIds) {
