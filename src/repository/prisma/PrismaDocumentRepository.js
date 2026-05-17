@@ -347,8 +347,19 @@ export class PrismaDocumentRepository {
   }
 
   /**
-   * @description Memperbarui data pada tabel Dokumen (misal: title atau currentVersionId).
-   * Ditambahkan pengecekan keberadaan ID untuk menghindari P2025.
+   * @description [SYSTEM-MUTABLE] Memperbarui data pada tabel Dokumen.
+   *
+   * ⚠️ [H-9] Method ini menerima field system-internal (`groupId`,
+   *   `currentVersionId`, `signedFileUrl`, `status`) dan **HANYA** boleh
+   *   dipanggil dari service internal yang trusted (sudah validasi authz
+   *   sebelum panggil). JANGAN pernah pass `req.body` langsung ke method
+   *   ini — itu mass-assignment vulnerability.
+   *
+   *   Untuk flow user-controlled (mis. user edit judul), gunakan
+   *   `updateMetadata(id, {title, type})` yang restrictive.
+   *
+   * Field yang diizinkan: title, type, status, signedFileUrl, groupId,
+   * currentVersionId.
    */
   async update(documentId, dataToUpdate) {
     const ALLOWED_FIELDS = ["title", "type", "status", "signedFileUrl", "groupId"];
@@ -416,6 +427,42 @@ export class PrismaDocumentRepository {
       });
       throw CommonError.DatabaseError(`Gagal memperbarui dokumen '${documentId}': ${err.message}`);
     }
+  }
+
+  /**
+   * @description [USER-MUTABLE] Update field metadata yang boleh diubah user.
+   *
+   * [H-9] Wrapper restrictive untuk `update()` yang HANYA menerima `title`
+   * dan `type`. Defense-in-depth terhadap mass-assignment — bila controller
+   * lupa whitelist `req.body`, method ini akan tetap reject field selain
+   * `title`/`type` (silent ignore + warn ke log).
+   *
+   * Pakai method ini untuk flow user-controlled (mis. user edit judul/tipe).
+   * Untuk update internal (status, currentVersionId, groupId), pakai `update()`.
+   *
+   * @param {string} documentId
+   * @param {{title?: string, type?: string}} fields
+   */
+  async updateMetadata(documentId, fields = {}) {
+    const ALLOWED = ["title", "type"];
+    const safe = {};
+    for (const [k, v] of Object.entries(fields)) {
+      if (ALLOWED.includes(k)) {
+        safe[k] = v;
+      } else {
+        console.warn(
+          `[PrismaDocumentRepository.updateMetadata] Field '${k}' di-reject (tidak dalam whitelist user-mutable).`
+        );
+      }
+    }
+    if (Object.keys(safe).length === 0) {
+      // Tidak ada field valid — return current document tanpa update
+      return await this.prisma.document.findUnique({
+        where: { id: documentId },
+        include: { currentVersion: true },
+      });
+    }
+    return this.update(documentId, safe);
   }
 
   async findPersonalByTitle(userId, title, { excludeDocumentId = null } = {}) {

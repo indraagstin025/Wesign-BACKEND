@@ -167,7 +167,9 @@ export class DocumentUseCases {
     }
     if (!Object.keys(dataToUpdate).length) return document;
 
-    return this.documentRepository.update(documentId, dataToUpdate);
+    // [H-9] Pakai updateMetadata yang restrictive — defense-in-depth
+    // terhadap mass-assignment.
+    return this.documentRepository.updateMetadata(documentId, dataToUpdate);
   }
 
   /**
