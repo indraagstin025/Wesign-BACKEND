@@ -213,6 +213,69 @@ export class PrismaAdminRepository {
       return []; // Return array kosong jika gagal, jangan throw error agar dashboard tetap jalan
     }
   }
+
+  /**
+   * [L-4] Hitung tren growth (% perubahan) untuk metric utama.
+   *
+   * Bandingkan 7 hari terakhir vs 7 hari sebelumnya. Bila baseline 0,
+   * return 0 (hindari divide-by-zero / Infinity yang membingungkan UI).
+   *
+   * Sebelumnya pakai hardcoded `dummyTrends: { users: 12.5, documents: 5.4, ... }`.
+   *
+   * @returns {Promise<{users: number, documents: number, groups: number, verifications: number}>}
+   *   Persentase growth dalam range biasanya -100..+inf, di-round ke 1 desimal.
+   */
+  async getTrendsStats() {
+    try {
+      const now = new Date();
+      const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+
+      const calcPercent = (last, prev) => {
+        if (prev === 0) {
+          // No baseline → tidak fair tampil sebagai growth %.
+          // Return 100 bila ada record baru, 0 bila keduanya 0.
+          return last > 0 ? 100 : 0;
+        }
+        return Number((((last - prev) / prev) * 100).toFixed(1));
+      };
+
+      const [
+        usersLast,
+        usersPrev,
+        docsLast,
+        docsPrev,
+        groupsLast,
+        groupsPrev,
+        sigPersonalLast,
+        sigPersonalPrev,
+        sigGroupLast,
+        sigGroupPrev,
+      ] = await Promise.all([
+        this.prisma.user.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
+        this.prisma.user.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+        this.prisma.document.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
+        this.prisma.document.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+        this.prisma.group.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
+        this.prisma.group.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+        this.prisma.signaturePersonal.count({ where: { signedAt: { gte: sevenDaysAgo } } }),
+        this.prisma.signaturePersonal.count({ where: { signedAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+        this.prisma.signatureGroup.count({ where: { signedAt: { gte: sevenDaysAgo } } }),
+        this.prisma.signatureGroup.count({ where: { signedAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+      ]);
+
+      return {
+        users: calcPercent(usersLast, usersPrev),
+        documents: calcPercent(docsLast, docsPrev),
+        groups: calcPercent(groupsLast, groupsPrev),
+        verifications: calcPercent(sigPersonalLast + sigGroupLast, sigPersonalPrev + sigGroupPrev),
+      };
+    } catch (error) {
+      console.error("Gagal ambil trends stats:", error);
+      // Fallback ke 0 agar dashboard tetap jalan.
+      return { users: 0, documents: 0, groups: 0, verifications: 0 };
+    }
+  }
   /**
    * Mengambil semua laporan user dengan pagination (optional)
    */

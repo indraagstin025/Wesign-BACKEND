@@ -95,12 +95,9 @@ export class AdminService {
       requests: trafficMap[key],
     }));
 
-    const dummyTrends = {
-      users: 12.5,
-      documents: 5.4,
-      groups: 2.0,
-      verifications: 8.5,
-    };
+    // [L-4] Trends real — hitung % growth 7 hari vs 7 hari sebelumnya.
+    // Sebelumnya pakai hardcoded dummyTrends: { users: 12.5, documents: 5.4, ... }.
+    const trends = await this.adminRepository.getTrendsStats();
 
     return {
       counts: {
@@ -110,7 +107,7 @@ export class AdminService {
         verifications: realCounts.totalSignatures,
       },
       traffic: realTrafficData,
-      trends: dummyTrends,
+      trends,
     };
   }
 
