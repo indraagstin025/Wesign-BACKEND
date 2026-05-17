@@ -14,6 +14,7 @@ import DocumentError from "../errors/DocumentError.js";
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
 import { AuditTrailGenerator } from "../infrastructure/pdf/AuditTrailGenerator.js";
+import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js";
 
 
 function createLockedStampAnnotation(pdfDoc, page, embeddedImage, x, y, width, height) {
@@ -89,18 +90,30 @@ export class PDFService {
         // Base64 data URL — extract bytes
         const base64Data = url.replace(/^data:image\/[a-z+]+;base64,/, "");
         imageBytes = Buffer.from(base64Data, "base64");
-      } else if (url.startsWith('http')) {
-        // Remote URL (e.g. Backblaze signed URL) — fetch
+      } else if (url.startsWith('https://')) {
+        // [CR-5] Remote HTTPS URL — wajib lolos SSRF guard:
+        //   1. Protokol harus https (cegah file://, gopher://, dll)
+        //   2. Host harus di allowlist (Backblaze, Supabase, custom)
+        //   3. DNS resolution tidak boleh ke private IP (cegah metadata service / DNS rebinding)
+        //   4. Fetch dengan timeout 5 detik + size cap 1MB
         try {
-          const response = await fetch(url);
-          if (!response.ok) { console.warn(`[PDFService] Gagal fetch image URL: ${response.status}. Skipped.`); return null; }
-          imageBytes = Buffer.from(await response.arrayBuffer());
+          await assertSafeOutboundUrl(url);
+        } catch (err) {
+          console.warn(`[PDFService] URL ditolak SSRF guard: ${err.message}. Skipped.`);
+          return null;
+        }
+
+        try {
+          imageBytes = await safeFetchBuffer(url, {
+            timeoutMs: 5000,
+            maxBytes: MAX_SIGNATURE_IMAGE_BYTES,
+          });
         } catch (err) {
           console.warn(`[PDFService] Gagal fetch image: ${err.message}. Skipped.`);
           return null;
         }
       } else {
-        console.warn("[PDFService] Format signatureImageUrl tidak dikenali. Skipped.");
+        console.warn("[PDFService] Format signatureImageUrl tidak dikenali (harus data URI atau https://). Skipped.");
         return null;
       }
 
