@@ -13,17 +13,17 @@ Konsistensi & UX bugs, security hardening, dan beberapa edge case. Tidak blockin
 
 | ID | Issue | Status | File Utama | Effort | Commit |
 |----|-------|--------|------------|--------|--------|
-| [M-1](#m-1) | Hapus token query string di socket | ⬜ Belum | `socket/socketHandler.js` | 15 min | — |
-| [M-2](#m-2) | CSRF bind userId + Redis store | ⬜ Belum | `middleware/csrfMiddleware.js` | 4 jam | — |
-| [M-3](#m-3) | Refresh signer list dari DB sebelum diff | ⬜ Belum | `application/group-documents/GroupDocumentUseCases.js` | 30 min | — |
-| [M-4](#m-4) | Dokumentasi perilaku verifikasi multi-type | ⬜ Belum | `services/verificationService.js` | 30 min | — |
-| [M-5](#m-5) | Hapus debug `console.log` di hot path | ⬜ Belum | `services/pdfService.js` + `repository/prisma/PrismaSignatureRepository.js` | 15 min | — |
-| [M-6](#m-6) | Notifikasi multi-admin saat ready finalize | ⬜ Belum | `services/groupSignatureService.js` | 1 jam | — |
-| [M-7](#m-7) | Emit socket di `deleteDocument` untuk dokumen grup | ⬜ Belum | `application/documents/DocumentUseCases.js` | 30 min | — |
-| [M-8](#m-8) | Filter trash grup berdasarkan adminship | ⬜ Belum | `application/group-documents/GroupDocumentUseCases.js` | 1 jam | — |
-| [M-9](#m-9) | Standardize `findByIdForVerification` | ⬜ Belum | `services/verificationService.js` | 30 min | — |
-| [M-10](#m-10) | Cron hapus file audit trail | ⬜ Belum | `cron/cleanupDeletedRecords.js` | 30 min | — |
-| [M-11](#m-11) | `pdfService` heavy version fetch | ⬜ Belum | `services/pdfService.js` | 30 min | — |
+| [M-1](#m-1) | Hapus token query string di socket | ✅ Selesai | `socket/socketHandler.js` | 15 min | `3a43368` |
+| [M-2](#m-2) | CSRF bind userId + Redis store | ✅ Selesai | `middleware/csrfMiddleware.js` | 4 jam | `c0f7fe2` |
+| [M-3](#m-3) | Refresh signer list dari DB sebelum diff | ✅ Selesai | `application/group-documents/GroupDocumentUseCases.js` | 30 min | `aa4609e` |
+| [M-4](#m-4) | Dokumentasi perilaku verifikasi multi-type | ✅ Selesai | `services/verificationService.js` | 30 min | `90f21ae` |
+| [M-5](#m-5) | Hapus debug `console.log` di hot path | ✅ Selesai | `services/pdfService.js` + `repository/prisma/PrismaSignatureRepository.js` | 15 min | `5ed3627` |
+| [M-6](#m-6) | Notifikasi multi-admin saat ready finalize | ✅ Selesai | `services/groupSignatureService.js` | 1 jam | `ea88ee6` |
+| [M-7](#m-7) | Emit socket di `deleteDocument` untuk dokumen grup | ✅ Selesai | `application/documents/DocumentUseCases.js` | 30 min | `88a9e89` |
+| [M-8](#m-8) | Filter trash grup berdasarkan adminship | ✅ Selesai | `application/group-documents/GroupDocumentUseCases.js` | 1 jam | `e785488` |
+| [M-9](#m-9) | Standardize `findByIdForVerification` | ✅ Selesai | `services/verificationService.js` | 30 min | `66e6467` |
+| [M-10](#m-10) | Cron hapus file audit trail | ✅ Selesai | `cron/cleanupDeletedRecords.js` | 30 min | `b7deb11` |
+| [M-11](#m-11) | `pdfService` heavy version fetch | ✅ Selesai | `services/pdfService.js` | 30 min | `3e34f39` |
 
 **Legend:** ⬜ Belum · 🟡 Progress · ✅ Selesai · ⛔ Blocked
 
@@ -42,6 +42,44 @@ Konsistensi & UX bugs, security hardening, dan beberapa edge case. Tidak blockin
 ### Catatan Pengerjaan
 
 Update kolom **Status** dan **Commit** saat masing-masing fix selesai. Strategi: dari termudah (M-5, M-1, M-7, M-10, M-11) ke yang butuh refactor lebih dalam (M-2, M-8, M-6, M-3, M-9, M-4).
+
+### Yang Perlu Dilakukan Operator (saat deploy)
+
+#### 1. Database Migration
+
+Sprint 3 **tidak ada** migration baru. Semua perubahan murni code-level.
+
+#### 2. Frontend / Client Changes
+
+- **Socket connection**: client wajib pakai `socket.handshake.auth.token` saja. Yang masih pakai query param `?token=...` akan ditolak (M-1).
+- **CSRF token**: tidak ada perubahan API call dari frontend — token tetap di-issue di `/auth/me` dan dikirim via header `X-CSRF-Token`. Hanya saja sekarang token bound ke user — kalau frontend cache token user A lalu user logout dan login sebagai B di tab yang sama, token harus di-refresh dari `/auth/me` setelah login (sudah jadi pattern normal).
+
+#### 3. Behavior Changes (non-breaking)
+
+- **Concurrent group sign**: tidak ada perubahan flow user, hanya Document Owner di group trash sekarang lebih ketat (M-8). Member non-admin hanya lihat dokumen miliknya sendiri di trash.
+- **Multi-admin notification**: grup dengan 2+ admin sekarang semua dapat WhatsApp notif saat dokumen ready finalize (sebelumnya hanya 1 admin pertama, M-6).
+
+#### 4. Smoke Test setelah Deploy
+
+| # | Aksi | Expected |
+|---|------|----------|
+| 1 | Connect socket dengan `?token=...` query string | Connection rejected (token missing) |
+| 2 | User A request `/auth/me` → ambil CSRF token. Login sebagai User B di tab lain. Pakai CSRF A untuk request POST | Reject "tidak terkait dengan user saat ini" |
+| 3 | Edit signer list saat user lain juga edit concurrent | State akhir konsisten (no stale diff) |
+| 4 | Group dengan 3 admin, dokumen ready finalize | Semua 3 admin dapat WhatsApp |
+| 5 | User non-owner hapus dokumen group via `/api/documents/:id` (kalau diizinkan) | Semua member group dapat socket event `removed_document` |
+| 6 | Member non-admin akses `/api/groups/:id/documents/trash` | Hanya lihat dokumen miliknya di response |
+| 7 | Cron cleanup expired docs | File audit trail (auditTrailUrl) ikut terhapus dari Backblaze |
+| 8 | Verify any signature ID via discovery mode | Query log Prisma menunjukkan light select (no signaturesPersonal/Group full include) |
+| 9 | Sign 5 dokumen via package | Tidak ada `console.log [PrismaSignatureRepository] Processing` di output |
+
+#### 5. Rollback Plan
+
+- **M-1, M-3, M-5, M-7, M-9, M-10, M-11** — revert commit, redeploy. Tidak ada side effect.
+- **M-2** — revert commit + frontend tidak butuh perubahan (CSRF API stay same). In-memory token akan hilang saat restart, user perlu refresh halaman sekali (UX penalty kecil).
+- **M-4** — pure docs, aman.
+- **M-6** — bila WhatsApp gateway rate limit terlalu ketat untuk multi-admin, revert komit. Atau deduplicate via `notificationService` queue.
+- **M-8** — bila ada complain admin grup tidak lihat dokumen lain di trash, cek apakah role mereka benar `admin_group`. Bila perlu rollback, revert commit.
 
 ---
 
