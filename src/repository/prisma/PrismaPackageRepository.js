@@ -46,6 +46,79 @@ export class PrismaPackageRepository extends PackageRepository {
   }
 
   /**
+   * [H-4] Atomic finalize satu item paket di DB:
+   *   1. Create DocumentVersion baru (signed).
+   *   2. Update PackageDocument → arahkan ke versionId baru.
+   *   3. Update Document → currentVersionId baru + status completed + signedFileUrl.
+   *
+   * Bila salah satu gagal, rollback semua. Caller bertanggung jawab cleanup
+   * resource external (signatures yang sudah dibuat) di catch block-nya.
+   *
+   * @param {object} params
+   * @param {string} params.packageId
+   * @param {string} params.documentId
+   * @param {string} params.oldVersionId
+   * @param {object} params.newVersionData - { userId, url, hash, signedFileHash, auditTrailUrl }
+   * @param {string} params.signedFileUrl
+   * @returns {Promise<{newVersionId: string}>}
+   */
+  async finalizePackageItemDb({ packageId, documentId, oldVersionId, newVersionData, signedFileUrl }) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // Step 1: ambil dokumen untuk dapat scope info (dipakai DocumentVersion).
+        const document = await tx.document.findUnique({
+          where: { id: documentId },
+          select: { userId: true, groupId: true, type: true },
+        });
+        if (!document) {
+          throw CommonError.NotFound(`Dokumen ${documentId} tidak ditemukan.`);
+        }
+
+        // Step 2: Create DocumentVersion (signed).
+        // scopeKind/scopeUserId/scopeGroupId mengikuti scope dokumen induk.
+        const scopeKind = document.groupId ? "group" : "personal";
+        const scopeUserId = document.userId;
+        const scopeGroupId = document.groupId || null;
+
+        const newVersion = await tx.documentVersion.create({
+          data: {
+            documentId,
+            userId: newVersionData.userId,
+            scopeKind,
+            scopeUserId,
+            scopeGroupId,
+            url: newVersionData.url,
+            hash: newVersionData.hash,
+            signedFileHash: newVersionData.signedFileHash || null,
+            auditTrailUrl: newVersionData.auditTrailUrl || null,
+          },
+        });
+
+        // Step 3: Update PackageDocument → versionId baru.
+        await tx.packageDocument.updateMany({
+          where: { packageId, docVersionId: oldVersionId },
+          data: { docVersionId: newVersion.id },
+        });
+
+        // Step 4: Update Document → currentVersionId + status + signedFileUrl.
+        await tx.document.update({
+          where: { id: documentId },
+          data: {
+            currentVersion: { connect: { id: newVersion.id } },
+            status: "completed",
+            signedFileUrl,
+          },
+        });
+
+        return { newVersionId: newVersion.id };
+      });
+    } catch (error) {
+      if (error instanceof CommonError) throw error;
+      throw CommonError.DatabaseError(`Gagal finalize package item: ${error.message}`);
+    }
+  }
+
+  /**
    * @param packageId
    * @param userId
    *

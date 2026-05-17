@@ -440,19 +440,21 @@ export class PackageUseCases {
         }
       }
 
-      const newVersion = await this.versionRepository.create({
+      // [H-4] Atomic: create version + updatePackageDocumentVersion + updateDocument
+      // dalam 1 transaksi. Bila gagal di tengah, rollback semua agar tidak ada
+      // version baru tanpa link ke PackageDocument atau document yang completed
+      // tapi currentVersionId-nya stale.
+      await this.packageRepository.finalizePackageItemDb({
+        packageId,
         documentId: originalDocId,
-        userId,
-        url: publicUrl,
-        hash,
-        signedFileHash: hash,
-        auditTrailUrl,
-      });
-
-      await this.packageRepository.updatePackageDocumentVersion(packageId, originalVersionId, newVersion.id);
-      await this.documentRepository.update(originalDocId, {
-        currentVersionId: newVersion.id,
-        status: "completed",
+        oldVersionId: originalVersionId,
+        newVersionData: {
+          userId,
+          url: publicUrl,
+          hash,
+          signedFileHash: hash,
+          auditTrailUrl,
+        },
         signedFileUrl: publicUrl,
       });
 
