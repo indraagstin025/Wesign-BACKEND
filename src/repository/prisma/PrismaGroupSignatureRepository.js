@@ -72,6 +72,50 @@ export class PrismaGroupSignatureRepository {
     }
 
     /**
+     * [M-9] Light variant findById khusus VerificationService.
+     *
+     * Hanya select field yang dibutuhkan oleh `_formatVerificationMetadata` —
+     * tanpa heavy include `signer` (full user) atau `documentVersion.document.owner`.
+     * Mengurangi payload saat verifikasi banyak signature.
+     *
+     * @param {string} id
+     */
+    async findByIdForVerification(id) {
+        return this.prisma.signatureGroup.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                signedAt: true,
+                ipAddress: true,
+                accessCode: true,
+                retryCount: true,
+                lockedUntil: true,
+                signer: {
+                    select: { id: true, name: true, email: true },
+                },
+                documentVersion: {
+                    select: {
+                        id: true,
+                        url: true,
+                        hash: true,
+                        signedFileHash: true,
+                        document: {
+                            select: {
+                                id: true,
+                                title: true,
+                                createdAt: true,
+                                owner: {
+                                    select: { id: true, name: true, email: true },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+    }
+
+    /**
      * [READ] Find Specific User's Signature in a Version
      */
     async findBySignerAndVersion(userId, documentVersionId) {
