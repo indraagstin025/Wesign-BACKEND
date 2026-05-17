@@ -204,7 +204,7 @@ export class DocumentUseCases {
     if (this.auditService) {
       try {
         await this.auditService.log(
-          "FORCE_DELETE_DOCUMENT",
+          "DELETE_DOCUMENT",
           userId,
           documentId,
           `Menghapus dokumen "${document.title}" (soft delete).`,
