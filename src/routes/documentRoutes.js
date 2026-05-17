@@ -34,6 +34,20 @@ export default (documentController) => {
   router.get("/types", authMiddleware, documentController.getDocumentTypes);
 
   /**
+   * @route   GET /api/documents/trash
+   * @desc    Mengambil dokumen milik user yang sudah dihapus (soft delete).
+   * @access  Private
+   */
+  router.get("/trash", authMiddleware, documentController.getMyTrash);
+
+  /**
+   * @route   POST /api/documents/trash/:documentId/restore
+   * @desc    Restore dokumen milik user dari trash.
+   * @access  Private
+   */
+  router.post("/trash/:documentId/restore", authMiddleware, documentController.restoreMyDocument);
+
+  /**
    * @route   GET /api/documents/:documentId/versions
    * @desc    Mengambil semua riwayat versi dari sebuah dokumen.
    * @access  Private
@@ -46,6 +60,13 @@ export default (documentController) => {
    * @access  Private
    */
   router.get("/:documentId/file", authMiddleware, documentController.getDocumentFile);
+
+  /**
+   * @route   GET /api/documents/:documentId/audit-trail
+   * @desc    Menghasilkan signed URL untuk mengakses audit trail PDF terpisah.
+   * @access  Private
+   */
+  router.get("/:documentId/audit-trail", authMiddleware, documentController.getAuditTrail);
 
   /**
    * @route   GET /api/documents/:id

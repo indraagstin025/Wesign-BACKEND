@@ -139,5 +139,48 @@ export const createAdminController = (adminService) => {
 
       return sendSuccess(res, "Status laporan berhasil diperbarui.", updatedReport);
     }),
+
+    // ── Trash Management (Soft Delete) ────────────────────────────────────
+
+    /**
+     * @description Mengambil dokumen yang sudah di-soft-delete (trash).
+     * @route GET /api/admin/trash
+     * @access Admin only
+     */
+    getTrash: asyncHandler(async (req, res) => {
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+
+      const result = await adminService.getDeletedDocuments({ page, limit });
+
+      return sendSuccess(res, "Daftar dokumen di trash berhasil diambil.", result);
+    }),
+
+    /**
+     * @description Restore dokumen dari trash.
+     * @route POST /api/admin/trash/:documentId/restore
+     * @access Admin only
+     */
+    restoreDocument: asyncHandler(async (req, res) => {
+      const { documentId } = req.params;
+
+      const restored = await adminService.restoreDocument(documentId);
+
+      return sendSuccess(res, "Dokumen berhasil di-restore dari trash.", restored);
+    }),
+
+    /**
+     * @description Hard delete dokumen secara permanen (tidak bisa di-undo).
+     * @route DELETE /api/admin/trash/:documentId/permanent
+     * @access Admin only (super admin)
+     */
+    permanentDelete: asyncHandler(async (req, res) => {
+      const { documentId } = req.params;
+      const adminId = req.user.id;
+
+      await adminService.permanentDeleteDocument(adminId, documentId, req);
+
+      return sendSuccess(res, "Dokumen berhasil dihapus secara permanen.");
+    }),
   };
 };

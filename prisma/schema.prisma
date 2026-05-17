@@ -23,8 +23,8 @@ model User {
   profilePictureUrl  String?               @map("profile_picture_url")
   createdAt          DateTime              @default(now()) @map("created_at")
   updatedAt          DateTime              @updatedAt @map("updated_at")
-  premiumUntil       DateTime?             @map("premium_until")
-  userStatus         String                @default("FREE") @map("user_status")
+  premiumUntil       DateTime?             @map("premium_until") // @deprecated — fitur premium dihapus Phase 0
+  userStatus         String                @default("FREE") @map("user_status") // @deprecated — selalu FREE
   tourProgress       Json?                 @default("{}") @map("tour_progress")
   password           String?
   apiRequestLogs     ApiRequestLog[]
@@ -40,9 +40,9 @@ model User {
   signaturesGroup    SignatureGroup[]      @relation("UserSignaturesGroup")
   signaturesPersonal SignaturePersonal[]
   signingPackages    SigningPackage[]
-  transactions       Transaction[]
   profilePictures    UserProfilePicture[]
   reports            UserReport[]
+  signatureAssets    SignatureAsset[]
 
   @@map("users")
 }
@@ -97,6 +97,7 @@ model Document {
   status           DocumentStatus        @default(draft)
   createdAt        DateTime              @default(now()) @map("created_at")
   updatedAt        DateTime              @updatedAt @map("updated_at")
+  deletedAt        DateTime?             @map("deleted_at")
   userId           String                @map("user_id") @db.Uuid
   groupId          Int?                  @map("group_id")
   currentVersionId String?               @unique @map("current_version_id") @db.Uuid
@@ -113,6 +114,7 @@ model Document {
   @@index([status])
   @@index([userId, status])
   @@index([createdAt])
+  @@index([deletedAt])
   @@map("documents")
 }
 
@@ -129,6 +131,7 @@ model DocumentVersion {
   url                String
   digitalSignature   String?             @map("digital_signature")
   description        String?
+  auditTrailUrl      String?             @map("audit_trail_url")
   document           Document            @relation(fields: [documentId], references: [id], onDelete: Cascade)
   uploader           User?               @relation("UploadedBy", fields: [userId], references: [id])
   documentAsCurrent  Document?           @relation("CurrentVersion")
@@ -147,6 +150,8 @@ model DocumentVersion {
 model SignaturePersonal {
   id                String          @id @default(uuid()) @db.Uuid
   method            SigningMethod
+  category          String          @default("signing") @map("category") // "signing" | "annotation"
+  metadata          Json?           @map("metadata")
   signatureImageUrl String          @map("signature_image_url")
   qrCodeDataUrl     String?         @map("qr_code_data_url")
   positionX         Float           @map("position_x")
@@ -166,6 +171,7 @@ model SignaturePersonal {
   accessCode        String?         @map("access_code")
   lockedUntil       DateTime?       @map("locked_until")
   retryCount        Int             @default(0) @map("retry_count")
+  deletedAt         DateTime?       @map("deleted_at")
   documentVersion   DocumentVersion @relation(fields: [documentVersionId], references: [id], onDelete: Cascade)
   signer            User            @relation(fields: [signerId], references: [id], onDelete: Cascade)
 
@@ -181,6 +187,8 @@ model SignatureGroup {
   documentVersionId String               @map("document_version_id") @db.Uuid
   height            Float                @default(0) @map("height")
   method            SigningMethod
+  category          String               @default("signing") @map("category")
+  metadata          Json?                @map("metadata")
   pageNumber        Int                  @map("page_number")
   positionX         Float                @map("position_x")
   positionY         Float                @map("position_y")
@@ -193,6 +201,7 @@ model SignatureGroup {
   accessCode        String?              @map("access_code")
   lockedUntil       DateTime?            @map("locked_until")
   retryCount        Int                  @default(0) @map("retry_count")
+  deletedAt         DateTime?            @map("deleted_at")
   requestData       GroupDocumentSigner?
   documentVersion   DocumentVersion      @relation(fields: [documentVersionId], references: [id], onDelete: Cascade)
   signer            User                 @relation("UserSignaturesGroup", fields: [signerId], references: [id], onDelete: Cascade)
@@ -208,13 +217,16 @@ model SigningPackage {
   title     String?
   label     String            @default("General")
   status    String            @default("draft")
-  createdAt DateTime          @default(now())
+  createdAt DateTime          @default(now()) @map("created_at")
+  updatedAt DateTime          @updatedAt @map("updated_at")
+  deletedAt DateTime?         @map("deleted_at")
   userId    String            @map("user_id") @db.Uuid
   documents PackageDocument[]
   user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([createdAt])
+  @@index([deletedAt])
   @@map("signing_packages")
 }
 
@@ -242,6 +254,9 @@ model PackageSignature {
   positionY         Float
   width             Float
   height            Float
+  method            SigningMethod   @default(canvas)
+  category          String          @default("signing") @map("category")
+  metadata          Json?           @map("metadata")
   signerId          String          @map("signer_id") @db.Uuid
   createdAt         DateTime        @default(now()) @map("created_at")
   ipAddress         String?         @map("ip_address")
@@ -320,7 +335,7 @@ model GroupDocumentSigner {
   createdAt        DateTime        @default(now()) @map("created_at")
   updatedAt        DateTime        @updatedAt @map("updated_at")
   document         Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  signatureGroup   SignatureGroup? @relation(fields: [signatureGroupId], references: [id])
+  signatureGroup   SignatureGroup? @relation(fields: [signatureGroupId], references: [id], onDelete: SetNull)
   user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([documentId, userId], name: "unique_signer_per_document")
@@ -329,24 +344,6 @@ model GroupDocumentSigner {
   @@index([status])
   @@index([userId, status])
   @@map("group_document_signers")
-}
-
-model Transaction {
-  id        String   @id @default(uuid()) @db.Uuid
-  orderId   String   @unique @map("order_id")
-  amount    Float
-  status    String   @default("PENDING")
-  planType  String   @map("plan_type")
-  snapToken String?  @map("snap_token")
-  snapUrl   String?  @map("snap_url")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-  userId    String   @map("user_id") @db.Uuid
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-  @@index([status])
-  @@map("transactions")
 }
 
 model AuditLog {
@@ -391,8 +388,27 @@ enum DocumentStatus {
   @@map("document_status")
 }
 
+model SignatureAsset {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        String   // 'signature' | 'initial' | 'stamp' | 'text' | 'date'
+  imageUrl    String   @map("image_url")
+  storageKey  String   @map("storage_key")
+  label       String?
+  isDefault   Boolean  @default(false) @map("is_default")
+  metadata    Json?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, type])
+  @@index([userId, isDefault])
+  @@map("signature_assets")
+}
+
 enum GroupMemberRole {
   admin_group
+  member
   signer
   viewer
 
@@ -401,7 +417,13 @@ enum GroupMemberRole {
 
 enum SigningMethod {
   canvas
+  typed
+  upload
   qrcode
+  initial
+  stamp
+  text
+  date
 
   @@map("signing_method")
 }
@@ -430,9 +452,8 @@ enum AuditAction {
   SIGN_DOCUMENT_PERSONAL
   SIGN_DOCUMENT_GROUP
   SIGN_PACKAGE
-  TRANSACTION_SUCCESS
-  TRANSACTION_CANCELLED
   RESOLVE_USER_REPORT
+  ROLLBACK_DOCUMENT_VERSION
 
   @@map("audit_action")
 }

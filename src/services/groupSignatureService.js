@@ -73,6 +73,8 @@ export class GroupSignatureService {
             documentVersionId: document.currentVersionId,
             status: "draft",
             method: signatureData.method || "canvas",
+            category: signatureData.category || "signing",
+            metadata: signatureData.metadata || undefined,
             signatureImageUrl: signatureData.signatureImageUrl,
             positionX: signatureData.positionX,
             positionY: signatureData.positionY,
@@ -177,6 +179,8 @@ export class GroupSignatureService {
             documentVersionId: currentVersionId,
             status: "final",
             method: signatureData.method || "canvas",
+            category: signatureData.category || "signing",
+            metadata: signatureData.metadata || undefined,
             signatureImageUrl: signatureData.signatureImageUrl,
             positionX: signatureData.positionX,
             positionY: signatureData.positionY,
@@ -253,11 +257,11 @@ export class GroupSignatureService {
      */
     _validateSignatureImageUrl(url) {
         if (!url) return;
-        const isDataUri = url.startsWith("data:image/");
-        if (!isDataUri) {
-            throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar yang diperbolehkan.");
+        // Izinkan data URI dan URL remote (Backblaze signed URL untuk saved assets)
+        if (!url.startsWith("data:image/") && !url.startsWith("https://")) {
+            throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar atau URL yang diperbolehkan.");
         }
-        if (url.length > 700_000) {
+        if (url.startsWith("data:image/") && url.length > 700_000) {
             throw CommonError.BadRequest("Ukuran gambar tanda tangan terlalu besar (maks ~500KB).");
         }
     }

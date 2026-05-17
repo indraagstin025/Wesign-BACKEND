@@ -107,7 +107,7 @@ export const createPackageController = (packageService) => {
     signPackage: asyncHandler(async (req, res, next) => {
       const userId = req.user?.id;
       const { packageId } = req.params;
-      const { signatures } = req.body;
+      const { signatures, auditTrailMode } = req.body;
 
       if (!signatures || !Array.isArray(signatures) || signatures.length === 0) {
         throw CommonError.BadRequest("Array 'signatures' (berisi data TTD) wajib diisi.");
@@ -119,7 +119,8 @@ export const createPackageController = (packageService) => {
         userId,
         signatures,
         userIpAddress,
-        req
+        req,
+        auditTrailMode || "embedded"
       );
 
       return sendSuccess(res, "Paket berhasil ditandatangani.", result);
@@ -148,6 +149,33 @@ export const createPackageController = (packageService) => {
 
       await packageService.deletePackage(packageId, userId);
       return sendSuccess(res, "Paket berhasil dihapus.");
+    }),
+
+    // ── Trash (Soft Delete) — User Self-Service ───────────────────────────
+
+    /**
+     * @description Mengambil paket milik user yang sudah di-soft-delete.
+     * @route GET /api/packages/trash
+     */
+    getMyTrash: asyncHandler(async (req, res) => {
+      const userId = req.user?.id;
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+
+      const result = await packageService.getMyDeletedPackages(userId, { page, limit });
+      return sendSuccess(res, "Daftar paket terhapus berhasil diambil.", result);
+    }),
+
+    /**
+     * @description Restore paket milik user dari trash.
+     * @route POST /api/packages/trash/:packageId/restore
+     */
+    restoreMyPackage: asyncHandler(async (req, res) => {
+      const userId = req.user?.id;
+      const { packageId } = req.params;
+
+      const restored = await packageService.restoreMyPackage(packageId, userId);
+      return sendSuccess(res, "Paket berhasil di-restore.", restored);
     }),
   };
 };

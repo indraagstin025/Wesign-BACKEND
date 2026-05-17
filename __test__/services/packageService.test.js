@@ -702,7 +702,7 @@ describe("PackageService", () => {
   });
 
   // ==========================================================================
-  // DELETE PACKAGE
+  // DELETE PACKAGE (Soft Delete)
   // ==========================================================================
   describe("deletePackage", () => {
     const userId = "owner-1";
@@ -730,42 +730,34 @@ describe("PackageService", () => {
       );
     });
 
-    it("Harus cleanup file storage per versi (best-effort) lalu hapus record", async () => {
+    it("Harus soft-delete dokumen turunan dan paket (tanpa hapus file)", async () => {
       mockPackageRepository.findPackageById.mockResolvedValue(basePackage());
-      mockVersionRepository.findStorageUrlsByDocumentId.mockResolvedValue([
-        { url: "v1.pdf" },
-        { url: "v2.pdf" },
-      ]);
 
       const result = await service.deletePackage(packageId, userId);
 
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-1", {
-        currentVersionId: null,
-      });
-      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("v1.pdf");
-      expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("v2.pdf");
+      // File TIDAK boleh dihapus saat soft delete — biar bisa di-restore.
+      expect(mockFileStorage.deleteFile).not.toHaveBeenCalled();
+      expect(mockVersionRepository.findStorageUrlsByDocumentId).not.toHaveBeenCalled();
+
+      // Dokumen turunan di-soft-delete (extension intercept).
       expect(mockDocumentRepository.deleteById).toHaveBeenCalledWith("doc-1");
+      // Paket di-soft-delete.
       expect(mockPackageRepository.deletePackage).toHaveBeenCalledWith(packageId);
       expect(result).toBe(true);
     });
 
-    it("Harus tetap lanjut jika file storage delete gagal (best-effort)", async () => {
+    it("Harus tetap soft-delete paket meski soft-delete dokumen turunan gagal (best-effort)", async () => {
       mockPackageRepository.findPackageById.mockResolvedValue(basePackage());
-      mockVersionRepository.findStorageUrlsByDocumentId.mockResolvedValue([
-        { url: "v1.pdf" },
-      ]);
-      mockFileStorage.deleteFile.mockRejectedValue(new Error("B2 down"));
+      mockDocumentRepository.deleteById.mockRejectedValueOnce(new Error("DB down"));
 
       await service.deletePackage(packageId, userId);
 
-      // Record tetap dihapus meski cleanup storage gagal.
-      expect(mockDocumentRepository.deleteById).toHaveBeenCalledWith("doc-1");
+      // Paket tetap di-soft-delete walau cleanup dokumen gagal.
       expect(mockPackageRepository.deletePackage).toHaveBeenCalledWith(packageId);
     });
 
     it("Harus log audit jika auditService tersedia", async () => {
       mockPackageRepository.findPackageById.mockResolvedValue(basePackage());
-      mockVersionRepository.findStorageUrlsByDocumentId.mockResolvedValue([]);
 
       await service.deletePackage(packageId, userId);
 

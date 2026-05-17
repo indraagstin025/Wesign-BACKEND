@@ -196,22 +196,18 @@ export class DocumentUseCases {
       throw DocumentError.Forbidden("Hanya pemilik dokumen yang dapat menghapus dokumen ini.");
     }
 
-    await this.documentRepository.update(documentId, { currentVersionId: null });
-
-    const allVersions = await this.versionRepository.findStorageUrlsByDocumentId(document.id);
-    for (const version of allVersions) {
-      await this._safeDeleteUploadedFile(version.url);
-    }
-
+    // Soft delete: hanya set deletedAt (extension intercept delete → update deletedAt).
+    // File TIDAK dihapus agar dokumen bisa di-restore.
+    // File akan dihapus oleh cron cleanup setelah 30 hari di trash.
     await this.documentRepository.deleteById(document.id);
 
     if (this.auditService) {
       try {
         await this.auditService.log(
-          "DELETE_DOCUMENT",
+          "FORCE_DELETE_DOCUMENT",
           userId,
           documentId,
-          `Menghapus dokumen "${document.title}" beserta seluruh riwayat versi.`,
+          `Menghapus dokumen "${document.title}" (soft delete).`,
           req
         );
       } catch (err) {
@@ -219,7 +215,7 @@ export class DocumentUseCases {
       }
     }
 
-    return { message: "Dokumen dan semua riwayatnya berhasil dihapus." };
+    return { message: "Dokumen berhasil dihapus." };
   }
 
   /**
@@ -408,5 +404,65 @@ export class DocumentUseCases {
     if (!version) throw DocumentError.InvalidVersion(document.currentVersionId, documentId);
 
     return version.url;
+  }
+
+  // ── Trash (Soft Delete) — User Self-Service ─────────────────────────────
+
+  /**
+   * Mengambil dokumen milik user yang sudah di-soft-delete.
+   *
+   * Scope = 'personal' supaya konsisten dengan tab aktif Brankas Dokumen
+   * (yang juga sudah filter `groupId: null` & `type != PackageItem` via
+   * `DocumentScope.personal`). Dokumen group yang ter-soft-delete tidak akan
+   * muncul di sini — restore dilakukan langsung di GroupDetailPage. Dokumen
+   * `PackageItem` juga di-skip karena lifecycle-nya menyatu dengan paket.
+   */
+  async getMyDeletedDocuments(userId, { page = 1, limit = 10 } = {}) {
+    return this.documentRepository.findDeleted({ page, limit, userId, scope: "personal" });
+  }
+
+  /**
+   * Restore dokumen milik user dari trash (Brankas Dokumen → Terhapus).
+   *
+   * Hanya bisa restore dokumen yang masuk scope personal — yaitu yang
+   * `groupId IS NULL` dan `type != PackageItem`. Dokumen grup di-restore via
+   * GroupDetailPage; dokumen `PackageItem` ikut lifecycle paket-nya.
+   */
+  async restoreMyDocument(documentId, userId) {
+    // Cari dokumen di trash (bypass auto-filter via explicit deletedAt filter)
+    const doc = await this.documentRepository.findDeletedById(documentId);
+    if (!doc) throw DocumentError.NotFound("Dokumen tidak ditemukan di trash.");
+
+    if (String(doc.userId) !== String(userId)) {
+      throw DocumentError.Forbidden("Anda hanya bisa me-restore dokumen milik sendiri.");
+    }
+
+    // Guard: dokumen group / PackageItem harus di-restore lewat jalur masing-masing.
+    if (doc.groupId !== null && doc.groupId !== undefined) {
+      throw CommonError.BadRequest(
+        "Dokumen ini milik grup. Restore dari halaman detail grup."
+      );
+    }
+    if (doc.type === DOCUMENT_TYPES.PACKAGE_ITEM) {
+      throw CommonError.BadRequest(
+        "Dokumen ini bagian dari paket. Restore paketnya untuk memulihkan dokumen."
+      );
+    }
+
+    return this.documentRepository.restore(documentId);
+  }
+
+  /**
+   * Mendapatkan signed URL untuk audit trail PDF terpisah.
+   */
+  async getAuditTrailUrl(documentId, userId) {
+    const document = await this.getDocumentById(documentId, userId);
+    const auditTrailPath = document.currentVersion?.auditTrailUrl;
+
+    if (!auditTrailPath) {
+      throw CommonError.NotFound("Audit trail tidak tersedia untuk dokumen ini.");
+    }
+
+    return this.fileStorage.getSignedUrl(auditTrailPath, 3600); // 1 jam
   }
 }

@@ -43,13 +43,14 @@ export const createSignatureController = (signatureService, verificationService)
 
       const documentVersionId = signaturesToProcess[0].documentVersionId;
       const displayQrCode = signaturesToProcess[0].displayQrCode ?? true;
+      const auditTrailMode = req.body.auditTrailMode || "embedded";
 
       const auditData = {
         ipAddress: getRealIpAddress(req),
         userAgent: req.headers["user-agent"],
       };
 
-      const result = await signatureService.addPersonalSignature(userId, documentVersionId, signaturesToProcess, auditData, { displayQrCode }, req);
+      const result = await signatureService.addPersonalSignature(userId, documentVersionId, signaturesToProcess, auditData, { displayQrCode, auditTrailMode }, req);
 
       return sendSuccess(res, "Dokumen berhasil ditandatangani.", result);
     }),

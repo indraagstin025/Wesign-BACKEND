@@ -44,5 +44,10 @@ export default (adminController) => {
   router.get("/reports", adminController.getAllReports);
   router.patch("/reports/:reportId", adminController.updateReportStatus);
 
+  // --- Trash Management (Soft Delete) ---
+  router.get("/trash", adminController.getTrash);
+  router.post("/trash/:documentId/restore", adminController.restoreDocument);
+  router.delete("/trash/:documentId/permanent", adminController.permanentDelete);
+
   return router;
 };

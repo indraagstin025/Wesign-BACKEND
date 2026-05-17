@@ -18,6 +18,7 @@ import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger } from "./middleware/trafficLogger.js";
 import logger from "./utils/logger.js";
 import FileStorage from "./repository/interface/FileStorage.js";
+import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
 import errorHandler from "./middleware/errorHandler.js";
 import AuthError from "./errors/AuthError.js";
 import CommonError from "./errors/CommonError.js";
@@ -28,6 +29,7 @@ import PrismaUserRepository from "./repository/prisma/PrismaUserRepository.js";
 import { PrismaDocumentRepository } from "./repository/prisma/PrismaDocumentRepository.js";
 import { PrismaVersionRepository } from "./repository/prisma/PrismaVersionRepository.js";
 import { PrismaSignatureRepository } from "./repository/prisma/PrismaSignatureRepository.js";
+import { PrismaSignatureAssetRepository } from "./repository/prisma/PrismaSignatureAssetRepository.js";
 import { PrismaDashboardRepository } from "./repository/prisma/PrismaDashboardRepository.js";
 import PrismaAuthRepository from "./repository/prisma/PrismaAuthRepository.js";
 // [MIGRASI] Storage untuk DOKUMEN sekarang pakai Backblaze B2 (S3-compatible).
@@ -47,6 +49,7 @@ import { AuthService } from "./services/authService.js";
 import { UserService } from "./services/userService.js";
 import { DocumentUseCases } from "./application/documents/DocumentUseCases.js";
 import { SignatureService } from "./services/signatureService.js";
+import { SignatureAssetService } from "./services/signatureAssetService.js";
 import { PDFService } from "./services/pdfService.js";
 import { AdminService } from "./services/adminService.js";
 import { GroupService } from "./services/groupService.js";
@@ -65,6 +68,7 @@ import { createUserController } from "./controllers/userController.js";
 import { createAdminController } from "./controllers/adminController.js";
 import { createDocumentController } from "./controllers/documentController.js";
 import { createSignatureController } from "./controllers/signatureController.js";
+import { createSignatureAssetController } from "./controllers/signatureAssetController.js";
 import { createGroupController } from "./controllers/groupController.js";
 import { createPackageController } from "./controllers/packageController.js";
 import { createDashboardController } from "./controllers/dashboardController.js";
@@ -77,6 +81,7 @@ import createAuthRoutes from "./routes/authRoutes.js";
 import createUserRoutes from "./routes/userRoutes.js";
 import createDocumentRoutes from "./routes/documentRoutes.js";
 import createSignatureRoutes from "./routes/signatureRoutes.js";
+import { signatureAssetRoutes } from "./routes/signatureAssetRoutes.js";
 import { createGroupSignatureRoutes } from "./routes/groupSignatureRoutes.js";
 import createAdminRoutes from "./routes/adminRoutes.js";
 import createGroupRoutes from "./routes/groupRoutes.js";
@@ -103,7 +108,8 @@ app.use(securityMiddleware);
 app.use(requestFingerprint);
 
 const httpServer = createServer(app);
-const prisma = new PrismaClient();
+const basePrisma = new PrismaClient();
+const prisma = applySoftDeleteExtension(basePrisma);
 
 /**
  * Konfigurasi CORS
@@ -236,12 +242,16 @@ app.use(csrfValidation);
 /**
  * Dependency Injection (Repositories + Services + Controllers)
  */
-const authRepository = new PrismaAuthRepository(prisma);
+import { EmailService } from "./infrastructure/email/EmailService.js";
+const emailService = new EmailService();
+
+const authRepository = new PrismaAuthRepository(prisma, { emailService });
 const adminRepository = new PrismaAdminRepository(prisma);
 const userRepository = new PrismaUserRepository(prisma);
 const documentRepository = new PrismaDocumentRepository(prisma);
 const versionRepository = new PrismaVersionRepository(prisma);
 const signatureRepository = new PrismaSignatureRepository(prisma);
+const signatureAssetRepository = new PrismaSignatureAssetRepository(prisma);
 // [MIGRASI] fileStorage (DOKUMEN) -> Backblaze B2 (S3-compatible).
 // avatarStorage (FOTO PROFIL) TETAP pakai Supabase Storage via FileStorage.
 const fileStorage = new BackblazeFileStorage();
@@ -273,7 +283,10 @@ const signatureService = new SignatureService({
   pdfService,
   auditService,
   userService,
+  fileStorage,
 });
+
+const signatureAssetService = new SignatureAssetService(signatureAssetRepository, fileStorage);
 
 const groupSignatureService = new GroupSignatureService({
   groupSignatureRepository: prismaGroupSignatureRepository,
@@ -346,6 +359,7 @@ const documentController = createDocumentController(documentUseCases);
 const groupDocumentController = createGroupDocumentController(groupDocumentUseCases, io);
 const groupSignatureController = createGroupSignatureController(groupSignatureService, groupDocumentUseCases, io);
 const signatureController = createSignatureController(signatureService, verificationService);
+const signatureAssetController = createSignatureAssetController(signatureAssetService);
 const groupController = createGroupController(groupService);
 const packageController = createPackageController(packageUseCases);
 const dashboardController = createDashboardController(dashboardService);
@@ -379,6 +393,7 @@ app.use("/api/auth", createAuthRoutes(authController));
 app.use("/api/users", createUserRoutes(userController, adminController));
 app.use("/api/admin", createAdminRoutes(adminController));
 app.use("/api/documents", createDocumentRoutes(documentController));
+app.use("/api/signatures/assets", signatureAssetRoutes(signatureAssetController));
 app.use("/api/signatures", createSignatureRoutes(signatureController));
 app.use("/api/groups", createGroupRoutes(groupController, groupDocumentController));
 app.use("/api/packages", createPackageRoutes(packageController));
@@ -413,7 +428,7 @@ const port = process.env.PORT || 3000;
 const server = httpServer.listen(port, () => {
   logger.info(`Server berjalan pada http://localhost:${port} (WebSocket Ready)`);
   // Initialize all cron jobs after server starts
-  initAllCronJobs();
+  initAllCronJobs({ prisma, fileStorage });
 });
 
 server.keepAliveTimeout = 65000;

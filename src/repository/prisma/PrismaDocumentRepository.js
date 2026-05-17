@@ -3,6 +3,7 @@
  */
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
+import { DOCUMENT_TYPES } from "../../config/constants.js";
 import {
   DocumentScope,
   scopeFromDocument,
@@ -510,5 +511,101 @@ export class PrismaDocumentRepository {
       throw CommonError.DatabaseError(`Gagal menghapus dokumen '${documentId}': ${err.message}`);
     }
   }
-}
 
+  // ── Soft Delete Operations ──────────────────────────────────────────────
+
+  /**
+   * Restore dokumen yang sudah di-soft-delete.
+   * @param {string} documentId
+   * @returns {Promise<object>} Dokumen yang di-restore
+   */
+  async restore(documentId) {
+    try {
+      // Bypass extension auto-filter dengan raw update
+      return await this.prisma.$queryRaw`
+        UPDATE "public"."documents" SET "deleted_at" = NULL, "updated_at" = NOW()
+        WHERE "id" = ${documentId}::uuid AND "deleted_at" IS NOT NULL
+        RETURNING *
+      `.then(rows => rows[0] || null);
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal restore dokumen: ${err.message}`);
+    }
+  }
+
+  /**
+   * Cari satu dokumen yang sudah di-soft-delete berdasarkan ID.
+   * Bypass auto-filter deletedAt.
+   */
+  async findDeletedById(documentId) {
+    try {
+      return await this.prisma.document.findFirst({
+        where: { id: documentId, deletedAt: { not: null } },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari dokumen di trash: ${err.message}`);
+    }
+  }
+
+  /**
+   * Hard delete — hapus permanen dari DB (bypass soft delete middleware).
+   * Hanya untuk cron cleanup atau super admin.
+   * @param {string} documentId
+   */
+  async hardDelete(documentId) {
+    try {
+      // Gunakan raw query untuk bypass middleware soft delete
+      await this.prisma.$executeRaw`DELETE FROM "public"."documents" WHERE "id" = ${documentId}::uuid`;
+      return { count: 1 };
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal hard delete dokumen: ${err.message}`);
+    }
+  }
+
+  /**
+   * Cari dokumen yang sudah di-soft-delete.
+   *
+   * @param {object} options
+   * @param {number} [options.page=1]
+   * @param {number} [options.limit=10]
+   * @param {string|null} [options.userId=null] - Bila diisi, hanya dokumen milik user.
+   * @param {'all'|'personal'|'group'} [options.scope='all'] - 'personal' = hanya dokumen
+   *   yang juga muncul di Brankas Dokumen reguler (filter `groupId: null` &
+   *   `type: { not: PackageItem }`). 'group' = hanya dokumen milik grup tertentu
+   *   (wajib sertakan `groupId`). 'all' = tidak filter (untuk admin trash).
+   * @param {number|null} [options.groupId=null] - Wajib bila scope = 'group'.
+   */
+  async findDeleted({ page = 1, limit = 10, userId = null, scope = "all", groupId = null } = {}) {
+    const skip = (page - 1) * limit;
+    const where = {
+      deletedAt: { not: null },
+      ...(userId ? { userId } : {}),
+      ...(scope === "personal"
+        ? {
+            groupId: null,
+            type: { not: DOCUMENT_TYPES.PACKAGE_ITEM },
+          }
+        : {}),
+      ...(scope === "group" && groupId != null
+        ? { groupId }
+        : {}),
+    };
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.document.findMany({
+        where,
+        orderBy: { deletedAt: "desc" },
+        skip,
+        take: limit,
+        include: {
+          owner: { select: { id: true, name: true, email: true } },
+        },
+      }),
+      this.prisma.document.count({ where }),
+    ]);
+
+    return {
+      data,
+      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+    };
+  }
+}

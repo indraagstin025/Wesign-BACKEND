@@ -7,6 +7,7 @@ import crypto from "crypto";
 
 const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
 const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET;
+const RESET_TOKEN_SECRET = process.env.RESET_TOKEN_SECRET || ACCESS_TOKEN_SECRET;
 
 if (!ACCESS_TOKEN_SECRET || !REFRESH_TOKEN_SECRET) {
   throw new Error("ACCESS_TOKEN_SECRET dan REFRESH_TOKEN_SECRET harus didefinisikan di environment variables.");
@@ -15,13 +16,16 @@ if (!ACCESS_TOKEN_SECRET || !REFRESH_TOKEN_SECRET) {
 class PrismaAuthRepository extends AuthRepository {
   /**
    * @param {import("@prisma/client").PrismaClient} prismaClient
+   * @param {object} [options]
+   * @param {import("../../infrastructure/email/EmailService.js").EmailService} [options.emailService]
    */
-  constructor(prismaClient) {
+  constructor(prismaClient, { emailService = null } = {}) {
     super();
     if (!prismaClient) {
       throw CommonError.InternalServerError("PrismaClient harus disediakan.");
     }
     this.prisma = prismaClient;
+    this.emailService = emailService;
   }
 
   // --- HELPER UNTUK TOKEN ---
@@ -189,10 +193,14 @@ class PrismaAuthRepository extends AuthRepository {
 
   async logoutUser(userId, token) {
     if (token) {
-      // Hapus token spesifik dari DB
-      await this.prisma.refreshToken.deleteMany({
-        where: { token: token, userId: userId }
-      }).catch(() => {});
+      // Revoke (bukan delete) agar token reuse detection tetap bisa mendeteksi
+      // jika token yang sudah di-logout dipakai ulang oleh attacker.
+      await this.prisma.refreshToken.updateMany({
+        where: { token, userId },
+        data: { isRevoked: true }
+      }).catch((err) => {
+        console.warn(`[Auth] Gagal revoke refresh token saat logout:`, err.message);
+      });
     }
     return { success: true, message: "Berhasil keluar dan sesi dicabut." };
   }
@@ -207,24 +215,34 @@ class PrismaAuthRepository extends AuthRepository {
     // Buat JWT Token khusus reset password (kadaluarsa dalam 15 menit)
     const resetToken = jwt.sign(
       { userId: user.id, action: 'reset_password' },
-      ACCESS_TOKEN_SECRET,
+      RESET_TOKEN_SECRET,
       { expiresIn: "15m" }
     );
 
-    // Di skenario nyata, panggil layanan Email (SendGrid/Nodemailer)
-    // Untuk tahap Alpha ini, kita simulasikan dengan menampilkan token ke Server Log
-    console.log(`\n================================`);
-    console.log(`[EMAIL MOCK] Password Reset Token:`);
-    console.log(`Email tujuan: ${email}`);
-    console.log(`Token: ${resetToken}`);
-    console.log(`================================\n`);
+    // Kirim email reset password via EmailService
+    const resetBaseUrl = process.env.RESET_PASSWORD_URL || "http://localhost:5173/reset-password";
+    const resetUrl = `${resetBaseUrl}?token=${resetToken}`;
 
-    return { message: "Jika email tersebut terdaftar, tautan pengaturan ulang sandi telah dikirim (Cek Console Log Backend)." };
+    if (this.emailService) {
+      const result = await this.emailService.sendResetPasswordEmail(email, resetUrl, user.name);
+      if (!result) {
+        console.warn(`[Auth] Email reset password gagal terkirim ke ${email}. Token tetap valid.`);
+      }
+    } else {
+      // Fallback: log ke console (development tanpa EmailService)
+      console.log(`\n================================`);
+      console.log(`[EMAIL FALLBACK] Password Reset Link:`);
+      console.log(`Email: ${email}`);
+      console.log(`URL: ${resetUrl}`);
+      console.log(`================================\n`);
+    }
+
+    return { message: "Jika email tersebut terdaftar, tautan pengaturan ulang sandi telah dikirim." };
   }
 
   async resetPassword(token, newPassword) {
     try {
-      const decoded = jwt.verify(token, ACCESS_TOKEN_SECRET);
+      const decoded = jwt.verify(token, RESET_TOKEN_SECRET);
       
       if (decoded.action !== 'reset_password') {
         throw AuthError.InvalidToken("Token tidak sah untuk reset password.");
@@ -232,6 +250,14 @@ class PrismaAuthRepository extends AuthRepository {
 
       const user = await this.prisma.user.findUnique({ where: { id: decoded.userId } });
       if (!user) throw AuthError.UserNotFound("Pengguna tidak ditemukan.");
+
+      // Cek apakah password baru sama dengan password lama
+      if (user.password) {
+        const isSamePassword = await bcrypt.compare(newPassword, user.password);
+        if (isSamePassword) {
+          throw AuthError.PasswordTooWeak("Password baru tidak boleh sama dengan password lama. Silakan gunakan password yang berbeda.");
+        }
+      }
 
       const hashedPassword = await bcrypt.hash(newPassword, 10);
 
@@ -245,6 +271,8 @@ class PrismaAuthRepository extends AuthRepository {
 
       return { message: "Kata sandi Anda berhasil diperbarui. Silakan login kembali dengan kata sandi baru." };
     } catch (error) {
+      // Re-throw AuthError langsung (PasswordTooWeak, UserNotFound, dll)
+      if (error instanceof AuthError) throw error;
       if (error.name === 'TokenExpiredError') {
         throw AuthError.InvalidToken("Link reset kata sandi telah kedaluwarsa. Silakan request kembali.");
       }

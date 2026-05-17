@@ -42,6 +42,7 @@ export class PrismaVersionRepository extends VersionRepository {
           url: data.url,
           hash: data.hash,
           signedFileHash: data.signedFileHash || null,
+          auditTrailUrl: data.auditTrailUrl || null,
         },
       });
     } catch (err) {

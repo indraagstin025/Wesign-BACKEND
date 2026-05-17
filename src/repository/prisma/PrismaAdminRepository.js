@@ -180,4 +180,62 @@ export class PrismaAdminRepository {
       throw CommonError.DatabaseError(`Gagal update laporan: ${error.message}`);
     }
   }
+
+  // ── Trash Management (Soft Delete) ──────────────────────────────────────
+
+  /**
+   * Mengambil dokumen yang sudah di-soft-delete (trash).
+   */
+  async findDeletedDocuments({ page = 1, limit = 10 } = {}) {
+    const skip = (page - 1) * limit;
+    const where = { deletedAt: { not: null } };
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.document.findMany({
+        where,
+        orderBy: { deletedAt: "desc" },
+        skip,
+        take: limit,
+        include: {
+          owner: { select: { id: true, name: true, email: true } },
+          group: { select: { id: true, name: true } },
+        },
+      }),
+      this.prisma.document.count({ where }),
+    ]);
+
+    return {
+      data,
+      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
+  /**
+   * Restore dokumen dari trash (set deletedAt = null).
+   */
+  async restoreDocument(documentId) {
+    try {
+      return await this.prisma.document.update({
+        where: { id: documentId, deletedAt: { not: null } },
+        data: { deletedAt: null },
+      });
+    } catch (error) {
+      if (error.code === "P2025") {
+        throw CommonError.NotFound("Dokumen tidak ditemukan di trash.");
+      }
+      throw CommonError.DatabaseError(`Gagal restore dokumen: ${error.message}`);
+    }
+  }
+
+  /**
+   * Hard delete dokumen secara permanen (bypass soft delete middleware).
+   */
+  async hardDeleteDocument(documentId) {
+    try {
+      await this.prisma.$executeRaw`DELETE FROM "public"."documents" WHERE "id" = ${documentId}::uuid`;
+      return { success: true };
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal hard delete dokumen: ${error.message}`);
+    }
+  }
 }

@@ -204,5 +204,45 @@ export const createDocumentController = (documentService) => {
         mode: isDownload ? DOCUMENT_FILE_MODE.DOWNLOAD : DOCUMENT_FILE_MODE.VIEW,
       });
     }),
+
+    // ── Trash (Soft Delete) — User Self-Service ───────────────────────────
+
+    /**
+     * @description Mengambil dokumen milik user yang sudah di-soft-delete.
+     * @route GET /api/documents/trash
+     */
+    getMyTrash: asyncHandler(async (req, res) => {
+      const userId = req.user?.id;
+      const { page, limit } = parsePagination(req.query);
+
+      const result = await documentService.getMyDeletedDocuments(userId, { page, limit });
+      return sendSuccess(res, "Daftar dokumen terhapus berhasil diambil.", result);
+    }),
+
+    /**
+     * @description Restore dokumen milik user dari trash.
+     * @route POST /api/documents/trash/:documentId/restore
+     */
+    restoreMyDocument: asyncHandler(async (req, res) => {
+      const { documentId } = req.params;
+      assertUuid(documentId, "documentId");
+      const userId = req.user?.id;
+
+      const restored = await documentService.restoreMyDocument(documentId, userId);
+      return sendSuccess(res, "Dokumen berhasil di-restore.", restored);
+    }),
+
+    /**
+     * @description Mendapatkan signed URL untuk audit trail PDF terpisah.
+     * @route GET /api/documents/:documentId/audit-trail
+     */
+    getAuditTrail: asyncHandler(async (req, res) => {
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
+      const userId = req.user?.id;
+
+      const signedUrl = await documentService.getAuditTrailUrl(documentId, userId);
+      return sendSuccess(res, "Audit trail URL berhasil diambil.", { url: signedUrl });
+    }),
   };
 };

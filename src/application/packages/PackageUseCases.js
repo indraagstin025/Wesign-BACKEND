@@ -1,5 +1,6 @@
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
+import crypto from "crypto";
 
 import { DOCUMENT_LIMITS } from "../../config/constants.js";
 import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
@@ -273,6 +274,7 @@ export class PackageUseCases {
         status: pkg.status,
         createdAt: pkg.createdAt,
         documentCount: pkg.documentCount,
+        signedCount: pkg.signedCount,
         previewDoc: pkg.previewDoc,
       })),
       meta: result.meta,
@@ -291,15 +293,32 @@ export class PackageUseCases {
   /**
    * Menandatangani seluruh dokumen dalam sebuah paket (Bulk Signing).
    */
-  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null) {
+  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded") {
     const pkg = await this.getPackageDetails(packageId, userId);
     if (pkg.status === "completed") throw CommonError.BadRequest("Paket ini sudah difinalisasi.");
+
+    // Izinkan retry jika status partial_failure — cleanup signatures lama dulu
+    if (pkg.status === "partial_failure") {
+      console.log("[PackageService] Retry signing — cleaning up old signatures from failed attempt...");
+      for (const packageDoc of pkg.documents) {
+        // Hanya cleanup dokumen yang belum completed
+        const doc = packageDoc.docVersion.document;
+        if (doc.status !== "completed") {
+          const existingSigs = packageDoc.signatures || [];
+          if (existingSigs.length > 0) {
+            const sigIds = existingSigs.map(s => s.id);
+            await this.packageRepository.deleteSignaturesByIds(sigIds).catch(() => {});
+          }
+        }
+      }
+    }
 
     const user = await this.userService.findById(userId);
     if (!user) throw CommonError.NotFound("User tidak ditemukan.");
 
     const results = { success: [], failed: [] };
     const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
+    const signedAt = new Date(); // Satu timestamp konsisten untuk seluruh paket
 
     const processPromises = pkg.documents.map(async (packageDoc) => {
       const originalDocId = packageDoc.docVersion.document.id;
@@ -320,7 +339,9 @@ export class PackageUseCases {
           user,
           packageDoc,
           signaturesForThisDoc,
-          userIpAddress
+          userIpAddress,
+          signedAt,
+          auditTrailMode
         );
 
         results.success.push(originalDocId);
@@ -346,7 +367,7 @@ export class PackageUseCases {
    * Helper internal untuk memproses signing satu dokumen di dalam paket.
    * @private
    */
-  async _signSinglePackageItem(userId, user, packageDoc, signaturesForThisDoc, userIpAddress) {
+  async _signSinglePackageItem(userId, user, packageDoc, signaturesForThisDoc, userIpAddress, signedAt, auditTrailMode) {
     const originalDocId = packageDoc.docVersion.document.id;
     const originalVersionId = packageDoc.docVersion.id;
     const packageId = packageDoc.packageId;
@@ -357,53 +378,76 @@ export class PackageUseCases {
       signatureImageUrl: sig.signatureImageUrl,
       pageNumber: sig.pageNumber, positionX: sig.positionX, positionY: sig.positionY,
       width: sig.width, height: sig.height,
+      method: sig.method || 'canvas',
+      category: sig.category || 'signing',
+      metadata: sig.metadata || undefined,
       ipAddress: userIpAddress,
     }));
 
     const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
     const firstSignatureId = createdSignatures[0].id;
+    const createdSignatureIds = createdSignatures.map(s => s.id);
 
-    const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
-    const verificationUrl = `${base}/verify/${firstSignatureId}`;
-    const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
+    try {
+      const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
+      const verificationUrl = `${base}/verify/${firstSignatureId}`;
+      const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
 
-    const signaturesForPdf = signaturesForThisDoc.map((sig, index) => ({
-      ...sig,
-      id: createdSignatures[index].id,
-      signerName: user.name,
-      signerEmail: user.email,
-      ipAddress: userIpAddress,
-      signedAt: new Date(),
-    }));
+      const signaturesForPdf = signaturesForThisDoc.map((sig, index) => ({
+        ...sig,
+        id: createdSignatures[index].id,
+        signerName: user.name,
+        signerEmail: user.email,
+        ipAddress: userIpAddress,
+        signedAt: signedAt,
+      }));
 
-    const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(
-      originalVersionId,
-      signaturesForPdf,
-      { displayQrCode, verificationUrl }
-    );
+      const { signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
+        originalVersionId,
+        signaturesForPdf,
+        { displayQrCode, verificationUrl, auditTrailMode: auditTrailMode || "embedded" }
+      );
 
-    if (accessCode) {
-      await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+      if (accessCode) {
+        await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+      }
+
+      const hash = this.hasher.sha256Hex(signedFileBuffer);
+
+      // Upload audit trail terpisah jika ada
+      let auditTrailUrl = null;
+      if (auditTrailBuffer) {
+        try {
+          const auditPath = `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
+          auditTrailUrl = await this.fileStorage.uploadFile(auditPath, auditTrailBuffer, "application/pdf");
+        } catch (err) {
+          console.warn("[PackageService] Gagal upload audit trail terpisah:", err.message);
+        }
+      }
+
+      const newVersion = await this.versionRepository.create({
+        documentId: originalDocId,
+        userId,
+        url: publicUrl,
+        hash,
+        signedFileHash: hash,
+        auditTrailUrl,
+      });
+
+      await this.packageRepository.updatePackageDocumentVersion(packageId, originalVersionId, newVersion.id);
+      await this.documentRepository.update(originalDocId, {
+        currentVersionId: newVersion.id,
+        status: "completed",
+        signedFileUrl: publicUrl,
+      });
+
+      return { publicUrl, accessCode };
+    } catch (err) {
+      // Rollback: hapus signatures yang sudah dibuat jika proses gagal
+      console.warn(`[PackageService] Rollback signatures for doc ${originalDocId}:`, err.message);
+      await this.packageRepository.deleteSignaturesByIds(createdSignatureIds).catch(() => {});
+      throw err;
     }
-
-    const hash = this.hasher.sha256Hex(signedFileBuffer);
-
-    const newVersion = await this.versionRepository.create({
-      documentId: originalDocId,
-      userId,
-      url: publicUrl,
-      hash,
-      signedFileHash: hash,
-    });
-
-    await this.packageRepository.updatePackageDocumentVersion(packageId, originalVersionId, newVersion.id);
-    await this.documentRepository.update(originalDocId, {
-      currentVersionId: newVersion.id,
-      status: "completed",
-      signedFileUrl: publicUrl,
-    });
-
-    return { publicUrl, accessCode };
   }
 
   /**
@@ -415,7 +459,14 @@ export class PackageUseCases {
   }
 
   /**
-   * Menghapus paket beserta seluruh physical documents di dalamnya.
+   * Menghapus paket secara soft-delete.
+   *
+   * [SOFT-DELETE] Sebelumnya hard-delete paket + semua dokumen + file fisiknya.
+   *   Sekarang: extension mengintercept `delete` paket menjadi update `deletedAt`,
+   *   dan tiap dokumen turunan (PackageItem) juga di-soft-delete via
+   *   `documentRepository.deleteById`. File TIDAK dihapus agar paket bisa
+   *   di-restore. File akan dibersihkan oleh cron cleanup setelah retensi
+   *   30 hari (sama seperti dokumen).
    *
    * [FIX SECURITY-M6] Strict-auth: HANYA pemilik paket (`pkg.userId === userId`)
    *   yang boleh menghapus. Sebelumnya `getPackageDetails` (-> `findPackageById`)
@@ -431,29 +482,49 @@ export class PackageUseCases {
       throw CommonError.Forbidden("Hanya pemilik paket yang dapat menghapus paket ini.");
     }
 
+    // Soft delete dokumen-dokumen turunan (PackageItem) — ekstensi akan
+    // mengintercept menjadi update deletedAt. File tetap utuh.
     for (const packageDoc of pkg.documents) {
       const docId = packageDoc.docVersion?.document?.id;
-      if (docId) {
-        try {
-          await this.documentRepository.update(docId, { currentVersionId: null });
-
-          const allVersions = await this.versionRepository.findStorageUrlsByDocumentId(docId);
-          for (const v of allVersions) {
-            if (v.url) await this._safeDeleteUploadedFile(v.url);
-          }
-
-          await this.documentRepository.deleteById(docId);
-        } catch (e) {
-          console.error(`[PackageService] ❌ Failed deep cleanup for doc ${docId}:`, e.message);
-        }
+      if (!docId) continue;
+      try {
+        await this.documentRepository.deleteById(docId);
+      } catch (e) {
+        console.warn(`[PackageService] soft-delete dokumen ${docId} gagal:`, e.message);
       }
     }
 
+    // Soft delete paket itu sendiri (extension intercept).
     await this.packageRepository.deletePackage(packageId);
 
     if (this.auditService) {
-      await this.auditService.log("DELETE_PACKAGE", userId, packageId, "Menghapus paket.");
+      await this.auditService.log("DELETE_PACKAGE", userId, packageId, "Menghapus paket (soft delete).");
     }
     return true;
+  }
+
+  // ── Trash (Soft Delete) — User Self-Service ─────────────────────────────
+
+  /**
+   * Mengambil paket milik user yang sudah di-soft-delete.
+   */
+  async getMyDeletedPackages(userId, { page = 1, limit = 10 } = {}) {
+    return this.packageRepository.findDeletedPackages({ page, limit, userId });
+  }
+
+  /**
+   * Restore paket milik user dari trash.
+   * Hanya pemilik yang boleh restore. Saat restore: paket + semua dokumen
+   * turunan PackageItem juga ikut ter-restore (deletedAt = null).
+   */
+  async restoreMyPackage(packageId, userId) {
+    const pkg = await this.packageRepository.findDeletedPackageById(packageId);
+    if (!pkg) throw CommonError.NotFound("Paket tidak ditemukan di trash.");
+
+    if (String(pkg.userId) !== String(userId)) {
+      throw CommonError.Forbidden("Anda hanya bisa me-restore paket milik sendiri.");
+    }
+
+    return this.packageRepository.restorePackage(packageId);
   }
 }

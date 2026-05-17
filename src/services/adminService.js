@@ -170,4 +170,37 @@ export class AdminService {
 
     return updatedReport;
   }
+
+  // ── Trash Management (Soft Delete) ──────────────────────────────────────
+
+  /**
+   * Mengambil dokumen yang sudah di-soft-delete.
+   */
+  async getDeletedDocuments({ page = 1, limit = 10 } = {}) {
+    return this.adminRepository.findDeletedDocuments({ page, limit });
+  }
+
+  /**
+   * Restore dokumen dari trash.
+   */
+  async restoreDocument(documentId) {
+    return this.adminRepository.restoreDocument(documentId);
+  }
+
+  /**
+   * Hard delete dokumen secara permanen.
+   */
+  async permanentDeleteDocument(adminId, documentId, req) {
+    const result = await this.adminRepository.hardDeleteDocument(documentId);
+
+    await this._logActivity(
+      "FORCE_DELETE_DOCUMENT",
+      adminId,
+      documentId,
+      "Admin menghapus dokumen secara permanen dari trash.",
+      req
+    );
+
+    return result;
+  }
 }

@@ -287,9 +287,15 @@ export class GroupDocumentUseCases {
   }
 
   /**
+  /**
    * Finalisasi Dokumen Grup (Burn PDF).
+   * @param {number} groupId
+   * @param {string} documentId
+   * @param {string} userId - Admin yang melakukan finalisasi
+   * @param {object} [options]
+   * @param {string} [options.auditTrailMode="embedded"] - "embedded" | "separate" | "none"
    */
-  async finalizeGroupDocument(groupId, documentId, userId) {
+  async finalizeGroupDocument(groupId, documentId, userId, { auditTrailMode = "embedded" } = {}) {
     const document = await this.documentRepository.findGroupDocumentById(documentId, groupId, {
       include: { currentVersion: true, group: { include: { admin: true } } },
     });
@@ -324,10 +330,10 @@ export class GroupDocumentUseCases {
 
     const verificationUrl = `${(process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "")}/verify/${allSignatures[0].id}`;
 
-    const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(
+    const { signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
       document.currentVersionId,
       signaturesPayload,
-      { displayQrCode: true, verificationUrl }
+      { displayQrCode: true, verificationUrl, auditTrailMode }
     );
 
     if (accessCode) {
@@ -335,12 +341,27 @@ export class GroupDocumentUseCases {
     }
 
     const newHash = this.hasher.sha256Hex(signedFileBuffer);
+
+    // Upload audit trail terpisah jika ada
+    let auditTrailUrl = null;
+    if (auditTrailBuffer) {
+      try {
+        const crypto = await import("crypto");
+        const auditPath = `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
+        await this.fileStorage.uploadFile(auditPath, auditTrailBuffer, "application/pdf");
+        auditTrailUrl = auditPath;
+      } catch (err) {
+        console.warn("[GroupDocument] Gagal upload audit trail terpisah:", err.message);
+      }
+    }
+
     const newVersion = await this.versionRepository.create({
       documentId,
       userId,
       url: publicUrl,
       hash: newHash,
       signedFileHash: newHash,
+      auditTrailUrl,
     });
 
     const updatedDoc = await this.documentRepository.update(documentId, {
@@ -378,12 +399,7 @@ export class GroupDocumentUseCases {
       throw DocumentError.Forbidden("Hanya pengunggah atau admin grup yang dapat menghapus dokumen ini.");
     }
 
-    const allVersions = await this.versionRepository.findStorageUrlsByDocumentId(documentId);
-
-    await this.documentRepository.update(documentId, { currentVersionId: null });
-
-    await Promise.allSettled(allVersions.map((v) => this._safeDeleteUploadedFile(v.url)));
-
+    // Soft delete: hanya set deletedAt. File tetap utuh untuk restore.
     await this.documentRepository.deleteById(documentId);
 
     this._emitToGroup(document.groupId, "group_document_update", {
@@ -400,5 +416,57 @@ export class GroupDocumentUseCases {
    */
   _emitToGroup(groupId, event, data) {
     this.realtimeEmitter.emitToGroup(groupId, event, data);
+  }
+
+  // ── Trash (Soft Delete) — Group Document ──────────────────────────────────
+
+  /**
+   * Mengambil dokumen grup yang sudah di-soft-delete.
+   * Hanya member grup yang boleh melihat.
+   */
+  async getDeletedGroupDocuments(groupId, userId, { page = 1, limit = 10 } = {}) {
+    // Verifikasi user adalah member grup
+    const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
+    if (!member) {
+      throw CommonError.Forbidden("Anda bukan anggota grup ini.");
+    }
+
+    return this.documentRepository.findDeleted({ page, limit, scope: "group", groupId });
+  }
+
+  /**
+   * Restore dokumen grup dari trash.
+   * Hanya pengunggah asli atau admin grup yang boleh restore.
+   */
+  async restoreGroupDocument(groupId, documentId, userId) {
+    const doc = await this.documentRepository.findDeletedById(documentId);
+    if (!doc) throw DocumentError.NotFound("Dokumen tidak ditemukan di trash.");
+
+    // Pastikan dokumen memang milik grup ini
+    if (doc.groupId !== groupId) {
+      throw DocumentError.NotFound("Dokumen tidak ditemukan di trash grup ini.");
+    }
+
+    // Auth: hanya owner dokumen atau admin grup
+    const sUserId = String(userId);
+    const isOwner = String(doc.userId) === sUserId;
+    let isAdmin = false;
+    if (!isOwner && this.groupMemberRepository) {
+      const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
+      isAdmin = !!(member && member.role === "admin_group");
+    }
+    if (!isOwner && !isAdmin) {
+      throw DocumentError.Forbidden("Hanya pengunggah atau admin grup yang dapat me-restore dokumen ini.");
+    }
+
+    const restored = await this.documentRepository.restore(documentId);
+
+    this._emitToGroup(groupId, "group_document_update", {
+      action: "restored_document",
+      document: { id: documentId, title: doc.title },
+      message: `Dokumen "${doc.title}" telah dipulihkan.`,
+    });
+
+    return restored;
   }
 }

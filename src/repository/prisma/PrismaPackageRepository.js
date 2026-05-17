@@ -164,16 +164,29 @@ export class PrismaPackageRepository extends PackageRepository {
    */
   async createPackageSignatures(signaturesData) {
     try {
+      // Validasi & sanitasi method sebelum kirim ke Prisma
+      const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+      const sanitized = signaturesData.map(data => {
+        const d = { ...data };
+        if (d.method === 'signature') d.method = 'canvas';
+        if (d.method && !VALID_METHODS.includes(d.method)) d.method = 'canvas';
+        if (!d.method) d.method = 'canvas';
+        // Hapus field undefined agar Prisma tidak error
+        if (d.metadata === undefined) delete d.metadata;
+        if (d.category === undefined) delete d.category;
+        return d;
+      });
+
       // Prisma 5.14+ supports createManyAndReturn
       if (this.prisma.packageSignature.createManyAndReturn) {
         return await this.prisma.packageSignature.createManyAndReturn({
-          data: signaturesData,
+          data: sanitized,
         });
       }
 
       // Fallback for older Prisma: createMany + findMany (2 round-trips, still better than N)
       await this.prisma.packageSignature.createMany({
-        data: signaturesData,
+        data: sanitized,
       });
 
       // Fetch back the created records by matching packageDocumentId + signerId
@@ -288,12 +301,15 @@ export class PrismaPackageRepository extends PackageRepository {
             createdAt: true,
             documents: {
               orderBy: { order: 'asc' },
-              take: 1,
               select: {
+                id: true,
                 docVersion: {
                   select: {
                     document: { select: { title: true } }
                   }
+                },
+                _count: {
+                  select: { signatures: true }
                 }
               }
             },
@@ -309,7 +325,9 @@ export class PrismaPackageRepository extends PackageRepository {
         data: data.map(pkg => ({
           ...pkg,
           documentCount: pkg._count.documents,
+          signedCount: pkg.documents.filter(d => d._count.signatures > 0).length,
           previewDoc: pkg.documents[0]?.docVersion?.document?.title || pkg.title || 'Untitled Package',
+          documents: undefined, // Hapus raw documents dari response (sudah di-map)
         })),
         meta: {
           total,
@@ -361,6 +379,10 @@ export class PrismaPackageRepository extends PackageRepository {
 
   /**
    * Delete Package Permanently
+   *
+   * NOTE: Karena `signingPackage` sekarang terdaftar di `softDeleteMiddleware`,
+   * call `prisma.signingPackage.delete` akan di-intercept menjadi UPDATE
+   * `deletedAt`. Untuk hard-delete (cron / admin), gunakan `hardDeletePackage`.
    */
   async deletePackage(packageId) {
     try {
@@ -369,6 +391,133 @@ export class PrismaPackageRepository extends PackageRepository {
       });
     } catch (error) {
        throw CommonError.DatabaseError(`Gagal menghapus paket: ${error.message}`);
+    }
+  }
+
+  // ── Soft Delete Operations ──────────────────────────────────────────────
+
+  /**
+   * Restore paket dari trash + restore dokumen-dokumen PackageItem yang
+   * direferensikan oleh PackageDocument paket ini.
+   *
+   * Catatan: PackageDocument tidak pernah ikut di-soft-delete (model itu
+   * tidak punya kolom deletedAt) sehingga relasi tetap utuh saat package
+   * di-soft-delete. Saat restore kita juga set `deletedAt = NULL` di
+   * Document yang terkait via PackageDocument → DocumentVersion → Document.
+   *
+   * @param {string} packageId
+   * @returns {Promise<object|null>}
+   */
+  async restorePackage(packageId) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // 1. Restore paket — bypass extension dengan raw query
+        const pkgRows = await tx.$queryRaw`
+          UPDATE "public"."signing_packages"
+             SET "deleted_at" = NULL, "updated_at" = NOW()
+           WHERE "id" = ${packageId}::uuid AND "deleted_at" IS NOT NULL
+          RETURNING *
+        `;
+        const restoredPkg = pkgRows[0] || null;
+        if (!restoredPkg) return null;
+
+        // 2. Restore dokumen-dokumen turunan (PackageItem) — set deletedAt = null
+        //    via raw query agar tidak di-intercept extension.
+        await tx.$executeRaw`
+          UPDATE "public"."documents"
+             SET "deleted_at" = NULL, "updated_at" = NOW()
+           WHERE "deleted_at" IS NOT NULL
+             AND "id" IN (
+               SELECT DISTINCT dv."document_id"
+                 FROM "public"."package_documents" pd
+                 JOIN "public"."document_versions" dv ON dv."id" = pd."doc_version_id"
+                WHERE pd."package_id" = ${packageId}::uuid
+             )
+        `;
+
+        return restoredPkg;
+      });
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal restore paket: ${error.message}`);
+    }
+  }
+
+  /**
+   * Cari paket di trash berdasarkan ID. Bypass auto-filter dengan filter
+   * eksplisit `deletedAt: { not: null }`.
+   */
+  async findDeletedPackageById(packageId) {
+    try {
+      return await this.prisma.signingPackage.findFirst({
+        where: { id: packageId, deletedAt: { not: null } },
+      });
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal mencari paket di trash: ${error.message}`);
+    }
+  }
+
+  /**
+   * List paket di trash dengan paginasi.
+   * @param {{page?:number, limit?:number, userId?:string|null}} options
+   */
+  async findDeletedPackages({ page = 1, limit = 10, userId = null } = {}) {
+    try {
+      const skip = (page - 1) * limit;
+      const where = {
+        deletedAt: { not: null },
+        ...(userId ? { userId } : {}),
+      };
+
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.signingPackage.findMany({
+          where,
+          orderBy: { deletedAt: "desc" },
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            title: true,
+            label: true,
+            status: true,
+            createdAt: true,
+            deletedAt: true,
+            userId: true,
+            _count: { select: { documents: true } },
+          },
+        }),
+        this.prisma.signingPackage.count({ where }),
+      ]);
+
+      return {
+        data: data.map((pkg) => ({
+          ...pkg,
+          documentCount: pkg._count.documents,
+        })),
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+      };
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal mengambil daftar paket terhapus: ${error.message}`);
+    }
+  }
+
+  /**
+   * Hard delete paket dari DB (bypass soft delete extension).
+   * Hanya untuk cron cleanup / super admin. Cascade akan menghapus
+   * PackageDocument & PackageSignature otomatis (lihat schema).
+   *
+   * @param {string} packageId
+   */
+  async hardDeletePackage(packageId) {
+    try {
+      await this.prisma.$executeRaw`DELETE FROM "public"."signing_packages" WHERE "id" = ${packageId}::uuid`;
+      return { count: 1 };
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal hard delete paket: ${error.message}`);
     }
   }
 }

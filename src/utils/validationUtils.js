@@ -123,6 +123,9 @@ export const validatePasswordStrength = (password) => {
   if (!password || password.length < 8) {
     throw AuthError.PasswordTooWeak("Password minimal 8 karakter.");
   }
+  if (password.length > 128) {
+    throw AuthError.PasswordTooWeak("Password maksimal 128 karakter.");
+  }
   if (!/[0-9]/.test(password)) {
     throw AuthError.PasswordTooWeak("Password harus mengandung minimal satu angka.");
   }

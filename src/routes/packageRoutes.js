@@ -35,6 +35,21 @@ export const createPackageRoutes = (packageController) => {
   router.get("/", authMiddleware, packageController.getAllPackages);
 
   /**
+   * @route   GET /api/packages/trash
+   * @desc    Mengambil paket milik user yang sudah dihapus (soft delete).
+   * @access  Private
+   * IMPORTANT: Harus SEBELUM /:packageId agar tidak di-match sebagai parameter!
+   */
+  router.get("/trash", authMiddleware, packageController.getMyTrash);
+
+  /**
+   * @route   POST /api/packages/trash/:packageId/restore
+   * @desc    Restore paket milik user dari trash.
+   * @access  Private
+   */
+  router.post("/trash/:packageId/restore", authMiddleware, packageController.restoreMyPackage);
+
+  /**
    * @route   GET /api/packages/:packageId
    * @desc    Mengambil detail paket untuk wizard penandatanganan.
    * @access  Private

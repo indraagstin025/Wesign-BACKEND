@@ -11,6 +11,13 @@ export class PrismaGroupSignatureRepository {
      */
     async create(data) {
         const { id, documentVersionId, userId, ...rest } = data;
+
+        // Validasi method — 'signature' dari frontend di-map ke 'canvas'
+        let method = rest.method || "canvas";
+        if (method === 'signature') method = 'canvas';
+        const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+        if (!VALID_METHODS.includes(method)) method = 'canvas';
+
         return this.prisma.signatureGroup.create({
             data: {
                 id: id,
@@ -24,7 +31,9 @@ export class PrismaGroupSignatureRepository {
                 width: parseFloat(rest.width || 0),
                 height: parseFloat(rest.height || 0),
                 signatureImageUrl: rest.signatureImageUrl || "",
-                method: rest.method || "canvas",
+                method,
+                category: rest.category || "signing",
+                metadata: rest.metadata || undefined,
                 status: rest.status || "draft",
 
                 // [FIX] Data Audit & Security (PENTING)
@@ -107,6 +116,12 @@ export class PrismaGroupSignatureRepository {
                 signedAtValue = undefined;
             }
 
+            // Validasi method
+            let method = data.method;
+            if (method === 'signature') method = 'canvas';
+            const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+            if (method && !VALID_METHODS.includes(method)) method = 'canvas';
+
             return await this.prisma.signatureGroup.update({
                 where: { id },
                 data: {
@@ -116,7 +131,7 @@ export class PrismaGroupSignatureRepository {
                     height: data.height !== undefined ? parseFloat(data.height) : undefined,
                     pageNumber: data.pageNumber,
                     signatureImageUrl: data.signatureImageUrl,
-                    method: data.method,
+                    method,
                     status: data.status,
                     ipAddress: data.ipAddress,
                     userAgent: data.userAgent,

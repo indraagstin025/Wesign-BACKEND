@@ -153,9 +153,10 @@ export class PrismaGroupRepository extends GroupRepository {
         oldest:  { createdAt: "asc" },
         az:      { title: "asc" },
         za:      { title: "desc" },
-        // status dan signers di-sort client-side setelah fetch
+        // status di-sort client-side setelah fetch (tidak ada kolom numerik di DB)
         status:  { createdAt: "desc" },
-        signers: { createdAt: "desc" },
+        // signers: sort by jumlah signer (relation count) di DB level
+        signers: { signerRequests: { _count: "desc" } },
       }[sortBy] || { createdAt: "desc" };
 
       const [data, total] = await this.prisma.$transaction([

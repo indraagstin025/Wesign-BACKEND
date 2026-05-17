@@ -1,5 +1,6 @@
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
+import crypto from "crypto";
 import { DOCUMENT_LIMITS } from "../config/constants.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
 
@@ -18,6 +19,7 @@ export class SignatureService {
     pdfService,
     auditService,
     userService,
+    fileStorage,
     hasher = new Hasher(),
   } = {}) {
     this.signatureRepository = signatureRepository;
@@ -26,6 +28,7 @@ export class SignatureService {
     this.pdfService = pdfService;
     this.auditService = auditService;
     this.userService = userService;
+    this.fileStorage = fileStorage;
     this.hasher = hasher;
   }
 
@@ -35,10 +38,12 @@ export class SignatureService {
    */
   _validateSignatureImageUrl(url) {
     if (!url) return;
-    if (!url.startsWith("data:image/")) {
-      throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar yang diperbolehkan.");
+    // Izinkan data URI dan URL remote (Backblaze signed URL untuk saved assets)
+    if (!url.startsWith("data:image/") && !url.startsWith("https://")) {
+      throw CommonError.BadRequest("Format tanda tangan tidak valid. Hanya data URI gambar atau URL yang diperbolehkan.");
     }
-    if (url.length > 700_000) {
+    // Validasi ukuran hanya untuk data URI (URL remote tidak bisa dicek panjangnya di sini)
+    if (url.startsWith("data:image/") && url.length > 700_000) {
       throw CommonError.BadRequest("Ukuran gambar tanda tangan terlalu besar (maks ~500KB).");
     }
   }
@@ -86,6 +91,8 @@ export class SignatureService {
       width: sig.width,
       height: sig.height,
       method: sig.method || "canvas",
+      category: sig.category || "signing",
+      metadata: sig.metadata || null,
       ipAddress: auditData.ipAddress,
       userAgent: auditData.userAgent,
     }));
@@ -106,12 +113,12 @@ export class SignatureService {
     }));
 
     // [SB-1] Jika PDF generation gagal, cleanup signatures yang sudah dibuat
-    let signedFileBuffer, publicUrl, accessCode;
+    let signedFileBuffer, publicUrl, accessCode, auditTrailBuffer;
     try {
-      ({ signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(
+      ({ signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
         documentVersionId,
         signaturesForPdf,
-        { displayQrCode: options.displayQrCode, verificationUrl }
+        { displayQrCode: options.displayQrCode, verificationUrl, auditTrailMode: options.auditTrailMode || "embedded" }
       ));
     } catch (pdfErr) {
       // Rollback: hapus signatures orphan
@@ -130,12 +137,26 @@ export class SignatureService {
 
     const signedFileHash = this.hasher.sha256Hex(signedFileBuffer);
 
+    // BE-AT-2: Upload audit trail terpisah ke storage (jika ada)
+    let auditTrailUrl = null;
+    if (auditTrailBuffer) {
+      try {
+        const auditPath = `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
+        await this.fileStorage.uploadFile(auditPath, auditTrailBuffer, "application/pdf");
+        // Simpan path (bukan signed URL) — frontend akan request signed URL via API
+        auditTrailUrl = auditPath;
+      } catch (err) {
+        console.warn("[signatureService] Gagal upload audit trail terpisah:", err.message);
+      }
+    }
+
     const newVersion = await this.versionRepository.create({
       documentId: documentVersion.documentId,
       userId,
       url: publicUrl,
       hash: signedFileHash,
       signedFileHash,
+      auditTrailUrl,
     });
 
     await this.documentRepository.update(documentVersion.documentId, {
@@ -152,6 +173,7 @@ export class SignatureService {
       versionId: newVersion.id,
       url: publicUrl,
       accessCode,
+      auditTrailUrl,
     };
   }
 }

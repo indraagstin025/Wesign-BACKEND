@@ -21,6 +21,8 @@ export class PrismaSignatureRepository extends SignatureRepository {
           height: parseFloat(rest.height || 0),
           signatureImageUrl: rest.signatureImageUrl || "",
           method: rest.method || "canvas",
+          category: rest.category || "signing",
+          metadata: rest.metadata || undefined,
           status: rest.status || "final",
           ipAddress: rest.ipAddress || null,
           userAgent: rest.userAgent || null,
@@ -39,6 +41,20 @@ export class PrismaSignatureRepository extends SignatureRepository {
    */
   async createMany(dataArray) {
     try {
+      // Validasi method sebelum kirim ke Prisma
+      const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+      for (const data of dataArray) {
+        // 'signature' dari frontend di-map ke 'canvas' di database
+        if (data.method === 'signature') data.method = 'canvas';
+        
+        console.log(`[PrismaSignatureRepository] Processing: method="${data.method}", category="${data.category}", valid=${VALID_METHODS.includes(data.method)}`);
+        
+        if (data.method && !VALID_METHODS.includes(data.method)) {
+          console.warn(`[PrismaSignatureRepository] Invalid method "${data.method}", falling back to "canvas"`);
+          data.method = 'canvas';
+        }
+      }
+
       if (this.prisma.signaturePersonal.createManyAndReturn) {
         return await this.prisma.signaturePersonal.createManyAndReturn({
           data: dataArray.map((data) => ({
@@ -51,6 +67,8 @@ export class PrismaSignatureRepository extends SignatureRepository {
             height: parseFloat(data.height || 0),
             signatureImageUrl: data.signatureImageUrl || "",
             method: data.method || "canvas",
+            category: data.category || "signing",
+            metadata: data.metadata || undefined,
             status: data.status || "final",
             ipAddress: data.ipAddress || null,
             userAgent: data.userAgent || null,
@@ -70,6 +88,8 @@ export class PrismaSignatureRepository extends SignatureRepository {
           height: parseFloat(data.height || 0),
           signatureImageUrl: data.signatureImageUrl || "",
           method: data.method || "canvas",
+          category: data.category || "signing",
+          metadata: data.metadata || undefined,
           status: data.status || "final",
           ipAddress: data.ipAddress || null,
           userAgent: data.userAgent || null,

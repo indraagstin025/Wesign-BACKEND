@@ -120,15 +120,44 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       const groupId = parseGroupId(req.params.groupId);
       const { documentId } = req.params;
       const requestorId = req.user?.id;
+      const auditTrailMode = req.body?.auditTrailMode || "embedded";
 
-      // Memanggil logic finalisasi (pastikan method ini ada di service)
-      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, requestorId);
+      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, requestorId, { auditTrailMode });
 
       return sendSuccess(res, "Dokumen berhasil difinalisasi.", {
         url: result.url,
         accessCode: result.accessCode,
         document: result.document,
       });
+    }),
+
+    // ── Trash (Soft Delete) — Group Document ────────────────────────────────
+
+    /**
+     * @description Mengambil dokumen grup yang sudah di-soft-delete.
+     * @route GET /api/groups/:groupId/documents/trash
+     */
+    getDeletedGroupDocuments: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+
+      const result = await groupDocumentService.getDeletedGroupDocuments(groupId, userId, { page, limit });
+      return sendSuccess(res, "Dokumen terhapus grup berhasil diambil.", result);
+    }),
+
+    /**
+     * @description Restore dokumen grup dari trash.
+     * @route POST /api/groups/:groupId/documents/trash/:documentId/restore
+     */
+    restoreGroupDocument: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const { documentId } = req.params;
+      const userId = req.user?.id;
+
+      const restored = await groupDocumentService.restoreGroupDocument(groupId, documentId, userId);
+      return sendSuccess(res, "Dokumen grup berhasil di-restore.", restored);
     }),
   };
 };

@@ -222,8 +222,6 @@ export class GroupService {
         const bOrder = STATUS_ORDER[b.status?.toLowerCase()] ?? 99;
         return aOrder - bOrder;
       });
-    } else if (sortBy === 'signers') {
-      result.data.sort((a, b) => (b.signerRequests?.length || 0) - (a.signerRequests?.length || 0));
     }
 
     return result;
