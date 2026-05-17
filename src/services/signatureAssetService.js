@@ -2,6 +2,28 @@ import crypto from 'crypto';
 import CommonError from '../errors/CommonError.js';
 
 /**
+ * Cache signed URL untuk mengurangi cost regenerasi presigned URL setiap GET assets.
+ * Key: storageKey. Value: { url, expiresAt }.
+ *
+ * [H-7] Sebelumnya `getAssets` regenerate signed URL untuk semua asset di setiap
+ * request — untuk user dengan 30+ asset, itu 30+ HMAC computations per request.
+ * Cache 24 jam (storage URL TTL = 7 hari, jadi cache 24h selalu valid).
+ */
+const SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 hari (sama dengan upload)
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 jam — refresh sebelum URL expire
+const signedUrlCache = new Map();
+
+const getCachedSignedUrl = async (fileStorage, storageKey) => {
+  const cached = signedUrlCache.get(storageKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.url;
+  }
+  const url = await fileStorage.getSignedUrl(storageKey, SIGNED_URL_TTL_SECONDS);
+  signedUrlCache.set(storageKey, { url, expiresAt: Date.now() + CACHE_TTL_MS });
+  return url;
+};
+
+/**
  * @class SignatureAssetService
  * @description Service untuk mengelola saved signature assets (TTD, paraf, stamp, text, date).
  * Upload image ke Backblaze, simpan metadata ke DB.
@@ -83,18 +105,21 @@ export class SignatureAssetService {
   }
 
   /**
-   * List semua assets milik user (refresh signed URLs).
+   * List semua assets milik user.
+   *
+   * [H-7] Pakai cache signed URL (TTL 24 jam) — sebelumnya regenerate untuk
+   * semua asset setiap request. Kalau cache hit → langsung pakai. Kalau miss
+   * (belum pernah / expired) → generate baru dan masukkan cache.
    */
   async getAssets(userId, type = null) {
     const assets = await this.repo.findByUser(userId, type);
-    
-    // Refresh signed URLs (karena bisa expire)
+
     const refreshed = await Promise.all(assets.map(async (asset) => {
       try {
-        const freshUrl = await this.fileStorage.getSignedUrl(asset.storageKey, 7 * 24 * 60 * 60);
+        const freshUrl = await getCachedSignedUrl(this.fileStorage, asset.storageKey);
         return { ...asset, imageUrl: freshUrl };
       } catch {
-        return asset; // Fallback ke URL lama jika gagal
+        return asset; // Fallback ke URL lama bila gagal
       }
     }));
 
@@ -115,6 +140,9 @@ export class SignatureAssetService {
     } catch (err) {
       console.warn(`[SignatureAssetService] Gagal hapus file dari storage: ${err.message}`);
     }
+
+    // [H-7] Invalidate cache entry — file sudah hilang, jangan return URL stale.
+    signedUrlCache.delete(asset.storageKey);
 
     // Hapus dari DB
     await this.repo.delete(assetId);
