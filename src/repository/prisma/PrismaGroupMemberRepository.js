@@ -14,6 +14,33 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
   }
 
   /**
+   * @description Mencari banyak member sekaligus berdasarkan groupId dan list userIds.
+   *
+   * [H-5] Sebelumnya `_validateSignerMembership` di service loop
+   * `findByGroupAndUser` per signer → N+1 round-trip ke DB. Method ini
+   * batch query satu kali untuk semua userId, kemudian caller cek selisih
+   * di memory.
+   *
+   * @param {number} groupId
+   * @param {string[]} userIds
+   * @returns {Promise<Array<{userId: string}>>}
+   */
+  async findManyByGroupAndUserIds(groupId, userIds) {
+    if (!Array.isArray(userIds) || userIds.length === 0) return [];
+    try {
+      return await this.prisma.groupMember.findMany({
+        where: {
+          groupId,
+          userId: { in: userIds },
+        },
+        select: { userId: true },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal cek member batch: ${err.message}`);
+    }
+  }
+
+  /**
    * @description Mencari data keanggotaan spesifik berdasarkan groupId dan userId.
    * @param {number} groupId - ID grup (INT).
    * @param {string} userId - ID user (UUID String).

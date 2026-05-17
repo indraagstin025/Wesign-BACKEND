@@ -73,18 +73,17 @@ export class GroupDocumentUseCases {
    * [GS-4/5/6] Validasi bahwa semua signerUserIds adalah member aktif di grup.
    * Mencegah assign signer yang bukan anggota — dokumen akan stuck "Pending"
    * karena signer tidak bisa akses.
+   *
+   * [H-5] Sebelumnya loop `findByGroupAndUser` per signer → N+1 round-trip.
+   * Sekarang batch query 1 round-trip dengan `findManyByGroupAndUserIds`.
    * @private
    */
   async _validateSignerMembership(groupId, signerUserIds) {
     if (!signerUserIds || signerUserIds.length === 0) return;
 
-    const invalidSigners = [];
-    for (const signerId of signerUserIds) {
-      const member = await this.groupMemberRepository.findByGroupAndUser(groupId, signerId);
-      if (!member) {
-        invalidSigners.push(signerId);
-      }
-    }
+    const members = await this.groupMemberRepository.findManyByGroupAndUserIds(groupId, signerUserIds);
+    const validIds = new Set(members.map((m) => String(m.userId)));
+    const invalidSigners = signerUserIds.filter((id) => !validIds.has(String(id)));
 
     if (invalidSigners.length > 0) {
       throw CommonError.BadRequest(
