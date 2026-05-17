@@ -6,6 +6,56 @@ Operasi multi-step tanpa transaksi, query N+1, security defense-in-depth yang le
 
 ---
 
+## Progress Tracker
+
+**Branch:** `fix/sprint2-high`
+**Target merge:** `fix/sprint1-critical` → `main`
+
+### Bagian 2.1 — Atomicity
+
+| ID | Issue | Status | File Utama | Effort | Commit |
+|----|-------|--------|------------|--------|--------|
+| [H-1](#h-1) | Race condition `signDocument` (pendingCount stale) | ⬜ Belum | `services/groupSignatureService.js` | 1-2 jam | — |
+| [H-2](#h-2) | `signDocument` partial state saat error | ⬜ Belum | `services/groupSignatureService.js` | 1 jam | — |
+| [H-3](#h-3) | `useOldVersion` non-atomic + file delete order | ⬜ Belum | `application/documents/DocumentUseCases.js` | 2 jam | — |
+| [H-4](#h-4) | `signPackage` non-atomic per dokumen | ⬜ Belum | `application/packages/PackageUseCases.js` | 3 jam | — |
+
+### Bagian 2.2 — Performance
+
+| ID | Issue | Status | File Utama | Effort | Commit |
+|----|-------|--------|------------|--------|--------|
+| [H-5](#h-5) | N+1 query `validateSignerMembership` | ⬜ Belum | `application/group-documents/GroupDocumentUseCases.js` | 30 min | — |
+| [H-6](#h-6) | Over-fetch `documentRepository.findById` | ⬜ Belum | `repository/prisma/PrismaDocumentRepository.js` | 2 jam | — |
+| [H-11](#h-11) | `findAllDocuments` admin no pagination | ⬜ Belum | `repository/prisma/PrismaAdminRepository.js` | 30 min | — |
+
+### Bagian 2.3 — Bug & Security
+
+| ID | Issue | Status | File Utama | Effort | Commit |
+|----|-------|--------|------------|--------|--------|
+| [H-7](#h-7) | Regenerasi signed URL tiap request | ⬜ Belum | `services/signatureAssetService.js` | 1 jam | — |
+| [H-8](#h-8) | Race `setDefault(null)` di signature asset | ⬜ Belum | `services/signatureAssetService.js` | 30 min | — |
+| [H-9](#h-9) | Mass-assignment `documentRepository.update` | ⬜ Belum | `repository/prisma/PrismaDocumentRepository.js` | 1 jam | — |
+| [H-10](#h-10) | Refresh token reuse detection terlalu agresif | ⬜ Belum | `repository/prisma/PrismaAuthRepository.js` | 1-2 jam | — |
+
+**Legend:** ⬜ Belum · 🟡 Progress · ✅ Selesai · ⛔ Blocked
+
+### Validation Checklist
+
+- [ ] Concurrent sign 2+ user → admin dapat 1 notif (bukan ganda)
+- [ ] Sign personal/group/package → audit log + status signer atomic (rollback bila salah satu gagal)
+- [ ] Rollback `useOldVersion` → DB & file fisik konsisten setelah error simulasi
+- [ ] `validateSignerMembership` 10 signer → 1 query (bukan 10) — verify via Prisma query log
+- [ ] `GET /api/admin/documents?page=1&limit=10` return paginated response
+- [ ] `signatureAsset` upload baru → hanya 1 row dengan `isDefault: true` per type
+- [ ] Multi-tab refresh token tidak revoke semua sesi
+- [ ] `documentRepository.update` tolak field non-whitelist (test dengan `{ userId: "..." }`)
+
+### Catatan Pengerjaan
+
+Update kolom **Status** dan **Commit** di tabel atas saat masing-masing fix selesai. Strategi pengerjaan: dari risiko terendah ke tertinggi (H-8 → H-11 → H-5 → H-9 → H-1 → H-2 → H-6 → H-3 → H-7 → H-4 → H-10).
+
+---
+
 <a id="h-1"></a>
 ## H-1 · Race condition di `signDocument` — pendingCount stale
 
