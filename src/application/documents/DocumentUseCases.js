@@ -217,6 +217,18 @@ export class DocumentUseCases {
       }
     }
 
+    // [M-7] Bila dokumen punya groupId, emit ke group room agar member lain
+    // tahu dokumen baru saja dihapus (sebelumnya hanya emit di
+    // `groupDocumentService.deleteGroupDocument`, padahal user juga bisa hapus
+    // dokumen grup via personal delete endpoint).
+    if (document.groupId) {
+      this._emitToGroup(document.groupId, "group_document_update", {
+        action: "removed_document",
+        document: { id: documentId, title: document.title },
+        message: `Dokumen "${document.title}" telah dihapus.`,
+      });
+    }
+
     return { message: "Dokumen berhasil dihapus." };
   }
 
