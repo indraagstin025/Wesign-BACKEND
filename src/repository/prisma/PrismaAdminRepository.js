@@ -98,17 +98,43 @@ export class PrismaAdminRepository {
   }
 
   /**
-   * Menghapus dokumen secara paksa (Bypass permission check)
+   * Menghapus dokumen secara paksa (Hard delete — bypass soft-delete extension).
+   *
+   * [CR-2] Sebelumnya pakai `prisma.document.delete()` yang ter-intercept oleh
+   * `softDeleteMiddleware` → operasi delete diubah menjadi `update { deletedAt }`.
+   * Akibatnya admin moderation tidak benar-benar menghapus dokumen — pengguna
+   * pelanggar tetap bisa lihat di trash dan restore.
+   *
+   * Sekarang: raw SQL DELETE untuk bypass extension. Return list URL versi
+   * (sebelum cascade delete) agar service layer bisa cleanup file fisik
+   * di Backblaze (best-effort).
+   *
+   * @param {string} documentId
+   * @returns {Promise<{success: boolean, fileUrls: string[]}>}
    */
   async forceDeleteDocument(documentId) {
     try {
-      return await this.prisma.document.delete({
-        where: { id: documentId },
-      });
-    } catch (error) {
-      if (error.code === "P2025") {
+      // 1. Ambil URL semua versi sebelum cascade delete (bypass auto-filter dengan raw query).
+      const versions = await this.prisma.$queryRaw`
+        SELECT "url" FROM "public"."document_versions"
+        WHERE "document_id" = ${documentId}::uuid
+      `;
+      const fileUrls = versions.map((v) => v.url).filter(Boolean);
+
+      // 2. Hard delete via raw query — cascade akan hapus document_versions,
+      //    group_document_signers, signatures_personal, signatures_group, dll
+      //    sesuai onDelete: Cascade di schema.
+      const result = await this.prisma.$executeRaw`
+        DELETE FROM "public"."documents" WHERE "id" = ${documentId}::uuid
+      `;
+
+      if (result === 0) {
         throw CommonError.NotFound("Dokumen tidak ditemukan.");
       }
+
+      return { success: true, fileUrls };
+    } catch (error) {
+      if (error instanceof CommonError) throw error;
       throw CommonError.DatabaseError(`Gagal menghapus dokumen secara paksa: ${error.message}`);
     }
   }
