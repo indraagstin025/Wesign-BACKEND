@@ -6,6 +6,38 @@ Wajib diperbaiki **sebelum merge** ke `main`. Setiap isu di sini menyebabkan end
 
 ---
 
+## Progress Tracker
+
+**Branch:** `fix/sprint1-critical`
+**Target merge:** `fix/schema-cleanup` (atau langsung ke `main` setelah review)
+
+| ID | Issue | Status | File Utama | Effort | Commit |
+|----|-------|--------|------------|--------|--------|
+| [CR-1](#cr-1) | Fix `createPackage` argument signature | ✅ Selesai | `application/packages/PackageUseCases.js` | 15 min | `fed3870` |
+| [CR-2](#cr-2) | Fix `forceDeleteDocument` hard-delete | ✅ Selesai | `repository/prisma/PrismaAdminRepository.js` | 30 min | `ce69433` |
+| [CR-3](#cr-3) | Hapus fallback JWT secret socket | ✅ Selesai | `socket/socketHandler.js` | 15 min | `a096ede` |
+| [CR-4](#cr-4) | Tambah enum `DELETE_VERSION` + migration | ✅ Selesai | `prisma/schema.prisma` + `application/documents/DocumentUseCases.js` | 1 jam | `7e5f222` |
+| [CR-5](#cr-5) | Whitelist host SSRF pdfService | ✅ Selesai | `services/pdfService.js` | 2 jam | `d4c9639` |
+
+**Legend:** ⬜ Belum · 🟡 Progress · ✅ Selesai · ⛔ Blocked
+
+### Validation Checklist
+
+Setelah semua fix selesai, verifikasi:
+
+- [ ] `POST /api/packages` (legacy create-from-existing-docs) berhasil membuat paket
+- [ ] Admin force delete benar-benar hapus row dari DB (cek via raw SQL)
+- [ ] Server gagal boot bila `ACCESS_TOKEN_SECRET` tidak diset (test dengan unset env)
+- [ ] User delete versi → audit log entry tercatat di tabel `audit_logs`
+- [ ] Test SSRF: kirim `signatureImageUrl: "https://example.com/foo.png"` → ditolak
+- [ ] Semua fix tidak break flow signing yang sudah ada (regression test manual)
+
+### Catatan Pengerjaan
+
+Update kolom **Status** dan **Commit** di tabel atas saat masing-masing fix selesai. Format commit reference: `<short-hash>` (mis. `a1b2c3d`).
+
+---
+
 <a id="cr-1"></a>
 ## CR-1 · Endpoint `createPackage` rusak total — argumen tidak sinkron
 
