@@ -30,13 +30,13 @@ export const createPackageController = (packageService) => {
      */
     createPackage: asyncHandler(async (req, res, next) => {
       const userId = req.user?.id;
-      const { documentIds, title } = req.body;
+      const { documentIds, title, label } = req.body;
 
       if (!documentIds || !Array.isArray(documentIds) || documentIds.length === 0) {
         throw CommonError.BadRequest("Array 'documentIds' (berisi ID dokumen) wajib diisi.");
       }
 
-      const newPackage = await packageService.createPackage(userId, title, documentIds);
+      const newPackage = await packageService.createPackage(userId, title, documentIds, label);
       return sendSuccess(res, "Paket berhasil dibuat.", newPackage, 201);
     }),
 

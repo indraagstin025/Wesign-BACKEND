@@ -103,8 +103,18 @@ export class PackageUseCases {
 
   /**
    * Membuat paket dari dokumen-dokumen yang sudah ada di sistem.
+   *
+   * [CR-1] Sebelumnya: `createPackageWithDocuments(userId, title, docVersionIds)` —
+   *   3 argumen, padahal repo butuh 4 (`label` di posisi 3). Akibatnya
+   *   `docVersionIds` masuk ke posisi `label` dan parameter `docVersionIds`
+   *   di repo `undefined` → `TypeError: Cannot read properties of undefined`
+   *   saat `.map()`. Endpoint `POST /api/packages` selalu gagal 500.
+   *
+   *   Sekarang: terima `label` opsional dari caller (default "General")
+   *   dan teruskan ke repo dengan urutan argumen yang benar. Konsisten
+   *   dengan flow `createPackageMultiUpload`.
    */
-  async createPackage(userId, title, documentIds) {
+  async createPackage(userId, title, documentIds, label = "General") {
     const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS;
 
     if (documentIds.length > limit) {
@@ -127,7 +137,12 @@ export class PackageUseCases {
 
     if (docVersionIds.length === 0) throw CommonError.BadRequest("Daftar dokumen tidak boleh kosong.");
 
-    return await this.packageRepository.createPackageWithDocuments(userId, title || "Paket Baru", docVersionIds);
+    return await this.packageRepository.createPackageWithDocuments(
+      userId,
+      title || "Paket Baru",
+      label || "General",
+      docVersionIds
+    );
   }
 
   /**
