@@ -12,6 +12,34 @@ import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
 import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeline.js";
 import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
+import { cacheAside, invalidatePattern } from "../../lib/cache.js";
+import crypto from "crypto";
+
+/**
+ * [Redis P2-1] Cache key + TTL untuk paginated document list.
+ *
+ * Pattern: `docs:list:{userId}:p{page}:l{limit}:f{filterHash}`
+ * - filterHash = MD5 8 char dari `JSON.stringify({ search, status })`
+ *   supaya kombinasi filter berbeda → key berbeda (no key collision)
+ * - TTL 60 detik = balance antara cache hit ratio dan staleness setelah
+ *   create/update/delete (mutation invalidate seluruh `docs:list:{userId}:*`)
+ *
+ * Trade-off: kalau backend banyak filter unik per user, key explosion. Tapi
+ *   typical UI pattern hanya 2-3 filter combination per user → low cardinality.
+ */
+const DOCS_LIST_CACHE_TTL_SECONDS = 60;
+
+const _hashFilters = (filters) =>
+  crypto
+    .createHash("md5")
+    .update(JSON.stringify(filters))
+    .digest("hex")
+    .slice(0, 8);
+
+const _docsListCacheKey = (userId, page, limit, filters) =>
+  `docs:list:${userId}:p${page}:l${limit}:f${_hashFilters(filters)}`;
+
+const _docsListInvalidationPattern = (userId) => `docs:list:${userId}:*`;
 
 /**
  * Service untuk memproses operasional dokumen personal/umum.
@@ -96,13 +124,19 @@ export class DocumentUseCases {
 
     const finalType = manualType || DOCUMENT_TYPES.GENERAL;
     try {
-      return await this.documentRepository.createWithFirstVersion(
+      const created = await this.documentRepository.createWithFirstVersion(
         userId,
         title,
         filePath,
         hash,
         finalType
       );
+
+      // [Redis P2-1] Invalidate paginated cache supaya document baru
+      //   muncul di list segera (next request fetch fresh dari DB).
+      await this._invalidateDocsListCache(userId);
+
+      return created;
     } catch (err) {
       await this._safeDeleteUploadedFile(filePath);
       throw err;
@@ -111,10 +145,29 @@ export class DocumentUseCases {
 
   /**
    * Mengambil semua dokumen personal milik user.
+   *
+   * [Redis P2-1] Cache `docs:list:{userId}:p{page}:l{limit}:f{filterHash}` TTL 60 detik.
+   *   Mutation document (create/update/delete/restore) akan invalidate
+   *   seluruh `docs:list:{userId}:*` via `invalidatePattern`.
    */
   async getAllDocuments(userId, search = "", page = 1, limit = 10, status = "") {
     if (!userId) throw CommonError.BadRequest("ID user tidak ditemukan.");
-    return this.documentRepository.findAllByUserId(userId, search, page, limit, status);
+
+    return cacheAside(
+      _docsListCacheKey(userId, page, limit, { search, status }),
+      () => this.documentRepository.findAllByUserId(userId, search, page, limit, status),
+      DOCS_LIST_CACHE_TTL_SECONDS,
+    );
+  }
+
+  /**
+   * @private
+   * [Redis P2-1] Helper invalidate seluruh paginated cache milik user.
+   *   Dipanggil setiap mutation yang affect document list.
+   */
+  async _invalidateDocsListCache(userId) {
+    if (!userId) return;
+    await invalidatePattern(_docsListInvalidationPattern(userId));
   }
 
   /**
@@ -169,7 +222,13 @@ export class DocumentUseCases {
 
     // [H-9] Pakai updateMetadata yang restrictive — defense-in-depth
     // terhadap mass-assignment.
-    return this.documentRepository.updateMetadata(documentId, dataToUpdate);
+    const updated = await this.documentRepository.updateMetadata(documentId, dataToUpdate);
+
+    // [Redis P2-1] Title/type berubah → list cache stale (filter by status
+    //   tidak tergantung type tapi search ya). Invalidate biar konsisten.
+    await this._invalidateDocsListCache(userId);
+
+    return updated;
   }
 
   /**
@@ -202,6 +261,10 @@ export class DocumentUseCases {
     // File TIDAK dihapus agar dokumen bisa di-restore.
     // File akan dihapus oleh cron cleanup setelah 30 hari di trash.
     await this.documentRepository.deleteById(document.id);
+
+    // [Redis P2-1] Invalidate list cache — dokumen yang dihapus tidak boleh
+    //   muncul lagi di paginated list.
+    await this._invalidateDocsListCache(userId);
 
     if (this.auditService) {
       try {
@@ -457,7 +520,12 @@ export class DocumentUseCases {
       );
     }
 
-    return this.documentRepository.restore(documentId);
+    const restored = await this.documentRepository.restore(documentId);
+
+    // [Redis P2-1] Dokumen kembali dari trash → list cache stale.
+    await this._invalidateDocsListCache(userId);
+
+    return restored;
   }
 
   /**
