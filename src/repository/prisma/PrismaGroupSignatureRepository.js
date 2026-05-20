@@ -51,7 +51,12 @@ export class PrismaGroupSignatureRepository {
     }
 
     /**
-     * [READ] Find One by ID
+     * [READ] Find One by ID — heavy include untuk caller yang butuh full
+     *   signer + documentVersion.document.owner (mis. background processing).
+     *
+     * **Note:** Untuk authorization check yang hanya butuh `signerId`, pakai
+     *   `findOwnershipById(id)` (light) — saving full user + document fetch.
+     *   Untuk verification flow, pakai `findByIdForVerification(id)`.
      */
     async findById(id) {
         return this.prisma.signatureGroup.findUnique({
@@ -67,6 +72,29 @@ export class PrismaGroupSignatureRepository {
                         }
                     }
                 },
+            },
+        });
+    }
+
+    /**
+     * [BE-17] Light variant — hanya select field yang dibutuhkan untuk
+     *   authorization / ownership check. Hindari heavy include `signer:true`
+     *   (full user row dengan password, refreshToken, dll) bila caller hanya
+     *   butuh tahu siapa pemilik signature.
+     *
+     * Caller saat ini: `groupSignatureService.updateDraftPosition` &
+     *   `deleteDraft` — mereka hanya cek `signerId === userId`.
+     *
+     * @param {string} id
+     */
+    async findOwnershipById(id) {
+        return this.prisma.signatureGroup.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                signerId: true,
+                documentVersionId: true,
+                status: true,
             },
         });
     }
