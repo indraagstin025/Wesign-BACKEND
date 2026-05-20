@@ -430,6 +430,8 @@ Kalau frontend butuh signature image untuk preview, fetch terpisah `/groups/:id/
 
 ### 🟡 BE-6 · `pdfValidator.isPdfImageOnly` — pdfjs init expensive
 
+✅ **Status: SELESAI** — Commit `0948cbc` (branch `feat/redis-cache-phase-2-misc`). Hash buffer dulu sebelum validate (cheap), cache `pdf:validated:{hash}` TTL 24h setelah validate pass. Re-upload file identik skip 2× pdfjs/pdf-lib parse (~150-300ms).
+
 **Lokasi:** `src/utils/pdfValidator.js:30-58`
 
 ```js
@@ -569,6 +571,8 @@ Lock TTL 30 menit, cron 30 menit → user tidak akan tertahan lebih dari 60 meni
 
 ### 🟡 BE-9 · `userService.getUserProfilePictures` — N× public URL compute per call
 
+✅ **Status: NON-ISSUE (klarifikasi arsitektur)** — Foto profil pakai Supabase `getPublicUrl()` yang adalah string concat (cheap, ~µs), bukan HMAC compute. Tidak ada hot-spot di sini. Yang perlu cache adalah `signedUrlCache` Backblaze yang sudah selesai via Redis P1-2 (commit `a61c3e2`).
+
 **Lokasi:** `src/services/userService.js:128-145`
 
 ```js
@@ -604,6 +608,8 @@ dari doc atau di-mark sebagai resolved/N-A.
 ---
 
 ### 🟡 BE-10 · `socketHandler.join_room` — `fetchSockets()` setiap user join
+
+✅ **Status: SELESAI** — Commit `0948cbc`. Wrap `fetchSockets()` dengan cache `room:users:{documentId}` TTL 5 detik. Burst join (10+ user buka dokumen bersamaan) → 1× cross-cluster pubsub query, 9 cache hit. UI tetap real-time karena `user_joined`/`user_left` event broadcast normal.
 
 **Lokasi:** `src/socket/socketHandler.js:178-200`
 
@@ -697,6 +703,8 @@ async getUserSigningHistory(userId) {
 ---
 
 ### 🟢 BE-12 · `dashboardService` — semua DI parallel tapi tidak di-paginate
+
+✅ **Status: SELESAI (covered by BE-2)** — Commit `ad78bfd`. Cache dashboard summary di key `dashboard:summary:{userId}` TTL 60 detik mencakup over-fetch concern di sini juga (LIMIT 5 already cap di repo, dan cache mengeliminasi ulang query). Pattern over-fetch (20→5) tetap ada tapi cost minim setelah cache.
 
 **Lokasi:** `src/services/dashboardService.js` action items + recent activities
 
@@ -1239,6 +1247,8 @@ if (req.body.signatures && Array.isArray(req.body.signatures)) {
 ---
 
 ### 🟢 BE-22 · `verificationController.search*` di endpoint publik — no rate limit
+
+✅ **Status: SELESAI** — Commit `0948cbc`. `verificationRateLimiter` (30 req/menit per IP) diterapkan ke 3 endpoint public verification. Pair dengan BE-3 cache untuk full mitigation brute force UUID.
 
 **Lokasi:** `src/controllers/signatureController.js:getSignatureVerification, unlockSignatureVerification, verifyUploadedSignature`
 
