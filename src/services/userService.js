@@ -169,9 +169,11 @@ export class UserService {
 
     // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
     // [Redis P1-4] + profile cache (URL picture berubah).
+    // [Redis P3-5] + picture history cache (item baru ditambah).
     await Promise.all([
       invalidateAuthUserCache(userId),
       invalidate(profileCacheKey(userId)),
+      invalidate(`user:pictures:${userId}`),
     ]);
 
     return this.getFullUserProfileData(userId);
@@ -196,9 +198,11 @@ export class UserService {
 
     // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
     // [Redis P1-4] + profile cache (URL picture berubah).
+    // [Redis P3-5] + picture history cache (isActive flag berubah antar items).
     await Promise.all([
       invalidateAuthUserCache(userId),
       invalidate(profileCacheKey(userId)),
+      invalidate(`user:pictures:${userId}`),
     ]);
 
     return this.getFullUserProfileData(userId);
@@ -206,22 +210,33 @@ export class UserService {
 
   /**
    * Mengambil history foto profil dengan URL Public.
+   *
+   * [Redis P3-5] Cache 5 menit di key `user:pictures:{userId}`.
+   *   Picture history rarely changes (upload baru, delete, set active).
+   *   Mutation invalidate via mutation hooks di method
+   *   updateUserProfileWithNewPicture / WithOldPicture / deleteUserProfilePicture.
    */
   async getUserProfilePictures(userId) {
-    const picturesFromDb = await this.userRepository.findAllProfilePictures(userId);
+    return cacheAside(
+      `user:pictures:${userId}`,
+      async () => {
+        const picturesFromDb = await this.userRepository.findAllProfilePictures(userId);
 
-    if (!picturesFromDb || picturesFromDb.length === 0) {
-      return [];
-    }
+        if (!picturesFromDb || picturesFromDb.length === 0) {
+          return [];
+        }
 
-    const picturesWithPublicUrls = picturesFromDb.map((picture) => {
-      return {
-        ...picture,
-        url: this.fileStorage.getPublicUrl(picture.url),
-      };
-    });
+        const picturesWithPublicUrls = picturesFromDb.map((picture) => {
+          return {
+            ...picture,
+            url: this.fileStorage.getPublicUrl(picture.url),
+          };
+        });
 
-    return picturesWithPublicUrls;
+        return picturesWithPublicUrls;
+      },
+      5 * 60, // 5 menit
+    );
   }
 
   /**
@@ -254,7 +269,11 @@ export class UserService {
     await this.userRepository.deletePictureInTransaction(userId, pictureId, picture.isActive);
 
     // [Redis P1-4] Profile cache stale — picture history berubah.
-    await invalidate(profileCacheKey(userId));
+    // [Redis P3-5] Picture list cache stale.
+    await Promise.all([
+      invalidate(profileCacheKey(userId)),
+      invalidate(`user:pictures:${userId}`),
+    ]);
 
     return this.getFullUserProfileData(userId);
   }

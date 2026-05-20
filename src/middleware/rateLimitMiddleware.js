@@ -1,4 +1,31 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { RedisStore } from "rate-limit-redis";
+import { getClient, isReady } from "../lib/cache.js";
+
+/**
+ * [Redis P3-3] Factory untuk Redis store rate-limit yang shared antar
+ *   instance. Bila Redis tidak tersedia (REDIS_URL belum di-set, koneksi
+ *   gagal), return undefined → express-rate-limit fallback ke in-memory store
+ *   (single-instance behavior, sama seperti sebelumnya).
+ *
+ *   Multi-instance impact: tanpa Redis store, rate limit terhitung per-instance.
+ *   Attacker dengan 5 percobaan login lewat 5 instance berbeda = 25 total
+ *   percobaan. Dengan Redis shared, count global per IP/user.
+ *
+ * @param {string} prefix - Namespace key di Redis (mis. `rl:auth:`)
+ * @returns {object|undefined}
+ */
+const _createRedisStore = (prefix) => {
+  // Bila cache module belum ready, pakai default in-memory store.
+  if (!isReady()) return undefined;
+  const client = getClient();
+  if (!client) return undefined;
+
+  return new RedisStore({
+    sendCommand: (...args) => client.sendCommand(args),
+    prefix,
+  });
+};
 
 /**
  * Handler Khusus saat User Terkena Limit
@@ -15,6 +42,8 @@ const rateLimitHandler = (req, res, next, options) => {
 /**
  * Rate Limiter Khusus Untuk Authentication (Login, Register).
  * Membatasi setiap IP Address hanya boleh mencoba 5 kali per 15 Menit.
+ *
+ * [Redis P3-3] Kalau Redis tersedia, count shared antar instance.
  */
 export const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 menit referensi waktu
@@ -23,6 +52,7 @@ export const authRateLimiter = rateLimit({
   standardHeaders: true, // Return X-RateLimit-* headers di Response
   legacyHeaders: false, // Disable X-RateLimit-* headers lama
   handler: rateLimitHandler,
+  store: _createRedisStore("rl:auth:"),
 });
 
 /**
@@ -41,6 +71,7 @@ export const documentUploadRateLimiter = rateLimit({
   // fallback ke IP. Mencegah bypass via rotasi IP / proxy pool untuk endpoint
   // yang sudah ber-auth. Endpoint upload dokumen selalu di-protect authMiddleware.
   keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
+  store: _createRedisStore("rl:docupload:"),
 });
 
 /**
@@ -56,6 +87,7 @@ export const packageUploadRateLimiter = rateLimit({
   legacyHeaders: false,
   handler: rateLimitHandler,
   keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
+  store: _createRedisStore("rl:pkgupload:"),
 });
 
 /**
@@ -76,6 +108,7 @@ export const refreshTokenRateLimiter = rateLimit({
   // dev-only sebaiknya dilakukan di tooling test (mock limiter), bukan
   // di-bake ke binary production.
   handler: rateLimitHandler,
+  store: _createRedisStore("rl:refresh:"),
 });
 
 /**
@@ -100,4 +133,5 @@ export const verificationRateLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => ipKeyGenerator(req.ip),
   handler: rateLimitHandler,
+  store: _createRedisStore("rl:verify:"),
 });

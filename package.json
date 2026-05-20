@@ -47,6 +47,7 @@
     "pdfjs-dist": "^4.6.82",
     "pg": "^8.16.3",
     "qrcode": "^1.5.4",
+    "rate-limit-redis": "^4.3.1",
     "redis": "^5.10.0",
     "sanitize": "^2.1.2",
     "sanitize-filename": "^1.6.3",
