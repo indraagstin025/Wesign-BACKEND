@@ -9,6 +9,29 @@ import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { Hasher } from "../../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
+import { cacheAside, invalidatePattern } from "../../lib/cache.js";
+
+/**
+ * [Redis P2-2] Cache key + TTL untuk paginated package list.
+ *
+ * Pattern: `pkgs:list:{userId}:p{page}:l{limit}:f{filterHash}`
+ * - filterHash = MD5 8 char dari `JSON.stringify({ status, search })`
+ * - TTL 60 detik. Mutation (create/update/delete/sign/restore) invalidate
+ *   seluruh `pkgs:list:{userId}:*`.
+ */
+const PKGS_LIST_CACHE_TTL_SECONDS = 60;
+
+const _hashPkgFilters = (filters) =>
+  crypto
+    .createHash("md5")
+    .update(JSON.stringify(filters))
+    .digest("hex")
+    .slice(0, 8);
+
+const _pkgsListCacheKey = (userId, page, limit, filters) =>
+  `pkgs:list:${userId}:p${page}:l${limit}:f${_hashPkgFilters(filters)}`;
+
+const _pkgsListInvalidationPattern = (userId) => `pkgs:list:${userId}:*`;
 
 const DEFAULT_UPLOAD_CONCURRENCY = 4;
 
@@ -139,12 +162,17 @@ export class PackageUseCases {
 
     if (docVersionIds.length === 0) throw CommonError.BadRequest("Daftar dokumen tidak boleh kosong.");
 
-    return await this.packageRepository.createPackageWithDocuments(
+    const pkg = await this.packageRepository.createPackageWithDocuments(
       userId,
       title || "Paket Baru",
       label || "General",
       docVersionIds
     );
+
+    // [Redis P2-2] Paket baru → list cache stale.
+    await this._invalidatePkgsListCache(userId);
+
+    return pkg;
   }
 
   /**
@@ -263,6 +291,9 @@ export class PackageUseCases {
 
     const status = failed.length === 0 ? "success" : "partial_success";
 
+    // [Redis P2-2] Paket multi-upload baru → list cache stale.
+    await this._invalidatePkgsListCache(userId);
+
     return {
       package: pkg,
       uploaded,
@@ -280,22 +311,50 @@ export class PackageUseCases {
    * Mengambil semua paket milik seorang user dengan server-side pagination.
    * @param {string} userId
    * @param {object} options - { page, limit, status, search }
+   *
+   * [Redis P2-2] Cache 60 detik. Invalidate di create/update/delete/sign/restore.
    */
   async getAllPackages(userId, { page = 1, limit = 5, status = null, search = null } = {}) {
-    const result = await this.packageRepository.findAllPackages(userId, { page, limit, status, search });
-    return {
-      data: result.data.map(pkg => ({
-        id: pkg.id,
-        title: pkg.title,
-        label: pkg.label,
-        status: pkg.status,
-        createdAt: pkg.createdAt,
-        documentCount: pkg.documentCount,
-        signedCount: pkg.signedCount,
-        previewDoc: pkg.previewDoc,
-      })),
-      meta: result.meta,
-    };
+    return cacheAside(
+      _pkgsListCacheKey(userId, page, limit, { status, search }),
+      async () => {
+        const result = await this.packageRepository.findAllPackages(userId, { page, limit, status, search });
+        return {
+          data: result.data.map(pkg => ({
+            id: pkg.id,
+            title: pkg.title,
+            label: pkg.label,
+            status: pkg.status,
+            createdAt: pkg.createdAt,
+            documentCount: pkg.documentCount,
+            signedCount: pkg.signedCount,
+            previewDoc: pkg.previewDoc,
+          })),
+          meta: result.meta,
+        };
+      },
+      PKGS_LIST_CACHE_TTL_SECONDS,
+    );
+  }
+
+  /**
+   * @private
+   * [Redis P2-2] Helper invalidate seluruh paginated cache milik user.
+   */
+  async _invalidatePkgsListCache(userId) {
+    if (!userId) return;
+    await invalidatePattern(_pkgsListInvalidationPattern(userId));
+  }
+
+  /**
+   * @private
+   * [Redis P2-1/2] Cross-invalidate docs:list saat package mutation affect
+   *   dokumen turunan (PackageItem). Pakai pattern langsung supaya tidak
+   *   tergantung circular import dari DocumentUseCases.
+   */
+  async _invalidateDocsListCacheForUser(userId) {
+    if (!userId) return;
+    await invalidatePattern(`docs:list:${userId}:*`);
   }
 
   /**
@@ -376,6 +435,9 @@ export class PackageUseCases {
     if (this.auditService) {
       await this.auditService.log("SIGN_PACKAGE", userId, packageId, "Menandatangani paket dokumen secara bulk.", req);
     }
+
+    // [Redis P2-2] Status paket berubah → list cache stale (filter `status` affected).
+    await this._invalidatePkgsListCache(userId);
 
     return { packageId, status, ...results };
   }
@@ -467,7 +529,12 @@ export class PackageUseCases {
    */
   async updatePackage(packageId, userId, data) {
     await this.getPackageDetails(packageId, userId);
-    return await this.packageRepository.updatePackage(packageId, data);
+    const updated = await this.packageRepository.updatePackage(packageId, data);
+
+    // [Redis P2-2] Title/label change → list cache stale.
+    await this._invalidatePkgsListCache(userId);
+
+    return updated;
   }
 
   /**
@@ -512,6 +579,13 @@ export class PackageUseCases {
     if (this.auditService) {
       await this.auditService.log("DELETE_PACKAGE", userId, packageId, "Menghapus paket (soft delete).");
     }
+
+    // [Redis P2-2] Paket dihapus + dokumen turunan juga affect docs list.
+    await Promise.all([
+      this._invalidatePkgsListCache(userId),
+      this._invalidateDocsListCacheForUser(userId),
+    ]);
+
     return true;
   }
 
@@ -537,6 +611,14 @@ export class PackageUseCases {
       throw CommonError.Forbidden("Anda hanya bisa me-restore paket milik sendiri.");
     }
 
-    return this.packageRepository.restorePackage(packageId);
+    const restored = await this.packageRepository.restorePackage(packageId);
+
+    // [Redis P2-2] Paket kembali → list cache stale (dokumen turunan juga).
+    await Promise.all([
+      this._invalidatePkgsListCache(userId),
+      this._invalidateDocsListCacheForUser(userId),
+    ]);
+
+    return restored;
   }
 }
