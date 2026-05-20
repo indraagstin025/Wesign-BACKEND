@@ -192,6 +192,8 @@ function getP12Buffer() {
 
 ### 🔴 BE-2 · `dashboardService.getDashboardSummary` — 8 query parallel tanpa cache
 
+✅ **Status: SELESAI** — Commit `ad78bfd` (branch `feat/redis-cache-phase-1-hot-endpoints`). Pakai `cacheAside` dengan key `dashboard:summary:{userId}` TTL 60 detik. Extract `_buildDashboardSummary` helper. Helper `invalidateDashboardCache` exposed untuk mutation hooks future.
+
 **Lokasi:** `src/services/dashboardService.js:34-39`
 
 ```js
@@ -249,6 +251,10 @@ async getDashboardSummary(userId) {
 ---
 
 ### 🔴 BE-3 · `verificationService.search*` — 3× retry sequential per request
+
+✅ **Status: SELESAI (Tier A)** — Commit `ad78bfd`. Cache `signatureId -> type` di key `sig:type:{id}` TTL 1 jam. 3 method (`searchVerificationDetails`, `searchUnlock`, `searchVerifyFile`) cek cache dulu — hit = skip 2/3 round-trip DB. Cache miss → discovery normal lalu set cache. Cache stale (signature deleted) → fall through ke discovery.
+
+⚠️ **Tier B (rate limiting per IP) belum dikerjakan** — masih bisa di-abuse via UUID acak. Ditunda ke PR rate limit terpisah (lihat BE-22).
 
 **Lokasi:** `src/services/verificationService.js:179-217`
 
@@ -873,6 +879,11 @@ import prisma from "../config/prismaClient.js";  // Pakai shared instance
 ---
 
 ### 🟡 BE-15 · `authMiddleware` — `prisma.user.findUnique` setiap request authenticated
+
+✅ **Status: SELESAI** — Commit `ad78bfd`. `cacheAside` dengan key `auth:user:{userId}` TTL 5 menit. Helper `invalidateAuthUserCache(userId)` exported, dipanggil saat user data berubah:
+- `userService.updateUserProfile` / `WithNewPicture` / `WithOldPicture`
+- `adminService.updateUser` / `deleteUser` (status change langsung effective)
+- `authService.logoutUser` (best-effort, paralel dengan invalidate CSRF user tokens)
 
 **Lokasi:** `src/middleware/authMiddleware.js:31-42`
 
@@ -1622,11 +1633,11 @@ async setDefault(id, userId, type) {
 
 ### 🟢 Yang Sudah Documented di redis-caching-strategy.md
 
-Phase 1 (4 item, ~3-4 jam) — **2 dari 4 sudah selesai**:
-- ✅ `signedUrlCache` Map → Redis (commit `a61c3e2`, branch `feat/redis-cache-phase-1-multi-instance`)
-- ✅ CSRF token Map → Redis (commit `a61c3e2`, branch `feat/redis-cache-phase-1-multi-instance`)
+Phase 1 (4 item, ~3-4 jam) — **3 dari 4 sudah selesai**:
+- ✅ `signedUrlCache` Map → Redis (commit `a61c3e2`)
+- ✅ CSRF token Map → Redis (commit `a61c3e2`)
+- ✅ User cache di authMiddleware (BE-15, commit `ad78bfd`)
 - ⏳ User profile + quota cache (PR #4 — belum dikerjakan)
-- ⏳ User cache di authMiddleware (BE-15, PR #3 — belum dikerjakan)
 
 Phase 2 (5 item, ~5-6 jam):
 - Document/Package list pagination cache
