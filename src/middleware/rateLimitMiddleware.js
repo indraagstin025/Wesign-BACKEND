@@ -77,3 +77,27 @@ export const refreshTokenRateLimiter = rateLimit({
   // di-bake ke binary production.
   handler: rateLimitHandler,
 });
+
+/**
+ * [BE-22] Rate Limiter Untuk Endpoint Verifikasi Publik (QR scan, PIN unlock,
+ *   file hash check). Endpoint publik (tanpa auth) yang potensial di-abuse
+ *   via UUID acak — setiap miss = 3× DB query worst case (BE-3 discovery
+ *   mode). BE-3 cache sudah skip 2/3 round-trip pada repeat verify, tapi
+ *   first-time miss tetap mahal — perlu rate limit per IP supaya brute force
+ *   UUID tidak membanjiri DB.
+ *
+ *   30 req/menit = ~1 verify per 2 detik. User normal yang scan QR + unlock
+ *   PIN + verify file dalam 1 sesi = ~3-5 request, jauh di bawah limit.
+ *   Attacker yang spam UUID acak akan ter-blok.
+ *
+ *   Pakai `ipKeyGenerator` karena endpoint publik, tidak ada `req.user`.
+ */
+export const verificationRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 menit
+  max: 30, // 30 req/menit per IP
+  message: "Terlalu banyak permintaan verifikasi. Tunggu sebentar lalu coba lagi.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip),
+  handler: rateLimitHandler,
+});
