@@ -50,17 +50,26 @@ export class PrismaSignatureAssetRepository {
     }
   }
 
+  /**
+   * Set asset sebagai default. Atomic — bila gagal di tengah, semua isDefault
+   *   tetap konsisten (tidak ada state "semua false" yang stuck).
+   *
+   * [BE-28] Sebelumnya 2 query sequential di luar transaksi. Risk: kalau
+   *   `update` ke-2 gagal (network glitch, deadlock), state DB inconsistent —
+   *   semua isDefault sudah false dari `updateMany`, tapi tidak ada yang true
+   *   lagi. Sekarang `$transaction` rollback otomatis bila ada error di tengah.
+   */
   async setDefault(id, userId, type) {
     try {
-      // Un-set semua default untuk tipe ini
-      await this.prisma.signatureAsset.updateMany({
-        where: { userId, type, isDefault: true },
-        data: { isDefault: false },
-      });
-      // Set yang baru sebagai default
-      return await this.prisma.signatureAsset.update({
-        where: { id },
-        data: { isDefault: true },
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.signatureAsset.updateMany({
+          where: { userId, type, isDefault: true },
+          data: { isDefault: false },
+        });
+        return await tx.signatureAsset.update({
+          where: { id },
+          data: { isDefault: true },
+        });
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal set default: ${err.message}`);
