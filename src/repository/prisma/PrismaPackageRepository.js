@@ -153,13 +153,34 @@ export class PrismaPackageRepository extends PackageRepository {
       }
 
       // Step 2: Fetch data lengkap (tanpa OR clause — langsung by PK, jauh lebih cepat)
+      // [BE-16] `signatures: true` sebelumnya = full row termasuk
+      //   `signatureImageUrl` base64 (bisa ratusan KB per signature). Backend
+      //   cuma butuh `id` (untuk cleanup retry di signPackage `partial_failure`)
+      //   dan `signerId` (untuk access guard discovery). Frontend tidak consume
+      //   `signatures` di response detail paket — drop signatureImageUrl saving
+      //   ratusan KB per response.
       return await this.prisma.signingPackage.findUnique({
         where: { id: packageId },
         include: {
           documents: {
             orderBy: { order: "asc" },
             include: {
-              signatures: true,
+              signatures: {
+                select: {
+                  id: true,
+                  signerId: true,
+                  pageNumber: true,
+                  positionX: true,
+                  positionY: true,
+                  width: true,
+                  height: true,
+                  method: true,
+                  category: true,
+                  createdAt: true,
+                  // BUKAN: signatureImageUrl (base64), accessCode (sensitive),
+                  //         metadata, ipAddress, userAgent — tidak dipakai consumer
+                },
+              },
               docVersion: {
                 include: {
                   document: { select: { id: true, title: true } },

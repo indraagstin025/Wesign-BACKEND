@@ -20,8 +20,8 @@ export const createHistoryController = (historyService) => {
      *    - Package signing (package documents)
      * 3. Aggregate data dari multiple sources
      * 4. Sort berdasarkan timestamp (terbaru first)
-     * 5. Return history array dengan activity details
-     * @route GET /api/history
+     * 5. [BE-20] Optional pagination via ?page=X&limit=Y
+     * @route GET /api/history?page=1&limit=50
      * @access Private - Require cookie authentication
      * @security cookieAuth: []
      * @returns {200} Riwayat aktivitas tanda tangan user
@@ -31,11 +31,29 @@ export const createHistoryController = (historyService) => {
     getMyHistory: asyncHandler(async (req, res, next) => {
       const userId = req.user?.id;
 
-      const historyData = await historyService.getUserSigningHistory(userId);
+      // [BE-20] Forward optional pagination ke service. Kalau frontend tidak
+      // pass query, service kembali ke mode lama (return array tanpa meta).
+      const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+      const result = hasPagination
+        ? await historyService.getUserSigningHistory(userId, {
+            page: req.query.page,
+            limit: req.query.limit,
+          })
+        : await historyService.getUserSigningHistory(userId);
+
+      // Mode lama (no pagination): return array langsung
+      // Mode baru: return object { data, meta }
+      if (Array.isArray(result)) {
+        return res.status(200).json({
+          status: "success",
+          data: result,
+        });
+      }
 
       return res.status(200).json({
         status: "success",
-        data: historyData,
+        data: result.data,
+        meta: result.meta,
       });
     }),
   };

@@ -41,6 +41,12 @@ export class UserService {
 
   /**
    * Update data teks user (Tanpa ganti foto).
+   *
+   * [BE-19] Sebelumnya: `await update()` (write) + `return this.getMyProfile()`
+   *   (read DB lagi) = 2 DB query per profile update.
+   *   Sekarang: pakai hasil return dari `userRepository.update()` yang sudah
+   *   include semua field profile (lihat select di PrismaUserRepository.update).
+   *   = 1 DB query saja, hemat 1 round-trip per profile update.
    */
   async updateUserProfile(userId, profileData) {
     const allowedUpdates = {};
@@ -50,12 +56,13 @@ export class UserService {
     if (profileData.address !== undefined) allowedUpdates.address = profileData.address;
 
     if (Object.keys(allowedUpdates).length === 0) {
+      // Tidak ada perubahan, return profile saat ini
       return this.getMyProfile(userId);
     }
 
-    await this.userRepository.update(userId, allowedUpdates);
-
-    return this.getMyProfile(userId);
+    // [BE-19] update() di repo sudah return field lengkap via select.
+    // Tidak perlu re-fetch via getMyProfile().
+    return await this.userRepository.update(userId, allowedUpdates);
   }
 
   /**
@@ -141,6 +148,17 @@ export class UserService {
 
   /**
    * Menghapus foto profil dari storage dan database.
+   *
+   * [BE-24] Sebelumnya `deleteProfilePicture` (deleteMany non-transactional).
+   *   Race risk: kalau guard `CannotDeleteActivePicture` di-bypass (race window
+   *   antara cek isActive di service dengan deleteMany di repo), bisa state
+   *   inkonsisten — picture row hilang tapi `user.profilePictureUrl` masih
+   *   reference ID yang sudah deleted.
+   *
+   *   Sekarang pakai `deletePictureInTransaction` yang atomic:
+   *   - Hapus picture row
+   *   - Bila isActive (defense-in-depth, walau guard di atas seharusnya cegah),
+   *     clear user.profilePictureUrl ke null dalam transaksi yang sama
    */
   async deleteUserProfilePicture(userId, pictureId) {
     const picture = await this.userRepository.findProfilePictureById(userId, pictureId);
@@ -151,9 +169,11 @@ export class UserService {
       throw UserError.CannotDeleteActivePicture();
     }
 
+    // Hapus dari storage dulu (kalau gagal, DB masih konsisten)
     await this.fileStorage.deleteFile(picture.url);
 
-    await this.userRepository.deleteProfilePicture(userId, pictureId);
+    // [BE-24] Atomic delete + (kalau perlu) clear profilePictureUrl di user
+    await this.userRepository.deletePictureInTransaction(userId, pictureId, picture.isActive);
 
     return this.getFullUserProfileData(userId);
   }

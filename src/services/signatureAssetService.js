@@ -1,26 +1,36 @@
 import crypto from 'crypto';
 import CommonError from '../errors/CommonError.js';
+import { cacheAside, invalidate } from '../lib/cache.js';
 
 /**
  * Cache signed URL untuk mengurangi cost regenerasi presigned URL setiap GET assets.
- * Key: storageKey. Value: { url, expiresAt }.
  *
  * [H-7] Sebelumnya `getAssets` regenerate signed URL untuk semua asset di setiap
  * request — untuk user dengan 30+ asset, itu 30+ HMAC computations per request.
- * Cache 24 jam (storage URL TTL = 7 hari, jadi cache 24h selalu valid).
+ *
+ * [Redis P1-2] Sebelumnya pakai in-memory `Map` (single-instance only).
+ * Sekarang pakai Redis cacheAside helper:
+ * - Multi-instance: signed URL yang di-generate instance A bisa dipakai
+ *   instance B (hemat HMAC compute lintas-cluster)
+ * - Auto-expire via Redis TTL (tidak perlu manual cleanup)
+ * - Graceful fallback: kalau Redis down, fn() langsung di-call tanpa cache
+ *
+ * Cache TTL 24 jam (storage URL TTL = 7 hari, jadi cache 24h selalu valid
+ * — tidak akan return URL yang sudah expired).
+ *
+ * Key pattern: `signurl:asset:{storageKey}`
  */
 const SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 hari (sama dengan upload)
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 jam — refresh sebelum URL expire
-const signedUrlCache = new Map();
+const CACHE_TTL_SECONDS = 24 * 60 * 60; // 24 jam
+
+const cacheKeyForAsset = (storageKey) => `signurl:asset:${storageKey}`;
 
 const getCachedSignedUrl = async (fileStorage, storageKey) => {
-  const cached = signedUrlCache.get(storageKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.url;
-  }
-  const url = await fileStorage.getSignedUrl(storageKey, SIGNED_URL_TTL_SECONDS);
-  signedUrlCache.set(storageKey, { url, expiresAt: Date.now() + CACHE_TTL_MS });
-  return url;
+  return cacheAside(
+    cacheKeyForAsset(storageKey),
+    () => fileStorage.getSignedUrl(storageKey, SIGNED_URL_TTL_SECONDS),
+    CACHE_TTL_SECONDS
+  );
 };
 
 /**
@@ -141,8 +151,9 @@ export class SignatureAssetService {
       console.warn(`[SignatureAssetService] Gagal hapus file dari storage: ${err.message}`);
     }
 
-    // [H-7] Invalidate cache entry — file sudah hilang, jangan return URL stale.
-    signedUrlCache.delete(asset.storageKey);
+    // [H-7][Redis P1-2] Invalidate cache entry — file sudah hilang,
+    // jangan return URL stale.
+    await invalidate(cacheKeyForAsset(asset.storageKey));
 
     // Hapus dari DB
     await this.repo.delete(assetId);

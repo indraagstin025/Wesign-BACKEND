@@ -28,15 +28,22 @@ export class HistoryService {
    * 2. Hasil dari tiap tipe tanda tangan kemudian diformat ke struktur data seragam.
    * 3. Semua hasil digabung menjadi satu array.
    * 4. Data diurutkan berdasarkan tanggal terbaru.
+   * 5. [BE-20] Bila `page` & `limit` diberikan, slice ke page yang diminta.
+   *    Ini memo: data tetap di-load semua (3× query) lalu sort+slice di
+   *    Node.js memory. Untuk full pagination DB-side, perlu rewrite ke
+   *    raw query `UNION ALL` dengan `ORDER BY signedAt LIMIT` (lebih
+   *    kompleks, planning di iterasi berikutnya saat user-base besar).
    *
    * @async
    * @param {string} userId ID user yang ingin diambil histori tanda tangannya.
-   * @returns {Promise<Array<Object>>} Daftar aktivitas tanda tangan dalam urutan terbaru → terlama.
-   *
-   * @example
-   * const history = await historyService.getUserSigningHistory("USER123");
+   * @param {object} [options]
+   * @param {number} [options.page=1]
+   * @param {number} [options.limit=50]
+   * @returns {Promise<{data: Array<Object>, meta?: {total, page, limit, totalPages}}>}
+   *   Untuk back-compat: bila `page` tidak diberikan (call lama), return
+   *   array langsung (tanpa wrap). Bila ada `page`, return `{ data, meta }`.
    */
-  async getUserSigningHistory(userId) {
+  async getUserSigningHistory(userId, { page, limit } = {}) {
     const [personalSigs, groupSigs, packageSigs] = await Promise.all([this.historyRepository.findPersonalSignatures(userId), this.historyRepository.findGroupSignatures(userId), this.historyRepository.findPackageSignatures(userId)]);
 
     const formattedPersonal = personalSigs.map((sig) => ({
@@ -66,6 +73,27 @@ export class HistoryService {
     const allHistory = [...formattedPersonal, ...formattedGroup, ...formattedPackage];
     allHistory.sort((a, b) => new Date(b.signedAt) - new Date(a.signedAt));
 
-    return allHistory;
+    // [BE-20] Pagination opsional — back-compat: kalau caller tidak pass
+    // `page`, return array langsung (mode lama). Caller baru pass page+limit
+    // dapat object `{ data, meta }`.
+    if (page === undefined && limit === undefined) {
+      return allHistory;
+    }
+
+    const safePage = Math.max(1, parseInt(page) || 1);
+    const safeLimit = Math.min(200, Math.max(1, parseInt(limit) || 50));
+    const total = allHistory.length;
+    const start = (safePage - 1) * safeLimit;
+    const data = allHistory.slice(start, start + safeLimit);
+
+    return {
+      data,
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+    };
   }
 }

@@ -50,8 +50,38 @@ export class PrismaGroupRepository extends GroupRepository {
    * @param {number} groupId - ID grup (INT).
    * @returns {Promise<object|null>} Objek grup detail atau null jika tidak ditemukan.
    */
-  async findById(groupId) {
+  /**
+   * @param {number} groupId - ID grup (INT).
+   * @param {object} [options]
+   * @param {boolean} [options.includeSignatureImages=false] - Bila true, fetch
+   *   field `signatureImageUrl` (base64) dari signatureGroup untuk render
+   *   preview di signing page. Default false untuk hemat payload — endpoint
+   *   list/detail biasa tidak butuh ini.
+   * @returns {Promise<object|null>} Objek grup detail atau null jika tidak ditemukan.
+   */
+  async findById(groupId, { includeSignatureImages = false } = {}) {
     try {
+      // [BE-5] Conditional include `signatureGroup` — bila signing page butuh
+      // image untuk render, pakai full include. Selain itu cuma metadata
+      // ringan (id, status, signedAt) supaya response tidak load base64 image
+      // ratusan KB per signature.
+      const signatureGroupInclude = includeSignatureImages
+        ? true
+        : {
+            select: {
+              id: true,
+              status: true,
+              signedAt: true,
+              userId: true,
+              pageNumber: true,
+              positionX: true,
+              positionY: true,
+              width: true,
+              height: true,
+              method: true,
+            },
+          };
+
       const result = await this.prisma.group.findUnique({
         where: { id: groupId },
         include: {
@@ -87,7 +117,7 @@ export class PrismaGroupRepository extends GroupRepository {
               signerRequests: {
                 include: {
                   user: { select: { id: true, name: true, profilePictureUrl: true } },
-                  signatureGroup: true,
+                  signatureGroup: signatureGroupInclude,
                 },
               },
             },
@@ -135,10 +165,12 @@ export class PrismaGroupRepository extends GroupRepository {
   /**
    * Mengambil dokumen grup dengan server-side pagination.
    * @param {number} groupId
-   * @param {object} options - { page, limit, search, status }
+   * @param {object} options - { page, limit, search, status, sortBy, includeSignatureImages }
+   * @param {boolean} [options.includeSignatureImages=false] - [BE-5] Default false
+   *   — endpoint list dokumen tidak perlu base64 signature image.
    * @returns {{ data, meta: { total, page, limit, totalPages } }}
    */
-  async findDocumentsByGroupId(groupId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest' } = {}) {
+  async findDocumentsByGroupId(groupId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest', includeSignatureImages = false } = {}) {
     try {
       const skip = (page - 1) * limit;
 
@@ -159,6 +191,24 @@ export class PrismaGroupRepository extends GroupRepository {
         signers: { signerRequests: { _count: "desc" } },
       }[sortBy] || { createdAt: "desc" };
 
+      // [BE-5] Conditional include — sama dengan findById di atas.
+      const signatureGroupInclude = includeSignatureImages
+        ? true
+        : {
+            select: {
+              id: true,
+              status: true,
+              signedAt: true,
+              userId: true,
+              pageNumber: true,
+              positionX: true,
+              positionY: true,
+              width: true,
+              height: true,
+              method: true,
+            },
+          };
+
       const [data, total] = await this.prisma.$transaction([
         this.prisma.document.findMany({
           where,
@@ -171,7 +221,7 @@ export class PrismaGroupRepository extends GroupRepository {
             signerRequests: {
               include: {
                 user: { select: { id: true, name: true, profilePictureUrl: true } },
-                signatureGroup: true,
+                signatureGroup: signatureGroupInclude,
               },
             },
           },
