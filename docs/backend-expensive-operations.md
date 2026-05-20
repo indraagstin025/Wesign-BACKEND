@@ -669,6 +669,8 @@ async function getRoomUsers(roomId) {
 
 ### 🟢 BE-11 · `historyService.getUserSigningHistory` — 3× query no cache, no pagination
 
+✅ **Status: SELESAI** — Commit `8a3e048` (branch `fix/be-final-cleanup`). `cacheAside` `history:user:{userId}` TTL 60 detik untuk full sorted array. Page navigation slice di-memory dari cached array (1 entry per user, hemat Redis). Helper `invalidateUserHistoryCache` untuk immediate effect. Pair dengan BE-20 pagination.
+
 **Lokasi:** `src/services/historyService.js:39-66`
 
 ```js
@@ -1026,6 +1028,10 @@ async getPackageDetails(packageId, userId) {
 ---
 
 ### 🟢 BE-17 · `PrismaSignatureRepository.findById` — full include relasi padahal banyak field tidak dipakai
+
+✅ **Status: SELESAI** — Commit `8a3e048`. Audit caller selesai:
+- `PrismaSignatureRepository.findById` (heavy): tidak ada caller — sudah di-bypass via `findByIdForVerification` (light) di verificationService. Heavy variant tetap di-keep untuk emergency/debug use.
+- `PrismaGroupSignatureRepository.findById` (heavy): 2 caller di `groupSignatureService.updateDraftPosition` & `deleteDraft` di-replace ke `findOwnershipById` (light, hanya select `{id, signerId, documentVersionId, status}`).
 
 **Lokasi:** `src/repository/prisma/PrismaSignatureRepository.js:findById`
 
