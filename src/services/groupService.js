@@ -2,6 +2,42 @@ import crypto from "crypto";
 import GroupError from "../errors/GroupError.js";
 import CommonError from "../errors/CommonError.js";
 import { USER_QUOTAS } from "../config/constants.js";
+import { cacheAside, invalidate, invalidatePattern } from "../lib/cache.js";
+
+/**
+ * [Redis P3-1] Group cache.
+ *
+ * Group data adalah read-heavy + cross-user shared:
+ * - Summary endpoint dipanggil di banyak halaman (sidebar, breadcrumb, header)
+ * - Members list dipanggil di setiap GroupDetail page
+ * - 5 user dari same group navigate bersamaan = 5× query identik tanpa cache
+ *
+ * Cache strategi:
+ * - `group:{groupId}:summary` TTL 3 menit — metadata + counts (rare change)
+ * - `group:{groupId}:members:p{page}:l{limit}:f{filterHash}` TTL 60 detik —
+ *   pagination + search filter
+ *
+ * Mutation invalidate seluruh `group:{groupId}:*` via SCAN pattern.
+ *
+ * Untuk getAllUserGroups, key per-user `groups:user:{userId}:list` TTL 60 detik.
+ */
+const GROUP_SUMMARY_TTL_SECONDS = 3 * 60;
+const GROUP_MEMBERS_TTL_SECONDS = 60;
+const GROUPS_USER_LIST_TTL_SECONDS = 60;
+
+const _hashGroupFilters = (filters) =>
+  crypto
+    .createHash("md5")
+    .update(JSON.stringify(filters))
+    .digest("hex")
+    .slice(0, 8);
+
+const _groupSummaryKey = (groupId) => `group:${groupId}:summary`;
+const _groupMembersKey = (groupId, page, limit, filters) =>
+  `group:${groupId}:members:p${page}:l${limit}:f${_hashGroupFilters(filters)}`;
+const _groupAllKeysPattern = (groupId) => `group:${groupId}:*`;
+const _groupsUserListKey = (userId) => `groups:user:${userId}:list`;
+const _groupsUserListPattern = () => `groups:user:*:list`;
 
 /**
  * Service class for handling business logic related to Groups, Members, and Invitations.
@@ -37,7 +73,12 @@ export class GroupService {
       throw CommonError.Forbidden("Batas jumlah grup tercapai.");
     }
 
-    return await this.groupRepository.createWithAdmin(adminId, name);
+    const group = await this.groupRepository.createWithAdmin(adminId, name);
+
+    // [Redis P3-1] User group list stale (grup baru muncul untuk admin).
+    await this._invalidateGroupsListCache();
+
+    return group;
   }
 
   /**
@@ -62,6 +103,10 @@ export class GroupService {
    * vs ~50-200KB untuk `getGroupById`. Cocok untuk page header,
    * breadcrumb, sidebar, atau pre-load saat user klik sebelum buka full detail.
    *
+   * [Redis P3-1] Cache 3 menit di key `group:{groupId}:summary` — group
+   *   metadata jarang berubah; cross-user shared (5 user same group fetch
+   *   bersamaan = 1 DB query, 4 cache hit).
+   *
    * @param {number} groupId
    * @param {string} userId
    * @returns {Promise<object>}
@@ -70,22 +115,35 @@ export class GroupService {
     const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
-    const group = await this.groupRepository.findSummaryById(groupId);
-    if (!group) throw GroupError.NotFound(groupId);
+    const summary = await cacheAside(
+      _groupSummaryKey(groupId),
+      async () => {
+        const group = await this.groupRepository.findSummaryById(groupId);
+        if (!group) throw GroupError.NotFound(groupId);
 
-    // Flatten _count → top-level untuk konsistensi dengan getAllUserGroups
-    const { _count, ...rest } = group;
+        // Flatten _count → top-level untuk konsistensi dengan getAllUserGroups
+        const { _count, ...rest } = group;
+        return {
+          ...rest,
+          members_count: _count?.members || 0,
+          docs_count: _count?.documents || 0,
+        };
+      },
+      GROUP_SUMMARY_TTL_SECONDS,
+    );
+
+    // viewerRole tidak di-cache — per-user, tergantung membership context
     return {
-      ...rest,
-      members_count: _count?.members || 0,
-      docs_count: _count?.documents || 0,
-      // viewerRole untuk UI (admin button visibility, dll)
+      ...summary,
       viewerRole: member.role,
     };
   }
 
   /**
    * [BE-4] Mengambil anggota grup dengan pagination.
+   *
+   * [Redis P3-1] Cache per-page TTL 60 detik. Mutation member (invitation
+   *   accept, kick) invalidate seluruh `group:{groupId}:*`.
    *
    * @param {number} groupId
    * @param {string} userId
@@ -95,7 +153,32 @@ export class GroupService {
     const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
-    return this.groupMemberRepository.findMembersByGroupId(groupId, { page, limit, search });
+    return cacheAside(
+      _groupMembersKey(groupId, page, limit, { search }),
+      () => this.groupMemberRepository.findMembersByGroupId(groupId, { page, limit, search }),
+      GROUP_MEMBERS_TTL_SECONDS,
+    );
+  }
+
+  /**
+   * @private
+   * [Redis P3-1] Invalidate semua cache untuk grup tertentu.
+   *   Dipanggil saat ada perubahan member/metadata grup.
+   */
+  async _invalidateGroupCache(groupId) {
+    if (!groupId) return;
+    await invalidatePattern(_groupAllKeysPattern(groupId));
+  }
+
+  /**
+   * @private
+   * [Redis P3-1] Invalidate cache list grup user. Saat member ditambah/keluar,
+   *   list grup yang user lihat juga berubah (member count bertambah/berkurang
+   *   di entry mereka). Pakai broad pattern `groups:user:*:list` karena kita
+   *   tidak tahu siapa saja member yang affected (selain insert/remove user).
+   */
+  async _invalidateGroupsListCache() {
+    await invalidatePattern(_groupsUserListPattern());
   }
 
   /**
@@ -163,6 +246,12 @@ export class GroupService {
       });
     }
 
+    // [Redis P3-1] Member baru → group cache + user list stale (member count change).
+    await Promise.all([
+      this._invalidateGroupCache(invitation.groupId),
+      this._invalidateGroupsListCache(),
+    ]);
+
     return newMember;
   }
 
@@ -197,6 +286,12 @@ export class GroupService {
         message: `${target.user?.name || "Anggota"} dikeluarkan.`,
       });
     }
+
+    // [Redis P3-1] Member kick → group cache + user list stale.
+    await Promise.all([
+      this._invalidateGroupCache(groupId),
+      this._invalidateGroupsListCache(),
+    ]);
   }
 
   /**
@@ -216,6 +311,12 @@ export class GroupService {
       });
     }
 
+    // [Redis P3-1] Nama berubah → summary stale + user list (nama group ada di list).
+    await Promise.all([
+      this._invalidateGroupCache(groupId),
+      this._invalidateGroupsListCache(),
+    ]);
+
     return updatedGroup;
   }
 
@@ -227,25 +328,41 @@ export class GroupService {
     if (!group) throw GroupError.NotFound();
     if (group.adminId !== userId) throw GroupError.UnauthorizedAccess("Hanya pemilik utama yang bisa menghapus grup.");
     await this.groupRepository.deleteById(groupId);
+
+    // [Redis P3-1] Group hilang → semua cache untuk grup + list stale.
+    await Promise.all([
+      this._invalidateGroupCache(groupId),
+      this._invalidateGroupsListCache(),
+    ]);
   }
 
   /**
    * Retrieves all groups for a user.
+   *
+   * [Redis P3-1] Cache `groups:user:{userId}:list` TTL 60 detik. Mutation
+   *   yang affect membership (createGroup, deleteGroup, acceptInvitation,
+   *   removeMember) invalidate broad `groups:user:*:list`.
    */
   async getAllUserGroups(userId) {
-    const memberships = await this.groupMemberRepository.findAllByUserId(userId, {
-      include: { group: { include: { _count: { select: { members: true, documents: true } }, admin: { select: { userStatus: true } } } } },
-    });
+    return cacheAside(
+      _groupsUserListKey(userId),
+      async () => {
+        const memberships = await this.groupMemberRepository.findAllByUserId(userId, {
+          include: { group: { include: { _count: { select: { members: true, documents: true } }, admin: { select: { userStatus: true } } } } },
+        });
 
-    return memberships
-      .map(m => m.group && ({
-        id: m.group.id,
-        name: m.group.name,
-        docs_count: m.group._count?.documents || 0,
-        members_count: m.group._count?.members || 0,
-        adminStatus: m.group.admin?.userStatus || "FREE",
-        ownerId: m.group.adminId,
-      }))
+        return memberships
+          .map(m => m.group && ({
+            id: m.group.id,
+            name: m.group.name,
+            docs_count: m.group._count?.documents || 0,
+            members_count: m.group._count?.members || 0,
+            adminStatus: m.group.admin?.userStatus || "FREE",
+            ownerId: m.group.adminId,
+          }));
+      },
+      GROUPS_USER_LIST_TTL_SECONDS,
+    );
   }
 
   /**

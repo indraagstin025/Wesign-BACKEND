@@ -530,6 +530,11 @@ export class DocumentUseCases {
 
   /**
    * Mendapatkan signed URL untuk audit trail PDF terpisah.
+   *
+   * [Redis P3-4] Cache signed URL by storage path TTL 30 menit (URL
+   *   itu sendiri valid 1 jam, jadi cache 30 menit aman tidak return URL
+   *   yang sudah expired). Reduce HMAC compute saat banyak user buka
+   *   audit trail dokumen yang sama.
    */
   async getAuditTrailUrl(documentId, userId) {
     const document = await this.getDocumentById(documentId, userId);
@@ -539,6 +544,10 @@ export class DocumentUseCases {
       throw CommonError.NotFound("Audit trail tidak tersedia untuk dokumen ini.");
     }
 
-    return this.fileStorage.getSignedUrl(auditTrailPath, 3600); // 1 jam
+    return cacheAside(
+      `signurl:audit:${auditTrailPath}`,
+      () => this.fileStorage.getSignedUrl(auditTrailPath, 3600),
+      30 * 60, // 30 menit
+    );
   }
 }

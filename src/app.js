@@ -18,6 +18,13 @@ import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger, flushTrafficLoggerOnShutdown } from "./middleware/trafficLogger.js";
 import { initCache, closeCache } from "./lib/cache.js";
 import logger from "./utils/logger.js";
+
+// [Redis Phase 3] Pre-init cache SEBELUM rate-limiter modules di-import
+//   (rate-limit-redis butuh client siap saat instantiation). Top-level await
+//   tersedia di ES module Node 18+. Bila REDIS_URL tidak set / koneksi gagal,
+//   `initCache()` return null, rate limiter fallback ke in-memory store.
+//   Tidak block startup bila Redis sempat down — `initCache` punya try/catch.
+await initCache();
 import FileStorage from "./repository/interface/FileStorage.js";
 import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
 import errorHandler from "./middleware/errorHandler.js";
@@ -428,11 +435,8 @@ app.use(errorHandler);
 const port = process.env.PORT || 3000;
 const server = httpServer.listen(port, () => {
   logger.info(`Server berjalan pada http://localhost:${port} (WebSocket Ready)`);
-  // [Redis Phase 1] Init cache client. Idempotent — kalau REDIS_URL tidak set,
-  // app tetap jalan dengan fallback no-cache mode.
-  initCache().catch((err) => {
-    logger.warn(`[cache] init failed (non-fatal): ${err.message}`);
-  });
+  // [Redis Phase 1] Cache sudah di-init di top-level (sebelum rate-limiter
+  //   instantiation). Lihat `await initCache()` di header file ini.
   // Initialize all cron jobs after server starts
   initAllCronJobs({ prisma, fileStorage });
 });
