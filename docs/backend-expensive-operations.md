@@ -700,6 +700,8 @@ Pattern over-fetch: ambil lebih banyak dari yang dipakai (20→5). Tidak masalah
 
 ### 🔴 BE-13 · `csrfMiddleware` — in-memory `validTokens` Map (multi-instance broken)
 
+✅ **Status: SELESAI** — Commit `a61c3e2` (branch `feat/redis-cache-phase-1-multi-instance`). Migrasi `validTokens` Map → Redis dengan key pattern `csrf:{token}` + index `csrf:user:{userId}:{token}`. `generateCsrfToken` & `csrfValidation` jadi async (Express 5 native async). In-memory fallback dipertahankan untuk dev mode dan Redis downtime.
+
 **Lokasi:** `src/middleware/csrfMiddleware.js:54-79`
 
 ```js
@@ -1620,10 +1622,11 @@ async setDefault(id, userId, type) {
 
 ### 🟢 Yang Sudah Documented di redis-caching-strategy.md
 
-Phase 1 (4 item, ~3-4 jam) — **belum dieksekusi**:
-- `signedUrlCache` Map → Redis
-- CSRF token Map → Redis
-- User profile + quota cache
+Phase 1 (4 item, ~3-4 jam) — **2 dari 4 sudah selesai**:
+- ✅ `signedUrlCache` Map → Redis (commit `a61c3e2`, branch `feat/redis-cache-phase-1-multi-instance`)
+- ✅ CSRF token Map → Redis (commit `a61c3e2`, branch `feat/redis-cache-phase-1-multi-instance`)
+- ⏳ User profile + quota cache (PR #4 — belum dikerjakan)
+- ⏳ User cache di authMiddleware (BE-15, PR #3 — belum dikerjakan)
 
 Phase 2 (5 item, ~5-6 jam):
 - Document/Package list pagination cache
