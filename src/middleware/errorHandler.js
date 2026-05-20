@@ -2,14 +2,42 @@ import BaseError from "../errors/BaseError.js";
 import multer from "multer";
 import { Prisma } from "@prisma/client";
 
+/**
+ * [BE-26] Structured JSON logging untuk error.
+ *
+ * Sebelumnya:
+ * - Non-production: 3 separate `console.log/error` calls dengan dekorator string
+ *   ("--- ERROR LOG ---") yang menyulitkan parsing log.
+ * - Production: hanya `err.message` — kehilangan context request, stack, code.
+ *
+ * Sekarang single line JSON yang bisa di-parse log aggregator (Datadog,
+ * Loggly, ELK). Dev tetap dapat stack trace; production stack disembunyikan
+ * untuk hindari leak info.
+ *
+ * @private
+ */
+const _logError = (err, req) => {
+  const isProduction = process.env.NODE_ENV === "production";
+  const payload = {
+    timestamp: new Date().toISOString(),
+    level: "error",
+    method: req.method,
+    path: req.originalUrl,
+    userId: req.user?.id,
+    fingerprint: req.fingerprint,
+    error: {
+      name: err.name,
+      message: err.message,
+      code: err.code,
+      // Stack hanya di non-production untuk hindari leak path/struktur internal
+      stack: isProduction ? undefined : err.stack,
+    },
+  };
+  console.error(JSON.stringify(payload));
+};
+
 const errorHandler = (err, req, res, next) => {
-  if (process.env.NODE_ENV !== "production") {
-    console.log("--- ERROR LOG ---");
-    console.error(err);
-    console.log("-----------------");
-  } else {
-    console.error(`ERROR: ${err.message}`);
-  }
+  _logError(err, req);
 
   if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
     return res.status(400).json({
