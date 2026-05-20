@@ -314,6 +314,12 @@ Tier B — Tambah rate limiting per IP (max 30 req/menit) di endpoint verify unt
 
 ### 🔴 BE-4 · `GET /groups/:id` — monolith JSON 50-200KB
 
+✅ **Status: SELESAI (non-breaking)** — Commit `3cb0175` (branch `fix/be-critical-groups-split`). Tambah 2 endpoint baru tanpa hapus yang lama:
+- `GET /groups/:id/summary` → metadata + admin + counts (~5KB) — pakai `findSummaryById` repo (light select + `_count`)
+- `GET /groups/:id/members?page=X&limit=Y&search=...` → paginated list (default limit 20, max 100) — pakai `findMembersByGroupId` repo
+
+`GET /groups/:id` lama tetap untuk backward compat dan signing page (yang butuh full nested signerRequests + signatures). Frontend bisa migrate hooks bertahap (mis. `useGroupData` pakai `/summary`+`/members`, signing page tetap `/`).
+
 **Lokasi:** `PrismaGroupRepository.findById:53-100` + `groupController.getGroupById`
 
 Endpoint return:
