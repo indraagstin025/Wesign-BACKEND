@@ -1206,6 +1206,8 @@ getMyHistory: asyncHandler(async (req, res, next) => {
 
 ### 🟢 BE-21 · `signatureController.addPersonalSignature` — body parsing logic kompleks
 
+✅ **Status: SELESAI (back-compat preserve)** — Commit `cbf4e60`. JSDoc yang jelas membedakan preferred (array) vs legacy (single object). Strukturkan branch konsisten + deprecation hint. Legacy fallback tetap dipertahankan sampai audit frontend confirmed tidak ada caller lagi.
+
 **Lokasi:** `src/controllers/signatureController.js:addPersonalSignature:24-50`
 
 ```js
@@ -1373,6 +1375,8 @@ async deleteUserProfilePicture(userId, pictureId) {
 
 ### 🟢 BE-25 · `whatsappSender` — no retry logic untuk transient network error
 
+✅ **Status: SELESAI** — Commit `cbf4e60`. Pakai `withNetworkRetry` helper (sama dengan storage adapter). Linear backoff 1s/2s, max 3 attempts, hanya retry untuk transient (timeout, 5xx). Timeout 10 detik per request. Business error (Fonnte status:false) tidak retry.
+
 **Lokasi:** `src/utils/whatsappSender.js:14-39`
 
 ```js
@@ -1451,6 +1455,8 @@ export const sendWhatsappNotification = async (target, message) => {
 ---
 
 ### 🟢 BE-26 · `errorHandler` — `console.log("--- ERROR LOG ---")` per error di production
+
+✅ **Status: SELESAI** — Commit `cbf4e60`. Single line JSON dengan timestamp + method + path + userId + fingerprint + error.{name,message,code,stack}. Stack disembunyikan di production untuk hindari leak path internal. Mudah parse log aggregator (Datadog, Loggly, ELK).
 
 **Lokasi:** `src/middleware/errorHandler.js:7-13`
 
@@ -1548,6 +1554,8 @@ Lalu kedua file storage panggil utility ini.
 ---
 
 ### 🟢 BE-28 · `PrismaSignatureAssetRepository.setDefault` — 2 query padahal bisa 1
+
+✅ **Status: SELESAI** — Commit `cbf4e60`. Wrap `updateMany` + `update` dalam `prisma.$transaction`. Rollback otomatis bila gagal di tengah, cegah state stuck (semua isDefault=false tanpa ada yang true).
 
 **Lokasi:** `src/repository/prisma/PrismaSignatureAssetRepository.js:setDefault`
 
