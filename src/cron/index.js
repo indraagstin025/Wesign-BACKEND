@@ -32,9 +32,14 @@ export const initAllCronJobs = (deps = {}) => {
     console.log("  📋 [Cron] Cleanup deleted records: setiap 24 jam (retensi 30 hari)");
   }
 
-  // [L-5] Cleanup expired PIN verification locks — jalan setiap 5 menit.
+  // [L-5][BE-8] Cleanup expired PIN verification locks.
+  //
+  // [BE-8] Interval naik dari 5 menit ke 30 menit:
+  //   - Lock TTL = 30 menit, jadi user max tertahan 60 menit walau cron miss 1 cycle
+  //   - Skip-if-empty pattern di cleanupExpiredLocks (findFirst dulu)
+  //   - Total query/hari: 864 → 144 (worst case) atau ~30 (idle hours)
   if (prisma) {
-    const FIVE_MINUTES = 5 * 60 * 1000;
+    const THIRTY_MINUTES = 30 * 60 * 1000;
 
     // Jalankan pertama kali setelah 2 menit.
     setTimeout(() => {
@@ -43,9 +48,9 @@ export const initAllCronJobs = (deps = {}) => {
 
     setInterval(() => {
       cleanupExpiredLocks(prisma);
-    }, FIVE_MINUTES);
+    }, THIRTY_MINUTES);
 
-    console.log("  🔓 [Cron] Cleanup expired locks: setiap 5 menit");
+    console.log("  🔓 [Cron] Cleanup expired locks: setiap 30 menit (skip-if-empty)");
   }
 
   console.log("✅ [Cron] All cron jobs initialized.");

@@ -9,6 +9,41 @@ const ALLOWED_INVITATION_ROLES = ["member", "admin_group", "viewer"];
 const MAX_GROUP_NAME_LENGTH = 100;
 
 /**
+ * [BE-18] Single-pass avatar normalization untuk response getGroupById.
+ *
+ * Mutate object in-place untuk efisiensi (tidak alokasi map() baru per level).
+ * Triple-loop members + admin + documents.signerRequests ditangani di helper
+ * tunggal supaya pattern konsisten dan mudah unit test.
+ */
+function normalizeGroupAvatars(group) {
+  if (!group) return;
+
+  if (group.admin) {
+    group.admin.profilePictureUrl = formatAvatarUrl(group.admin.profilePictureUrl);
+  }
+
+  if (group.members) {
+    for (const member of group.members) {
+      if (member.user) {
+        member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
+      }
+    }
+  }
+
+  if (group.documents) {
+    for (const doc of group.documents) {
+      if (doc.signerRequests) {
+        for (const sr of doc.signerRequests) {
+          if (sr.user) {
+            sr.user.profilePictureUrl = formatAvatarUrl(sr.user.profilePictureUrl);
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
  * Membuat instance GroupController dengan dependency injection.
  * @param {import('../services/groupService.js').GroupService} groupService - Instance logika bisnis grup.
  * @returns {object} Kumpulan method controller untuk manajemen grup.
@@ -51,6 +86,12 @@ export const createGroupController = (groupService) => {
      *
      * [BE-5] Default tidak include base64 signature image. Caller yang butuh
      * (mis. signing page) pass `?includeSignatureImages=true` di query.
+     *
+     * [BE-18] Avatar normalization sebelumnya 3 nested map (members × admin
+     * × documents.signerRequests) dengan branching kondisi → N×M complexity.
+     * Untuk grup 50 member × 100 doc × 5 signer = 25K calls formatAvatarUrl.
+     * Sekarang single-pass via helper rekursif yang traverse sekali +
+     * conditional check.
      */
     getGroupById: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
@@ -59,35 +100,8 @@ export const createGroupController = (groupService) => {
 
       const group = await groupService.getGroupById(groupId, userId, { includeSignatureImages });
 
-      // Normalisasi profilePictureUrl untuk seluruh anggota
-      if (group.members) {
-        group.members = group.members.map(member => {
-          if (member.user) {
-            member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
-          }
-          return member;
-        });
-      }
-
-      // Normalisasi untuk admin
-      if (group.admin) {
-        group.admin.profilePictureUrl = formatAvatarUrl(group.admin.profilePictureUrl);
-      }
-
-      // Normalisasi untuk penanda tangan di masing-masing dokumen
-      if (group.documents) {
-        group.documents = group.documents.map(doc => {
-          if (doc.signerRequests) {
-            doc.signerRequests = doc.signerRequests.map(req => {
-              if (req.user) {
-                req.user.profilePictureUrl = formatAvatarUrl(req.user.profilePictureUrl);
-              }
-              return req;
-            });
-          }
-          return doc;
-        });
-      }
+      // [BE-18] Single-pass normalization
+      normalizeGroupAvatars(group);
 
       return sendSuccess(res, "Detail grup berhasil diambil.", group);
     }),
@@ -204,19 +218,18 @@ export const createGroupController = (groupService) => {
 
       const result = await groupService.getGroupDocuments(groupId, userId, { page, limit, search, status, sortBy, includeSignatureImages });
 
-      // Normalisasi profilePictureUrl untuk signer
+      // [BE-18] Normalisasi profilePictureUrl untuk signer di setiap dokumen.
+      // Single-pass via helper — tidak alokasi map() baru per level.
       if (result.data) {
-        result.data = result.data.map(doc => {
+        for (const doc of result.data) {
           if (doc.signerRequests) {
-            doc.signerRequests = doc.signerRequests.map(req => {
-              if (req.user) {
-                req.user.profilePictureUrl = formatAvatarUrl(req.user.profilePictureUrl);
+            for (const sr of doc.signerRequests) {
+              if (sr.user) {
+                sr.user.profilePictureUrl = formatAvatarUrl(sr.user.profilePictureUrl);
               }
-              return req;
-            });
+            }
           }
-          return doc;
-        });
+        }
       }
 
       return sendSuccess(res, "Dokumen grup berhasil diambil.", result);

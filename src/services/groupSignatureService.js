@@ -234,22 +234,31 @@ export class GroupSignatureService {
         // 6. Notifikasi via WhatsApp ke SEMUA admin grup jika sudah siap finalisasi.
         // [M-6] Sebelumnya hanya 1 admin (findAdminByGroupId pertama). Sekarang
         //   loop semua admin agar grup dengan multi-admin tidak "kehilangan" notif.
+        // [BE-7] Sebelumnya `for...of` dengan `await` sequential — admin grup
+        //   besar (10+ admin) bisa block signing flow 10-15 detik karena
+        //   WhatsApp API call ~500ms-2s per admin. Sekarang `Promise.allSettled`
+        //   parallel — semua kirim bersamaan, gagal salah satu tidak gagalkan
+        //   yang lain.
         if (isReadyToFinalize && this.notificationService) {
             const admins = await this.groupMemberRepository.findAllAdminsByGroupId(document.groupId);
             if (admins.length === 0) {
                 console.warn(`[groupSignatureService] Tidak ada admin grup ${document.groupId} untuk dinotifikasi.`);
             }
-            for (const admin of admins) {
-                try {
-                    await this.notificationService.notifyAdminReadyToFinalize(
+            const results = await Promise.allSettled(
+                admins.map((admin) =>
+                    this.notificationService.notifyAdminReadyToFinalize(
                         admin.userId,
                         document.title,
                         admin.group?.name || "Grup"
-                    );
-                } catch (err) {
-                    console.warn(`[groupSignatureService] Gagal notify admin ${admin.userId}: ${err.message}`);
+                    )
+                )
+            );
+            // Log gagal individual — tidak block flow signing
+            results.forEach((r, idx) => {
+                if (r.status === "rejected") {
+                    console.warn(`[groupSignatureService] Gagal notify admin ${admins[idx].userId}: ${r.reason?.message || r.reason}`);
                 }
-            }
+            });
         }
 
         return {
