@@ -16,6 +16,7 @@ import swaggerUi from "swagger-ui-express";
 import swaggerJsdoc from "swagger-jsdoc";
 import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger, flushTrafficLoggerOnShutdown } from "./middleware/trafficLogger.js";
+import { initCache, closeCache } from "./lib/cache.js";
 import logger from "./utils/logger.js";
 import FileStorage from "./repository/interface/FileStorage.js";
 import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
@@ -427,6 +428,11 @@ app.use(errorHandler);
 const port = process.env.PORT || 3000;
 const server = httpServer.listen(port, () => {
   logger.info(`Server berjalan pada http://localhost:${port} (WebSocket Ready)`);
+  // [Redis Phase 1] Init cache client. Idempotent — kalau REDIS_URL tidak set,
+  // app tetap jalan dengan fallback no-cache mode.
+  initCache().catch((err) => {
+    logger.warn(`[cache] init failed (non-fatal): ${err.message}`);
+  });
   // Initialize all cron jobs after server starts
   initAllCronJobs({ prisma, fileStorage });
 });
@@ -439,6 +445,8 @@ server.requestTimeout = 300000;
  * [BE-14] Graceful shutdown — flush trafficLogger buffer ke DB sebelum
  * process exit. Tanpa ini, log batch yang belum flush akan hilang saat
  * deploy/restart.
+ *
+ * [Redis Phase 1] Plus close cache client supaya tidak ada hanging connection.
  */
 const handleShutdown = async (signal) => {
   logger.info(`[Shutdown] Received ${signal}, flushing buffers...`);
@@ -447,6 +455,13 @@ const handleShutdown = async (signal) => {
     logger.info("[Shutdown] Traffic logger flushed.");
   } catch (err) {
     logger.error("[Shutdown] Error saat flush traffic logger:", err.message);
+  }
+
+  try {
+    await closeCache();
+    logger.info("[Shutdown] Cache client closed.");
+  } catch (err) {
+    logger.error("[Shutdown] Error saat close cache:", err.message);
   }
 
   server.close(() => {
