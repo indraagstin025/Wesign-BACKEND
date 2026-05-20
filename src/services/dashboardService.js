@@ -1,6 +1,40 @@
 import CommonError from "../errors/CommonError.js";
+import { cacheAside, invalidate } from "../lib/cache.js";
 
 const DASHBOARD_LIMIT = 5;
+
+/**
+ * [BE-2] Dashboard summary cache.
+ *
+ * Endpoint dashboard adalah halaman landing yang sering diakses + dependency
+ * 9 query DB (1 counts + 4 actions + 4 activities). Tanpa cache, user yang
+ * pindah-pindah halaman = 9 query × N navigation per menit.
+ *
+ * Cache TTL pendek (60 detik) — trade-off: data dashboard bisa lag max 1 menit
+ * dari mutation aktual. Acceptable karena dashboard bersifat informational,
+ * bukan transactional.
+ *
+ * Untuk konsistensi yang lebih ketat, mutation yang mempengaruhi dashboard
+ * data (create/sign document, accept/reject signature, dll) bisa langsung
+ * panggil `invalidateDashboardCache(userId)`. Saat ini kita pakai TTL approach
+ * dulu — bisa di-tighten kapan saja kalau lag 1 menit terasa terlalu besar.
+ *
+ * Key pattern: `dashboard:summary:{userId}`
+ * TTL: 60 detik
+ */
+const DASHBOARD_CACHE_TTL_SECONDS = 60;
+const dashboardCacheKey = (userId) => `dashboard:summary:${userId}`;
+
+/**
+ * Helper untuk invalidate cache dashboard user.
+ * Panggil saat ada mutation yang ubah counts/actions/activities user.
+ *
+ * @param {string} userId
+ */
+export const invalidateDashboardCache = async (userId) => {
+  if (!userId) return;
+  await invalidate(dashboardCacheKey(userId));
+};
 
 /**
  * @class DashboardService
@@ -25,12 +59,34 @@ export class DashboardService {
   /**
    * @function getDashboardSummary
    * @description Mengambil ringkasan dashboard lengkap (Counts, Actions, Activities) untuk user tertentu.
+   *
+   * [BE-2] Cache 60 detik — endpoint dashboard sangat sering diakses dan punya
+   *   9 query DB di belakangnya. Tanpa cache, navigation bolak-balik dashboard
+   *   bisa hit DB ratusan kali per menit untuk data nyaris sama.
+   *
+   *   `cacheAside` graceful fallback: bila Redis tidak tersedia, langsung
+   *   execute fn() seperti behavior lama (no-op cache).
+   *
    * @param {string} userId - ID pengguna.
    * @returns {Promise<Object>} Objek berisi counts, actions, dan activities.
    */
   async getDashboardSummary(userId) {
     this._validateUserId(userId);
 
+    return cacheAside(
+      dashboardCacheKey(userId),
+      () => this._buildDashboardSummary(userId),
+      DASHBOARD_CACHE_TTL_SECONDS,
+    );
+  }
+
+  /**
+   * @private
+   * @function _buildDashboardSummary
+   * @description Build dashboard summary dari DB. Dipanggil oleh `getDashboardSummary`
+   *   pada cache miss.
+   */
+  async _buildDashboardSummary(userId) {
     const results = await Promise.allSettled([this._getDocumentCounts(userId), this._getActionItems(userId), this._getRecentActivities(userId)]);
 
     const getValue = (result, defaultValue) => (result.status === "fulfilled" ? result.value : defaultValue);

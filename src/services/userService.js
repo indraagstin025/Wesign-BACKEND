@@ -2,6 +2,7 @@ import crypto from "crypto";
 import UserError from "../errors/UserError.js";
 import CommonError from "../errors/CommonError.js";
 import { DOCUMENT_LIMITS, USER_QUOTAS } from "../config/constants.js";
+import { invalidateAuthUserCache } from "../middleware/authMiddleware.js";
 
 export class UserService {
   constructor(userRepository, fileStorage) {
@@ -62,7 +63,13 @@ export class UserService {
 
     // [BE-19] update() di repo sudah return field lengkap via select.
     // Tidak perlu re-fetch via getMyProfile().
-    return await this.userRepository.update(userId, allowedUpdates);
+    const updated = await this.userRepository.update(userId, allowedUpdates);
+
+    // [BE-15] Invalidate auth cache supaya `name`/`email` change immediately effective
+    //   di authMiddleware (tidak perlu nunggu TTL 5 menit).
+    await invalidateAuthUserCache(userId);
+
+    return updated;
   }
 
   /**
@@ -103,6 +110,9 @@ export class UserService {
 
     await this.userRepository.update(userId, allowedUpdates);
 
+    // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
+    await invalidateAuthUserCache(userId);
+
     return this.getFullUserProfileData(userId);
   }
 
@@ -122,6 +132,9 @@ export class UserService {
     allowedUpdates.profilePictureUrl = picture.url;
 
     await this.userRepository.update(userId, allowedUpdates);
+
+    // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
+    await invalidateAuthUserCache(userId);
 
     return this.getFullUserProfileData(userId);
   }

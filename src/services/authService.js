@@ -1,6 +1,8 @@
 import AuthError from "../errors/AuthError.js";
 import CommonError from "../errors/CommonError.js";
 import { validatePasswordStrength } from "../utils/validationUtils.js";
+import { invalidateAuthUserCache } from "../middleware/authMiddleware.js";
+import { invalidateUserTokens } from "../middleware/csrfMiddleware.js";
 
 // Email validation regex
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -54,9 +56,26 @@ export class AuthService {
   /**
    * @function logoutUser
    * @description Logout user dengan menghapus/invalidasi token.
+   *
+   * [BE-15] Best-effort invalidate auth cache + CSRF tokens user supaya:
+   *   - Login berikutnya fetch fresh dari DB (mis. status user berubah saat session aktif)
+   *   - Semua CSRF token yang masih valid untuk user ini di-revoke (security)
+   *   Errors di-swallow karena logout tidak boleh gagal hanya karena cache layer.
    */
   async logoutUser(userId, refreshToken) {
-    return this.authRepository.logoutUser(userId, refreshToken);
+    const result = await this.authRepository.logoutUser(userId, refreshToken);
+
+    // Best-effort cache cleanup. Jangan re-throw — logout tetap sukses.
+    try {
+      await Promise.all([
+        invalidateAuthUserCache(userId),
+        invalidateUserTokens(userId),
+      ]);
+    } catch (err) {
+      console.warn(`[authService.logout] cache invalidation failed: ${err.message}`);
+    }
+
+    return result;
   }
 
   /**
