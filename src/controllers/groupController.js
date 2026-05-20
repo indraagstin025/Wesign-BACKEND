@@ -48,12 +48,16 @@ export const createGroupController = (groupService) => {
 
     /**
      * @description Mengambil detail spesifik sebuah grup (termasuk daftar anggota dan dokumen).
+     *
+     * [BE-5] Default tidak include base64 signature image. Caller yang butuh
+     * (mis. signing page) pass `?includeSignatureImages=true` di query.
      */
     getGroupById: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
+      const includeSignatureImages = req.query.includeSignatureImages === "true";
 
-      const group = await groupService.getGroupById(groupId, userId);
+      const group = await groupService.getGroupById(groupId, userId, { includeSignatureImages });
 
       // Normalisasi profilePictureUrl untuk seluruh anggota
       if (group.members) {
@@ -185,6 +189,8 @@ export const createGroupController = (groupService) => {
     /**
      * @description Mengambil dokumen grup dengan server-side pagination.
      * @route GET /api/groups/:groupId/documents?page=1&limit=10&search=&status=
+     *
+     * [BE-5] Default tidak include base64 signature image (`?includeSignatureImages=true` untuk include).
      */
     getGroupDocuments: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
@@ -194,8 +200,9 @@ export const createGroupController = (groupService) => {
       const search = req.query.search || null;
       const status = req.query.status || null;
       const sortBy = req.query.sortBy || 'newest';
+      const includeSignatureImages = req.query.includeSignatureImages === "true";
 
-      const result = await groupService.getGroupDocuments(groupId, userId, { page, limit, search, status, sortBy });
+      const result = await groupService.getGroupDocuments(groupId, userId, { page, limit, search, status, sortBy, includeSignatureImages });
 
       // Normalisasi profilePictureUrl untuk signer
       if (result.data) {

@@ -15,7 +15,7 @@ import { PrismaClient } from "@prisma/client";
 import swaggerUi from "swagger-ui-express";
 import swaggerJsdoc from "swagger-jsdoc";
 import { initSocket } from "./socket/socketHandler.js";
-import { trafficLogger } from "./middleware/trafficLogger.js";
+import { trafficLogger, flushTrafficLoggerOnShutdown } from "./middleware/trafficLogger.js";
 import logger from "./utils/logger.js";
 import FileStorage from "./repository/interface/FileStorage.js";
 import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
@@ -434,3 +434,32 @@ const server = httpServer.listen(port, () => {
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 server.requestTimeout = 300000;
+
+/**
+ * [BE-14] Graceful shutdown — flush trafficLogger buffer ke DB sebelum
+ * process exit. Tanpa ini, log batch yang belum flush akan hilang saat
+ * deploy/restart.
+ */
+const handleShutdown = async (signal) => {
+  logger.info(`[Shutdown] Received ${signal}, flushing buffers...`);
+  try {
+    await flushTrafficLoggerOnShutdown();
+    logger.info("[Shutdown] Traffic logger flushed.");
+  } catch (err) {
+    logger.error("[Shutdown] Error saat flush traffic logger:", err.message);
+  }
+
+  server.close(() => {
+    logger.info("[Shutdown] HTTP server closed.");
+    process.exit(0);
+  });
+
+  // Force exit setelah 10 detik kalau server.close hang
+  setTimeout(() => {
+    logger.error("[Shutdown] Forced exit setelah 10 detik timeout.");
+    process.exit(1);
+  }, 10000);
+};
+
+process.on("SIGTERM", () => handleShutdown("SIGTERM"));
+process.on("SIGINT", () => handleShutdown("SIGINT"));

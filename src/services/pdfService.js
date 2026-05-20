@@ -16,6 +16,46 @@ import CommonError from "../errors/CommonError.js";
 import { AuditTrailGenerator } from "../infrastructure/pdf/AuditTrailGenerator.js";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js";
 
+/**
+ * [BE-1] Cache P12 certificate buffer di module-level singleton.
+ *
+ * Sebelumnya: setiap kali `generateSignedPdf` di-call, kita lakukan
+ * `fs.existsSync` + `fs.readFileSync` (sync I/O — block event loop) atau
+ * `Buffer.from(env, 'base64')` (decode 4-8KB base64) ulang. Untuk batch
+ * signing paket 5 dokumen = 5× read + 5× decode = waste ~50ms aggregate
+ * dan event loop blocking.
+ *
+ * Sekarang: load sekali saat first call, cache di module scope. P12
+ * buffer tidak akan berubah selama runtime — ini optimisasi pure tanpa
+ * impact behavior.
+ *
+ * Reset utility (`_resetP12Cache`) di-export untuk testing — production
+ * tidak perlu pakai ini.
+ */
+let cachedP12Buffer = null;
+
+function getP12Buffer() {
+  if (cachedP12Buffer) return cachedP12Buffer;
+
+  const envCertPath = process.env.CERT_FILE_PATH || "./config/certificates/signer_cert.p12";
+  const p12Path = path.resolve(process.cwd(), envCertPath);
+
+  if (fs.existsSync(p12Path)) {
+    cachedP12Buffer = fs.readFileSync(p12Path);
+  } else if (process.env.CERT_BASE64) {
+    cachedP12Buffer = Buffer.from(process.env.CERT_BASE64, "base64");
+  } else {
+    throw CommonError.InternalServerError("Sertifikat Digital (P12) tidak ditemukan.");
+  }
+
+  return cachedP12Buffer;
+}
+
+// Untuk testing — production tidak pakai
+export function _resetP12Cache() {
+  cachedP12Buffer = null;
+}
+
 
 function createLockedStampAnnotation(pdfDoc, page, embeddedImage, x, y, width, height) {
   const bbox = pdfDoc.context.obj([PDFNumber.of(0), PDFNumber.of(0), PDFNumber.of(width), PDFNumber.of(height)]);
@@ -252,17 +292,10 @@ export class PDFService {
       signatureLength: 32768,
     });
 
-    const envCertPath = process.env.CERT_FILE_PATH || "./config/certificates/signer_cert.p12";
-    const p12Path = path.resolve(process.cwd(), envCertPath);
-    let p12Buffer;
-
-    if (fs.existsSync(p12Path)) {
-      p12Buffer = fs.readFileSync(p12Path);
-    } else if (process.env.CERT_BASE64) {
-      p12Buffer = Buffer.from(process.env.CERT_BASE64, "base64");
-    } else {
-      throw CommonError.InternalServerError("Sertifikat Digital (P12) tidak ditemukan.");
-    }
+    // [BE-1] Pakai cached P12 buffer (lihat helper getP12Buffer di top file).
+    // Sebelumnya inline fs.readFileSync setiap call → block event loop di
+    // batch signing.
+    const p12Buffer = getP12Buffer();
 
     let signedPdfBuffer;
     try {

@@ -42,12 +42,15 @@ export class GroupService {
 
   /**
    * Retrieves group details.
+   *
+   * [BE-5] Default tidak include signatureImage (base64). Caller yang butuh
+   * (mis. signing page yang render preview) wajib pass `{ includeSignatureImages: true }`.
    */
-  async getGroupById(groupId, userId) {
+  async getGroupById(groupId, userId, { includeSignatureImages = false } = {}) {
     const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
-    const group = await this.groupRepository.findById(groupId);
+    const group = await this.groupRepository.findById(groupId, { includeSignatureImages });
     if (!group) throw GroupError.NotFound(groupId);
     return group;
   }
@@ -206,13 +209,16 @@ export class GroupService {
    * Mengambil dokumen grup dengan pagination.
    * @param {number} groupId
    * @param {string} userId - Untuk verifikasi membership
-   * @param {object} options - { page, limit, search, status }
+   * @param {object} options - { page, limit, search, status, sortBy, includeSignatureImages }
+   *
+   * [BE-5] `includeSignatureImages` default false — endpoint list dokumen
+   * tidak perlu base64 signature image.
    */
-  async getGroupDocuments(groupId, userId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest' } = {}) {
+  async getGroupDocuments(groupId, userId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest', includeSignatureImages = false } = {}) {
     const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
-    const result = await this.groupRepository.findDocumentsByGroupId(groupId, { page, limit, search, status, sortBy });
+    const result = await this.groupRepository.findDocumentsByGroupId(groupId, { page, limit, search, status, sortBy, includeSignatureImages });
 
     // Client-side sort untuk kriteria yang tidak bisa di-DB
     if (sortBy === 'status') {
