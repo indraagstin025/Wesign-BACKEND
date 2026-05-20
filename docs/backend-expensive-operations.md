@@ -1639,11 +1639,11 @@ async setDefault(id, userId, type) {
 
 ### 🟢 Yang Sudah Documented di redis-caching-strategy.md
 
-Phase 1 (4 item, ~3-4 jam) — **3 dari 4 sudah selesai**:
+Phase 1 (4 item, ~3-4 jam) — **✅ SELESAI 4 dari 4**:
 - ✅ `signedUrlCache` Map → Redis (commit `a61c3e2`)
 - ✅ CSRF token Map → Redis (commit `a61c3e2`)
 - ✅ User cache di authMiddleware (BE-15, commit `ad78bfd`)
-- ⏳ User profile + quota cache (PR #4 — belum dikerjakan)
+- ✅ User profile + quota cache (P1-4, commit `57cb69d`)
 
 Phase 2 (5 item, ~5-6 jam):
 - Document/Package list pagination cache
