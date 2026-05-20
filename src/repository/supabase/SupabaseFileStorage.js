@@ -2,122 +2,47 @@ import supabaseAdmin, { supabaseBucket } from "../../config/supabaseAdmin.js";
 import path from "path";
 import crypto from "crypto";
 import CommonError from "../../errors/CommonError.js";
+import { withNetworkRetry } from "../../utils/networkRetry.js";
 
 /**
  * @class SupabaseFileStorage
  * @description Service untuk manajemen file menggunakan Supabase Storage.
  * Mencakup upload (dengan Retry Logic), download, delete, dan utilitas path.
+ *
+ * [BE-27] Retry logic di-extract ke `utils/networkRetry.js` supaya konsisten
+ *   dengan BackblazeFileStorage. Sebelumnya `_uploadWithRetry` dan
+ *   `_downloadWithRetry` private di sini (~70 LOC duplikat).
  */
 class SupabaseFileStorage {
   /**
-   * [INTERNAL HELPER] Wrapper untuk melakukan upload dengan mekanisme RETRY.
-   * Mengatasi masalah "Unexpected token <" (502 Bad Gateway) dari Supabase.
+   * @description Upload file umum ke Supabase Storage (With Retry).
    */
-  async _uploadWithRetry(filePath, buffer, contentType) {
-    const MAX_RETRIES = 3;
-    let attempt = 0;
-    let lastError = null;
-
-    while (attempt < MAX_RETRIES) {
-      try {
-        if (attempt > 0) {
-          console.log(`⚠️ [Supabase] Retry upload #${attempt} for ${filePath}...`);
-        }
-
-        const { error } = await supabaseAdmin.storage
+  async uploadFile(filePath, buffer, contentType) {
+    try {
+      return await withNetworkRetry(
+        async () => {
+          const { error } = await supabaseAdmin.storage
             .from(supabaseBucket)
             .upload(filePath, buffer, {
               contentType,
               upsert: true,
             });
 
-        if (error) throw error;
+          if (error) throw error;
 
-        // Jika sukses, langsung return path
-        return filePath;
-
-      } catch (err) {
-        lastError = err;
-        attempt++;
-
-        // Cek apakah errornya Network/HTML (Bad Gateway)
-        const isNetworkError = err.message && (
-            err.message.includes("<!DOCTYPE") ||
-            err.message.includes("Unexpected token") ||
-            err.message.includes("fetch failed") ||
-            err.status === 502 ||
-            err.status === 503 ||
-            err.status === 504
+          return filePath;
+        },
+        { label: "Supabase upload", maxRetries: 3 }
+      );
+    } catch (err) {
+      // Specific error untuk 502 Bad Gateway HTML (Supabase status sibuk)
+      if (err?.message && err.message.includes("<!DOCTYPE")) {
+        throw CommonError.SupabaseError(
+          "Layanan Storage sedang sibuk (502 Bad Gateway). Silakan coba sebentar lagi."
         );
-
-        // Jika errornya BUKAN masalah jaringan (misal: file corrupt, permission denied), jangan retry.
-        if (!isNetworkError) break;
-
-        // Tunggu sebentar sebelum coba lagi (Backoff: 1s, 2s, 3s)
-        await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
       }
+      throw CommonError.SupabaseError(`Gagal mengunggah file: ${err.message}`);
     }
-
-    // Jika sudah habis kesempatan retry, lempar error
-    console.error(`❌ [Supabase] Upload gagal total setelah ${MAX_RETRIES}x:`, lastError.message);
-
-    if (lastError.message && lastError.message.includes("<!DOCTYPE")) {
-      throw CommonError.SupabaseError("Layanan Storage sedang sibuk (502 Bad Gateway). Silakan coba sebentar lagi.");
-    }
-
-    throw CommonError.SupabaseError(`Gagal mengunggah file: ${lastError.message}`);
-  }
-
-  /**
-   * [INTERNAL HELPER] Wrapper untuk melakukan download dengan mekanisme RETRY.
-   */
-  async _downloadWithRetry(filePath) {
-    const MAX_RETRIES = 3;
-    let attempt = 0;
-    let lastError = null;
-
-    while (attempt < MAX_RETRIES) {
-      try {
-        if (attempt > 0) {
-          console.log(`⚠️ [Supabase] Retry download #${attempt} for ${filePath}...`);
-        }
-
-        const { data, error } = await supabaseAdmin.storage.from(supabaseBucket).download(filePath);
-
-        if (error) throw error;
-
-        // Jika sukses, kembalikan data
-        return data;
-
-      } catch (err) {
-        lastError = err;
-        attempt++;
-
-        // Cek apakah error jaringan (fetch failed, 502, 503, 504)
-        const isNetworkError = err.message && (
-            err.message.includes("fetch failed") ||
-            err.message.includes("Unexpected token") ||
-            err.status === 502 ||
-            err.status === 503 ||
-            err.status === 504
-        );
-
-        if (!isNetworkError) break;
-
-        // Tunggu sebentar sebelum coba lagi (Backoff)
-        await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
-      }
-    }
-
-    console.error(`❌ [Supabase] Download gagal total setelah ${MAX_RETRIES}x:`, lastError.message);
-    throw CommonError.SupabaseError(`Gagal mengunduh file: ${lastError.message}`);
-  }
-
-  /**
-   * @description Upload file umum ke Supabase Storage (With Retry).
-   */
-  async uploadFile(filePath, buffer, contentType) {
-    return this._uploadWithRetry(filePath, buffer, contentType);
   }
 
   /**
@@ -137,7 +62,7 @@ class SupabaseFileStorage {
     // [TAMBAHAN] Paksa mime type jadi application/pdf jika terdeteksi octet-stream
     const contentType = file.mimetype === 'application/pdf' ? 'application/pdf' : 'application/pdf';
 
-    return this._uploadWithRetry(filePath, file.buffer, contentType);
+    return this.uploadFile(filePath, file.buffer, contentType);
   }
 
   /**
@@ -148,7 +73,7 @@ class SupabaseFileStorage {
     const ext = path.extname(file.originalname);
     const fileName = `profile-pictures/${userId}/${Date.now()}${ext}`;
 
-    return this._uploadWithRetry(fileName, file.buffer, file.mimetype);
+    return this.uploadFile(fileName, file.buffer, file.mimetype);
   }
 
   /**
@@ -170,10 +95,21 @@ class SupabaseFileStorage {
    * @description Download file dan mengembalikannya sebagai buffer.
    */
   async downloadFileAsBuffer(filePath) {
-    const data = await this._downloadWithRetry(filePath);
+    try {
+      const data = await withNetworkRetry(
+        async () => {
+          const { data, error } = await supabaseAdmin.storage.from(supabaseBucket).download(filePath);
+          if (error) throw error;
+          return data;
+        },
+        { label: "Supabase download", maxRetries: 3 }
+      );
 
-    const buffer = Buffer.from(await data.arrayBuffer());
-    return buffer;
+      const buffer = Buffer.from(await data.arrayBuffer());
+      return buffer;
+    } catch (err) {
+      throw CommonError.SupabaseError(`Gagal mengunduh file: ${err.message}`);
+    }
   }
 
   /**

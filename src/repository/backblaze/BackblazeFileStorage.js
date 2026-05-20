@@ -8,6 +8,7 @@ import path from "path";
 import crypto from "crypto";
 import backblazeClient, { backblazeBucket } from "../../config/backblazeClient.js";
 import CommonError from "../../errors/CommonError.js";
+import { withNetworkRetry } from "../../utils/networkRetry.js";
 
 /**
  * @class BackblazeFileStorage
@@ -22,6 +23,10 @@ import CommonError from "../../errors/CommonError.js";
  *   - getSignedUrl(filePath, expiresIn = 60, downloadFilename = null)
  *   - downloadFileAsBuffer(filePath)
  *   - deleteFile(filePath)
+ *
+ * [BE-27] Retry logic di-extract ke `utils/networkRetry.js` supaya konsisten
+ *   dengan SupabaseFileStorage. Sebelumnya `_withRetry` private di sini
+ *   (50+ LOC duplikat).
  */
 class BackblazeFileStorage {
   constructor(client = backblazeClient, bucket = backblazeBucket) {
@@ -30,89 +35,35 @@ class BackblazeFileStorage {
   }
 
   /**
-   * Tentukan apakah error perlu di-retry (jaringan / 5xx transient).
-   */
-  _isNetworkError(err) {
-    if (!err) return false;
-    const code = err?.$metadata?.httpStatusCode;
-    if (code && [502, 503, 504].includes(code)) return true;
-    const name = err.name || "";
-    if (
-      name === "TimeoutError" ||
-      name === "NetworkingError" ||
-      name === "RequestTimeout"
-    ) {
-      return true;
-    }
-    const msg = typeof err.message === "string" ? err.message : "";
-    if (
-      msg.includes("fetch failed") ||
-      msg.includes("ECONNRESET") ||
-      msg.includes("ETIMEDOUT") ||
-      msg.includes("EAI_AGAIN")
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * [INTERNAL HELPER] Wrapper retry dengan backoff linear (1s, 2s, 3s).
-   * Pola sama dengan SupabaseFileStorage._uploadWithRetry untuk konsistensi.
-   */
-  async _withRetry(fn, label, maxRetries = 3) {
-    let attempt = 0;
-    let lastError = null;
-
-    while (attempt < maxRetries) {
-      try {
-        if (attempt > 0) {
-          console.log(`⚠️ [Backblaze] Retry ${label} #${attempt}...`);
-        }
-        return await fn();
-      } catch (err) {
-        lastError = err;
-        attempt += 1;
-
-        if (!this._isNetworkError(err)) break;
-
-        await new Promise((resolve) =>
-          setTimeout(resolve, attempt * 1000)
-        );
-      }
-    }
-
-    console.error(
-      `❌ [Backblaze] ${label} gagal total setelah ${maxRetries}x:`,
-      lastError?.message
-    );
-
-    const code = lastError?.$metadata?.httpStatusCode;
-    if (code && [502, 503, 504].includes(code)) {
-      throw CommonError.ServiceUnavailable(
-        "Layanan Storage sedang sibuk. Silakan coba sebentar lagi."
-      );
-    }
-    throw CommonError.InternalServerError(
-      `Gagal ${label} ke Backblaze: ${lastError?.message || "unknown error"}`
-    );
-  }
-
-  /**
    * @description Upload file umum ke Backblaze B2 (with Retry).
    */
   async uploadFile(filePath, buffer, contentType) {
-    return this._withRetry(async () => {
-      await this.client.send(
-        new PutObjectCommand({
-          Bucket: this.bucket,
-          Key: filePath,
-          Body: buffer,
-          ContentType: contentType,
-        })
+    try {
+      return await withNetworkRetry(
+        async () => {
+          await this.client.send(
+            new PutObjectCommand({
+              Bucket: this.bucket,
+              Key: filePath,
+              Body: buffer,
+              ContentType: contentType,
+            })
+          );
+          return filePath;
+        },
+        { label: "Backblaze upload", maxRetries: 3 }
       );
-      return filePath;
-    }, "upload");
+    } catch (err) {
+      const status = err?.$metadata?.httpStatusCode;
+      if (status && [502, 503, 504].includes(status)) {
+        throw CommonError.ServiceUnavailable(
+          "Layanan Storage sedang sibuk. Silakan coba sebentar lagi."
+        );
+      }
+      throw CommonError.InternalServerError(
+        `Gagal upload ke Backblaze: ${err?.message || "unknown error"}`
+      );
+    }
   }
 
   /**
@@ -161,20 +112,29 @@ class BackblazeFileStorage {
    * @description Download file dan kembalikan sebagai Buffer.
    */
   async downloadFileAsBuffer(filePath) {
-    return this._withRetry(async () => {
-      const res = await this.client.send(
-        new GetObjectCommand({
-          Bucket: this.bucket,
-          Key: filePath,
-        })
-      );
+    try {
+      return await withNetworkRetry(
+        async () => {
+          const res = await this.client.send(
+            new GetObjectCommand({
+              Bucket: this.bucket,
+              Key: filePath,
+            })
+          );
 
-      const chunks = [];
-      for await (const chunk of res.Body) {
-        chunks.push(chunk);
-      }
-      return Buffer.concat(chunks);
-    }, "download");
+          const chunks = [];
+          for await (const chunk of res.Body) {
+            chunks.push(chunk);
+          }
+          return Buffer.concat(chunks);
+        },
+        { label: "Backblaze download", maxRetries: 3 }
+      );
+    } catch (err) {
+      throw CommonError.InternalServerError(
+        `Gagal download dari Backblaze: ${err?.message || "unknown error"}`
+      );
+    }
   }
 
   /**
