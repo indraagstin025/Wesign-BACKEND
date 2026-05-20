@@ -105,7 +105,9 @@ export class GroupSignatureService {
      * [FIX #4] Hanya bisa diubah bila status masih 'draft' (bukan 'final').
      */
     async updateDraftPosition(userId, signatureId, positionData) {
-        const existing = await this.groupSignatureRepository.findById(signatureId);
+        // [BE-17] Pakai findOwnershipById (light) — kita hanya butuh signerId
+        //   untuk authorization. Heavy include signer:true tidak perlu.
+        const existing = await this.groupSignatureRepository.findOwnershipById(signatureId);
         if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
         if (String(existing.signerId) !== String(userId)) {
             throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
@@ -129,7 +131,8 @@ export class GroupSignatureService {
      * [FIX #4] Hanya draft yang boleh dihapus; signature 'final' bagian dari audit trail.
      */
     async deleteDraft(userId, signatureId) {
-        const existing = await this.groupSignatureRepository.findById(signatureId);
+        // [BE-17] Light variant — hanya butuh signerId untuk authorization.
+        const existing = await this.groupSignatureRepository.findOwnershipById(signatureId);
         if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
         if (String(existing.signerId) !== String(userId)) {
             throw CommonError.Forbidden("Anda tidak memiliki izin menghapus tanda tangan ini.");
