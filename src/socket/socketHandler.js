@@ -2,6 +2,7 @@ import prisma from '../config/prismaClient.js';
 import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
+import { get, set } from '../lib/cache.js';
 
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
@@ -174,30 +175,64 @@ export const initSocket = (io) => {
             });
 
             // 2. Beri tahu user BARU tentang user LAMA
+            //
+            // [BE-10] `fetchSockets()` adalah cross-cluster query (broadcast
+            //   pubsub query lalu await semua reply) — biaya signifikan untuk
+            //   multi-instance dengan Redis adapter. Cache hasil per-room di
+            //   Redis dengan TTL pendek (5 detik) supaya burst join (mis. 10
+            //   user buka dokumen bersamaan) hanya 1× fetchSockets, sisanya
+            //   cache hit.
+            //
+            //   TTL pendek = trade-off: kalau ada user yang join/leave dalam
+            //   5 detik tersebut, list yang di-emit ke user baru bisa stale.
+            //   Tapi `user_joined` / `user_left` event tetap di-broadcast
+            //   real-time, jadi UI akan sync ulang dengan cepat.
             try {
-                const sockets = await io.in(documentId).fetchSockets();
+                const cacheKey = `room:users:${documentId}`;
+                const cachedUsers = await get(cacheKey);
+                let uniqueUsers;
 
-                const existingUsers = sockets
-                    .map(s => {
-                        const u = s.data.user || s.user;
-                        if (!u) return null;
+                if (cachedUsers) {
+                    // Cache hit — parse + filter user yang join sekarang dari list
+                    const parsed = JSON.parse(cachedUsers);
+                    uniqueUsers = parsed.filter(
+                        (u) => String(u.userId) !== String(socket.user.id),
+                    );
+                } else {
+                    // Cache miss — query cross-cluster
+                    const sockets = await io.in(documentId).fetchSockets();
 
-                        return {
-                            userId: u.id,
-                            userName: u.name,
-                            profilePictureUrl: u.profilePictureUrl // Sudah Full URL
-                        };
-                    })
-                    .filter(u => u && u.userId && String(u.userId) !== String(socket.user.id));
+                    const existingUsers = sockets
+                        .map(s => {
+                            const u = s.data.user || s.user;
+                            if (!u) return null;
 
-                // Deduplikasi User
-                const uniqueUsers = [];
-                const seenIds = new Set();
-                for (const u of existingUsers) {
-                    if (!seenIds.has(u.userId)) {
-                        seenIds.add(u.userId);
-                        uniqueUsers.push(u);
+                            return {
+                                userId: u.id,
+                                userName: u.name,
+                                profilePictureUrl: u.profilePictureUrl // Sudah Full URL
+                            };
+                        })
+                        .filter(u => u && u.userId);
+
+                    // Deduplikasi User
+                    const dedupedUsers = [];
+                    const seenIds = new Set();
+                    for (const u of existingUsers) {
+                        if (!seenIds.has(u.userId)) {
+                            seenIds.add(u.userId);
+                            dedupedUsers.push(u);
+                        }
                     }
+
+                    // Cache full list (termasuk user saat ini supaya next join
+                    // dalam 5 detik tinggal filter — single source of truth).
+                    await set(cacheKey, dedupedUsers, 5);
+
+                    // Filter user yang sedang join sekarang dari emit
+                    uniqueUsers = dedupedUsers.filter(
+                        (u) => String(u.userId) !== String(socket.user.id),
+                    );
                 }
 
                 socket.emit("current_room_users", uniqueUsers);
