@@ -414,11 +414,11 @@ Frontend bisa pakai endpoint `GET /api/documents/counts` (baru) untuk replace 4�
 
 | ID | Issue | Status | File Utama | Effort | Commit |
 |----|-------|--------|------------|--------|--------|
-| P3-1 | Cache group detail + members (cross-user shared) | ⬜ Belum | `src/services/groupService.js` | 1.5 jam | — |
-| P3-2 | Refresh token revocation list | ⬜ Belum | `src/services/authService.js` | 1.5 jam | — |
-| P3-3 | Rate limiting per user/IP | ⬜ Belum | `src/middleware/rateLimiter.js` (baru) | 1.5 jam | — |
-| P3-4 | Audit trail signed URL cache | ⬜ Belum | `src/controllers/documentController.js` | 30 min | — |
-| P3-5 | User picture history cache | ⬜ Belum | `src/services/userService.js` | 30 min | — |
+| P3-1 | Cache group detail + members (cross-user shared) | ✅ Selesai | `src/services/groupService.js` | 1.5 jam | `2e74adf` |
+| P3-2 | Refresh token revocation list | ✅ Covered | `src/repository/prisma/PrismaAuthRepository.js` | — | (DB-level isRevoked + grace period detection) |
+| P3-3 | Rate limiting per user/IP (shared store) | ✅ Selesai | `src/middleware/rateLimitMiddleware.js` | 1.5 jam | `2e74adf` |
+| P3-4 | Audit trail signed URL cache | ✅ Selesai | `src/application/documents/DocumentUseCases.js` | 30 min | `2e74adf` |
+| P3-5 | User picture history cache | ✅ Selesai | `src/services/userService.js` | 30 min | `2e74adf` |
 
 ### Validation Checklist
 
