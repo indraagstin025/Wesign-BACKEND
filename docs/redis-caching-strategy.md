@@ -311,11 +311,11 @@ export async function updateProfile(userId, data) {
 
 | ID | Issue | Status | File Utama | Effort | Commit |
 |----|-------|--------|------------|--------|--------|
-| P2-1 | Cache document list (paginated) per filter | ⬜ Belum | `src/services/documentService.js` | 1.5 jam | — |
-| P2-2 | Cache package list (paginated) per filter | ⬜ Belum | `src/services/packageService.js` | 1.5 jam | — |
-| P2-3 | Cache document status counts (4× cascade → 1) | ⬜ Belum | `src/controllers/documentController.js` | 1 jam | — |
-| P2-4 | Cache package status counts | ⬜ Belum | `src/controllers/packageController.js` | 1 jam | — |
-| P2-5 | Cache document type whitelist (global) | ⬜ Belum | `src/services/documentService.js` | 30 min | — |
+| P2-1 | Cache document list (paginated) per filter | ✅ Selesai | `src/application/documents/DocumentUseCases.js` | 1.5 jam | `974f4d7` |
+| P2-2 | Cache package list (paginated) per filter | ✅ Selesai | `src/application/packages/PackageUseCases.js` | 1.5 jam | `974f4d7` |
+| P2-3 | Cache document status counts (4× cascade → 1) | ✅ Covered by BE-2 | `src/services/dashboardService.js` | — | `ad78bfd` |
+| P2-4 | Cache package status counts | ✅ Covered by BE-2 | `src/services/dashboardService.js` | — | `ad78bfd` |
+| P2-5 | Cache document type whitelist (global) | ✅ N/A | `src/config/constants.js` | — | (static const, no DB query) |
 
 ### Validation Checklist
 
