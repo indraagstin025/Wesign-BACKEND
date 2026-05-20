@@ -15,19 +15,33 @@
  * Mencegah skenario di mana token user A (yang somehow leaked) dipakai oleh
  * request authenticated sebagai user B.
  *
- * ## Persistence
+ * ## [BE-13] Persistence: Redis (multi-instance ready)
  *
- * Saat ini pakai in-memory `Map`. Untuk deployment multi-instance:
- *   - Tetap berjalan: tiap instance simpan token-nya sendiri.
- *   - Trade-off: token yang di-issue di instance A tidak valid di instance B
- *     → user perlu refresh /auth/me (penalty UX kecil).
- *   - Untuk benar-benar shared, ganti `validTokens` Map dengan Redis adapter.
- *     TODO: implement bila trafik produksi membutuhkan.
+ * Sebelumnya pakai in-memory `Map` — multi-instance broken (token issued di
+ * instance A tidak valid di instance B → user perlu refresh /auth/me).
+ *
+ * Sekarang pakai Redis dengan auto-expire via TTL:
+ * - `set(csrf:{token}, {userId, issuedAt}, TTL)` saat generate
+ * - `get(csrf:{token})` saat validate
+ * - `del(csrf:{token})` saat invalidate (single)
+ * - `SCAN csrf:user:{userId}:* + DEL` saat invalidate user tokens (logout)
+ *
+ * Plus mempertahankan in-memory fallback bila Redis tidak tersedia atau
+ * gagal — dev environment tetap bisa run, dan production tidak crash kalau
+ * Redis sempat down (degrade gracefully ke single-instance behavior).
+ *
+ * ## Key Pattern
+ *
+ * - `csrf:{token}` → JSON `{ userId, issuedAt }` dengan TTL 24 jam
+ * - `csrf:user:{userId}:{token}` → "1" (lookup index untuk invalidateUserTokens)
+ *   Pakai 2 key per token supaya bisa SCAN by userId tanpa harus iterate
+ *   semua token.
  */
 
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import AuthError from "../errors/AuthError.js";
+import { set, getJSON, invalidate as cacheInvalidate, invalidatePattern, isReady } from "../lib/cache.js";
 
 const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
 
@@ -50,64 +64,81 @@ const _decodeUserIdFromAuthHeader = (req) => {
 };
 
 /**
- * Store CSRF tokens yang valid (in-memory).
- *
- * Format value: { userId, issuedAt, expiresAt }
- *
- * userId disimpan untuk binding check pada `csrfValidation`.
+ * In-memory fallback bila Redis tidak tersedia.
+ * Sama struktur dengan implementasi lama (Map<token, {userId, issuedAt, expiresAt}>).
  */
-const validTokens = new Map();
+const memoryStore = new Map();
 
-const CSRF_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 jam
+const CSRF_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 jam
+const CSRF_TOKEN_TTL_MS = CSRF_TOKEN_TTL_SECONDS * 1000;
 
 /**
  * Cleanup expired CSRF tokens setiap 10 menit.
+ * Hanya dipakai untuk in-memory fallback. Redis auto-expire via TTL.
  */
 setInterval(
   () => {
     const now = Date.now();
-    for (const [token, data] of validTokens.entries()) {
+    for (const [token, data] of memoryStore.entries()) {
       if (data.expiresAt < now) {
-        validTokens.delete(token);
+        memoryStore.delete(token);
       }
     }
   },
   10 * 60 * 1000,
 );
 
+const cacheKey = (token) => `csrf:${token}`;
+const userIndexKey = (userId, token) => `csrf:user:${userId}:${token}`;
+
 /**
  * Generate dan store CSRF token bound ke userId.
  *
- * [M-2] Sebelumnya token tidak tahu siapa pemiliknya. Sekarang token
- *   "milik" satu user saja — saat validate, kita cek user yang authenticated
- *   sama dengan user saat issue.
+ * [BE-13] Async sekarang (sebelumnya sync). Caller yang sudah dalam fungsi
+ *   async (mis. `authController.me` via asyncHandler) tinggal tambah `await`.
+ *
+ * [M-2] Token "milik" satu user saja — saat validate, kita cek user yang
+ *   authenticated sama dengan user saat issue.
  *
  * @param {string} userId - ID user yang request token (dari `req.user.id`).
- * @returns {string} CSRF token (hex string 64 chars).
+ * @returns {Promise<string>} CSRF token (hex string 64 chars).
  */
-export const generateCsrfToken = (userId) => {
+export const generateCsrfToken = async (userId) => {
   if (!userId) {
     throw new Error("generateCsrfToken: userId wajib disediakan untuk binding.");
   }
 
   const token = crypto.randomBytes(32).toString("hex");
-  const expiresAt = Date.now() + CSRF_TOKEN_TTL_MS;
+  const safeUserId = String(userId);
+  const issuedAt = Date.now();
 
-  validTokens.set(token, {
-    userId: String(userId),
-    issuedAt: Date.now(),
-    expiresAt,
-  });
+  if (isReady()) {
+    // Primary: Redis. 2 key per token supaya invalidateUserTokens efisien.
+    await Promise.all([
+      set(cacheKey(token), { userId: safeUserId, issuedAt }, CSRF_TOKEN_TTL_SECONDS),
+      set(userIndexKey(safeUserId, token), "1", CSRF_TOKEN_TTL_SECONDS),
+    ]);
+  } else {
+    // Fallback: in-memory.
+    memoryStore.set(token, {
+      userId: safeUserId,
+      issuedAt,
+      expiresAt: issuedAt + CSRF_TOKEN_TTL_MS,
+    });
+  }
 
   return token;
 };
 
 /**
- * CSRF Token Validation Middleware
+ * CSRF Token Validation Middleware.
+ *
+ * [BE-13] Async — pakai `asyncHandler` agar caller tidak perlu wrap.
+ *
  * Skip untuk GET, HEAD, OPTIONS requests.
  * Validate untuk POST, PUT, DELETE, PATCH requests.
  */
-export const csrfValidation = (req, res, next) => {
+export const csrfValidation = async (req, res, next) => {
   // Skip CSRF check untuk GET, HEAD, OPTIONS (safe methods)
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) {
     return next();
@@ -129,18 +160,35 @@ export const csrfValidation = (req, res, next) => {
   const csrfToken = req.headers["x-csrf-token"];
 
   if (!csrfToken) {
-    throw AuthError.InvalidToken("CSRF token hilang. Header X-CSRF-Token diperlukan.");
+    return next(AuthError.InvalidToken("CSRF token hilang. Header X-CSRF-Token diperlukan."));
   }
 
-  const tokenData = validTokens.get(csrfToken);
+  let tokenData = null;
+
+  try {
+    if (isReady()) {
+      // Primary: Redis lookup
+      tokenData = await getJSON(cacheKey(csrfToken));
+    } else {
+      // Fallback: in-memory lookup (single instance)
+      const cached = memoryStore.get(csrfToken);
+      if (cached) {
+        if (cached.expiresAt < Date.now()) {
+          memoryStore.delete(csrfToken);
+          // expired — leave tokenData null
+        } else {
+          tokenData = { userId: cached.userId, issuedAt: cached.issuedAt };
+        }
+      }
+    }
+  } catch (err) {
+    // Cache error — fail-closed (reject token) untuk security
+    console.warn("[csrf] Lookup error:", err.message);
+    return next(AuthError.InvalidToken("Sistem CSRF tidak tersedia, coba lagi sebentar."));
+  }
 
   if (!tokenData) {
-    throw AuthError.InvalidToken("CSRF token tidak valid atau kadaluarsa.");
-  }
-
-  if (tokenData.expiresAt < Date.now()) {
-    validTokens.delete(csrfToken);
-    throw AuthError.InvalidToken("CSRF token telah kadaluarsa. Silakan refresh halaman dan coba lagi.");
+    return next(AuthError.InvalidToken("CSRF token tidak valid atau kadaluarsa."));
   }
 
   // [M-2] Verifikasi token milik user yang authenticated saat ini.
@@ -154,7 +202,7 @@ export const csrfValidation = (req, res, next) => {
   // route-level setelah CSRF middleware ini lewat.
   const authenticatedUserId = req.user?.id ? String(req.user.id) : _decodeUserIdFromAuthHeader(req);
   if (authenticatedUserId && authenticatedUserId !== tokenData.userId) {
-    throw AuthError.InvalidToken("CSRF token tidak terkait dengan user saat ini.");
+    return next(AuthError.InvalidToken("CSRF token tidak terkait dengan user saat ini."));
   }
 
   next();
@@ -163,10 +211,18 @@ export const csrfValidation = (req, res, next) => {
 /**
  * Invalidate CSRF token setelah digunakan (optional, untuk extra security).
  * Bisa di-enable untuk one-time-use tokens.
+ *
+ * [BE-13] Async sekarang.
  */
-export const invalidateCsrfToken = (token) => {
-  if (token) {
-    validTokens.delete(token);
+export const invalidateCsrfToken = async (token) => {
+  if (!token) return;
+
+  if (isReady()) {
+    // Hapus key utama. Index user akan auto-expire via TTL (kita tidak
+    // tahu userId di sini tanpa lookup tambahan — accept stale index).
+    await cacheInvalidate(cacheKey(token));
+  } else {
+    memoryStore.delete(token);
   }
 };
 
@@ -174,15 +230,53 @@ export const invalidateCsrfToken = (token) => {
  * Invalidate semua token milik user tertentu.
  * Berguna saat logout / password reset / suspicious activity.
  *
+ * [BE-13] Async + Redis SCAN-based invalidation.
+ *
  * @param {string} userId
- * @returns {number} Jumlah token yang di-invalidate.
+ * @returns {Promise<number>} Jumlah token yang di-invalidate.
  */
-export const invalidateUserTokens = (userId) => {
+export const invalidateUserTokens = async (userId) => {
   const safeUserId = String(userId);
+
+  if (isReady()) {
+    // SCAN semua index keys csrf:user:{userId}:* lalu hapus key utamanya juga
+    const indexPattern = `csrf:user:${safeUserId}:*`;
+    let count = 0;
+
+    try {
+      // Pertama, ambil semua token via index
+      const { getClient } = await import("../lib/cache.js");
+      const client = getClient();
+      if (!client) return 0;
+
+      const tokensToDelete = [];
+      for await (const key of client.scanIterator({ MATCH: indexPattern, COUNT: 100 })) {
+        const keys = Array.isArray(key) ? key : [key];
+        for (const k of keys) {
+          // key format: csrf:user:{userId}:{token}
+          const parts = k.split(":");
+          const token = parts[parts.length - 1];
+          tokensToDelete.push(cacheKey(token));
+        }
+      }
+
+      // Hapus semua key utama + index keys
+      const idxDeleted = await invalidatePattern(indexPattern);
+      if (tokensToDelete.length > 0) {
+        await client.del(tokensToDelete);
+      }
+      count = Math.max(idxDeleted, tokensToDelete.length);
+    } catch (err) {
+      console.warn("[csrf] invalidateUserTokens fail:", err.message);
+    }
+    return count;
+  }
+
+  // Fallback in-memory
   let count = 0;
-  for (const [token, data] of validTokens.entries()) {
+  for (const [token, data] of memoryStore.entries()) {
     if (data.userId === safeUserId) {
-      validTokens.delete(token);
+      memoryStore.delete(token);
       count += 1;
     }
   }

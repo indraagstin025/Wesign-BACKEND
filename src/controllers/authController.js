@@ -111,7 +111,8 @@ export const createAuthController = (authService) => {
      */
     me: asyncHandler(async (req, res) => {
       // [M-2] CSRF token bound ke userId — token user A tidak bisa dipakai user B.
-      const csrfToken = generateCsrfToken(req.user.id);
+      // [BE-13] generateCsrfToken sekarang async (Redis-backed).
+      const csrfToken = await generateCsrfToken(req.user.id);
       return sendSuccess(res, "Data user berhasil diambil", {
         user: req.user,
         csrfToken: csrfToken,
