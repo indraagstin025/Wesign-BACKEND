@@ -3,6 +3,52 @@ import UserError from "../errors/UserError.js";
 import CommonError from "../errors/CommonError.js";
 import { DOCUMENT_LIMITS, USER_QUOTAS } from "../config/constants.js";
 import { invalidateAuthUserCache } from "../middleware/authMiddleware.js";
+import { cacheAside, invalidate } from "../lib/cache.js";
+
+/**
+ * [Redis P1-4] Cache key + TTL untuk profile & quota.
+ *
+ * Profile (`user:profile:{userId}`) — TTL 5 menit. Invalidate saat user
+ *   update profile sendiri (name/phone/title/address/picture).
+ *
+ * Quota (`user:quota:{userId}`) — TTL 60 detik. Berisi `userStatus` + counts
+ *   (ownedGroups, personalDocuments). Counts berubah dari banyak entry point
+ *   (create/delete document, create/delete group), jadi pakai TTL pendek
+ *   instead of explicit invalidation di setiap mutation. User akan lihat
+ *   data agak lag tapi tidak signifikan untuk UX.
+ *
+ * Untuk update quota immediately effective (mis. setelah create document
+ * langsung tampilkan quota baru), caller bisa panggil `invalidateUserQuotaCache(userId)`.
+ */
+const PROFILE_CACHE_TTL_SECONDS = 5 * 60;
+const QUOTA_CACHE_TTL_SECONDS = 60;
+const profileCacheKey = (userId) => `user:profile:${userId}`;
+const quotaCacheKey = (userId) => `user:quota:${userId}`;
+
+/**
+ * Helper public — invalidate cache profile + quota sekaligus.
+ * Berguna untuk caller external (mis. adminService, documentService).
+ *
+ * @param {string} userId
+ */
+export const invalidateUserCache = async (userId) => {
+  if (!userId) return;
+  await Promise.all([
+    invalidate(profileCacheKey(userId)),
+    invalidate(quotaCacheKey(userId)),
+  ]);
+};
+
+/**
+ * Helper public — invalidate quota cache saja (untuk mutation yang
+ * affect counters tapi tidak profile).
+ *
+ * @param {string} userId
+ */
+export const invalidateUserQuotaCache = async (userId) => {
+  if (!userId) return;
+  await invalidate(quotaCacheKey(userId));
+};
 
 export class UserService {
   constructor(userRepository, fileStorage) {
@@ -27,17 +73,23 @@ export class UserService {
    * Mengubah path file menjadi Public URL bersih.
    * [NOTE] Data 'userStatus' dan 'premiumUntil' otomatis terbawa karena
    * update pada PrismaUserRepository.
+   *
+   * [Redis P1-4] Cache 5 menit di key `user:profile:{userId}`. Mutation
+   *   profile via `updateUserProfile*` / `deleteUserProfilePicture` /
+   *   admin update akan invalidate cache.
    */
   async getMyProfile(userId) {
-    const user = await this.userRepository.findById(userId);
-    if (!user) {
-      throw UserError.NotFound();
-    }
-
-    // [REMOVE]: Formatting dipindahkan ke Controller/Helper agar terpusat
-    // if (user.profilePictureUrl) { ... }
-
-    return user;
+    return cacheAside(
+      profileCacheKey(userId),
+      async () => {
+        const user = await this.userRepository.findById(userId);
+        if (!user) {
+          throw UserError.NotFound();
+        }
+        return user;
+      },
+      PROFILE_CACHE_TTL_SECONDS,
+    );
   }
 
   /**
@@ -67,7 +119,12 @@ export class UserService {
 
     // [BE-15] Invalidate auth cache supaya `name`/`email` change immediately effective
     //   di authMiddleware (tidak perlu nunggu TTL 5 menit).
-    await invalidateAuthUserCache(userId);
+    // [Redis P1-4] Invalidate juga profile + quota cache sekaligus.
+    await Promise.all([
+      invalidateAuthUserCache(userId),
+      invalidate(profileCacheKey(userId)),
+      invalidate(quotaCacheKey(userId)),
+    ]);
 
     return updated;
   }
@@ -111,7 +168,11 @@ export class UserService {
     await this.userRepository.update(userId, allowedUpdates);
 
     // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
-    await invalidateAuthUserCache(userId);
+    // [Redis P1-4] + profile cache (URL picture berubah).
+    await Promise.all([
+      invalidateAuthUserCache(userId),
+      invalidate(profileCacheKey(userId)),
+    ]);
 
     return this.getFullUserProfileData(userId);
   }
@@ -134,7 +195,11 @@ export class UserService {
     await this.userRepository.update(userId, allowedUpdates);
 
     // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
-    await invalidateAuthUserCache(userId);
+    // [Redis P1-4] + profile cache (URL picture berubah).
+    await Promise.all([
+      invalidateAuthUserCache(userId),
+      invalidate(profileCacheKey(userId)),
+    ]);
 
     return this.getFullUserProfileData(userId);
   }
@@ -188,6 +253,9 @@ export class UserService {
     // [BE-24] Atomic delete + (kalau perlu) clear profilePictureUrl di user
     await this.userRepository.deletePictureInTransaction(userId, pictureId, picture.isActive);
 
+    // [Redis P1-4] Profile cache stale — picture history berubah.
+    await invalidate(profileCacheKey(userId));
+
     return this.getFullUserProfileData(userId);
   }
 
@@ -207,10 +275,28 @@ export class UserService {
   /**
    * [QUOTA] Mengambil informasi quota dan usage untuk user.
    * Digunakan oleh Frontend untuk menampilkan limit & progress bar.
+   *
+   * [Redis P1-4] Cache 60 detik di key `user:quota:{userId}`. TTL pendek
+   *   sengaja dipilih supaya tidak perlu invalidate dari banyak entry point
+   *   (create/delete document, create/delete group, dll) — user akan lihat
+   *   counter terlambat max 1 menit, acceptable trade-off untuk progress bar.
+   *
    * @param {string} userId
    * @returns {Promise<Object>} Quota info dengan limits dan current usage
    */
   async getUserQuota(userId) {
+    return cacheAside(
+      quotaCacheKey(userId),
+      () => this._buildUserQuota(userId),
+      QUOTA_CACHE_TTL_SECONDS,
+    );
+  }
+
+  /**
+   * @private
+   * Build quota object dari DB. Dipanggil oleh `getUserQuota` pada cache miss.
+   */
+  async _buildUserQuota(userId) {
     const user = await this.userRepository.findById(userId);
     if (!user) throw UserError.NotFound();
 
