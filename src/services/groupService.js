@@ -56,6 +56,49 @@ export class GroupService {
   }
 
   /**
+   * [BE-4] Mengambil ringkasan grup (metadata + counts) untuk view ringan.
+   *
+   * Endpoint `/groups/:id/summary` pakai method ini → response ~5KB
+   * vs ~50-200KB untuk `getGroupById`. Cocok untuk page header,
+   * breadcrumb, sidebar, atau pre-load saat user klik sebelum buka full detail.
+   *
+   * @param {number} groupId
+   * @param {string} userId
+   * @returns {Promise<object>}
+   */
+  async getGroupSummary(groupId, userId) {
+    const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
+    if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
+
+    const group = await this.groupRepository.findSummaryById(groupId);
+    if (!group) throw GroupError.NotFound(groupId);
+
+    // Flatten _count → top-level untuk konsistensi dengan getAllUserGroups
+    const { _count, ...rest } = group;
+    return {
+      ...rest,
+      members_count: _count?.members || 0,
+      docs_count: _count?.documents || 0,
+      // viewerRole untuk UI (admin button visibility, dll)
+      viewerRole: member.role,
+    };
+  }
+
+  /**
+   * [BE-4] Mengambil anggota grup dengan pagination.
+   *
+   * @param {number} groupId
+   * @param {string} userId
+   * @param {object} options - { page, limit, search }
+   */
+  async getGroupMembers(groupId, userId, { page = 1, limit = 20, search = null } = {}) {
+    const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
+    if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
+
+    return this.groupMemberRepository.findMembersByGroupId(groupId, { page, limit, search });
+  }
+
+  /**
    * Creates an invitation.
    */
   async createInvitation(groupId, inviterId, role) {

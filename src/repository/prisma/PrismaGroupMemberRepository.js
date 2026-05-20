@@ -182,6 +182,72 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
   }
 
   /**
+   * [BE-4] Members listing dengan pagination + optional search.
+   *
+   * Sebelumnya frontend ambil semua members via `findById` (yang juga bawa
+   * 100 documents + signerRequests). Endpoint `/groups/:id/members?page=X`
+   * pakai method ini untuk fetch hanya members slice yang dipakai.
+   *
+   * @param {number} groupId
+   * @param {object} [options]
+   * @param {number} [options.page=1]
+   * @param {number} [options.limit=20]
+   * @param {string|null} [options.search] - Filter case-insensitive by user name/email.
+   * @returns {Promise<{ data: object[], pagination: { page, limit, total, totalPages } }>}
+   */
+  async findMembersByGroupId(groupId, { page = 1, limit = 20, search = null } = {}) {
+    try {
+      const skip = (Math.max(1, page) - 1) * limit;
+      const where = { groupId };
+      if (search && search.trim()) {
+        const term = search.trim();
+        where.user = {
+          OR: [
+            { name: { contains: term, mode: "insensitive" } },
+            { email: { contains: term, mode: "insensitive" } },
+          ],
+        };
+      }
+
+      const [total, data] = await Promise.all([
+        this.prisma.groupMember.count({ where }),
+        this.prisma.groupMember.findMany({
+          where,
+          skip,
+          take: Math.max(1, Math.min(limit, 100)),
+          orderBy: [
+            { role: "asc" }, // admin_group dulu (alphabetical)
+            { joinedAt: "asc" },
+          ],
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                userStatus: true,
+                profilePictureUrl: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+      return {
+        data,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
+      };
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil anggota grup: ${err.message}`);
+    }
+  }
+
+  /**
    * @description Menghapus keanggotaan berdasarkan ID unik record GroupMember.
    * @param {number} memberId - ID unik dari tabel GroupMember (INT).
    * @returns {Promise<object>}
