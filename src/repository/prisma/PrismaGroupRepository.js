@@ -141,6 +141,47 @@ export class PrismaGroupRepository extends GroupRepository {
     }
   }
 
+  /**
+   * [BE-4] Lightweight metadata + counts only — no nested relations.
+   *
+   * Sebelumnya frontend selalu panggil `findById` (heavy: members + 100 docs +
+   * signerRequests + signatureGroup) bahkan untuk view yang cuma butuh nama +
+   * member count + doc count. Endpoint baru `GET /groups/:id/summary` pakai
+   * method ini untuk response ~5KB instead of 50-200KB.
+   *
+   * @param {number} groupId
+   * @returns {Promise<object|null>} { id, name, code, createdAt, admin: {...}, _count: { members, documents } }
+   */
+  async findSummaryById(groupId) {
+    try {
+      return await this.prisma.group.findUnique({
+        where: { id: groupId },
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          adminId: true,
+          createdAt: true,
+          updatedAt: true,
+          admin: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              userStatus: true,
+              profilePictureUrl: true,
+            },
+          },
+          _count: {
+            select: { members: true, documents: true },
+          },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari ringkasan grup: ${err.message}`);
+    }
+  }
+
   async countByAdminId(adminId) {
     try {
       const result = await this.prisma.group.count({

@@ -107,6 +107,53 @@ export const createGroupController = (groupService) => {
     }),
 
     /**
+     * @description [BE-4] Ringkasan grup ringan (metadata + counts).
+     *   Cocok untuk header, breadcrumb, atau pre-fetch sebelum buka detail penuh.
+     *   Response ~5KB vs ~50-200KB untuk getGroupById.
+     * @route GET /api/groups/:groupId/summary
+     */
+    getGroupSummary: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+
+      const summary = await groupService.getGroupSummary(groupId, userId);
+
+      // Normalisasi single avatar admin
+      if (summary.admin) {
+        summary.admin.profilePictureUrl = formatAvatarUrl(summary.admin.profilePictureUrl);
+      }
+
+      return sendSuccess(res, "Ringkasan grup berhasil diambil.", summary);
+    }),
+
+    /**
+     * @description [BE-4] List anggota grup dengan pagination.
+     *   Sebelumnya members hanya tersedia via getGroupById (full payload).
+     *   Endpoint ini cocok untuk member tab / dialog yang butuh paginated list.
+     * @route GET /api/groups/:groupId/members?page=1&limit=20&search=
+     */
+    getGroupMembers: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 20;
+      const search = req.query.search?.trim() || null;
+
+      const result = await groupService.getGroupMembers(groupId, userId, { page, limit, search });
+
+      // Normalisasi avatar di list members
+      if (result.data) {
+        for (const member of result.data) {
+          if (member.user) {
+            member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
+          }
+        }
+      }
+
+      return sendSuccess(res, "Anggota grup berhasil diambil.", result);
+    }),
+
+    /**
      * @description Mengubah nama grup yang sudah ada.
      */
     updateGroup: asyncHandler(async (req, res) => {
