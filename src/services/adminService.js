@@ -1,4 +1,5 @@
 import CommonError from "../errors/CommonError.js";
+import { invalidateAuthUserCache } from "../middleware/authMiddleware.js";
 
 /**
  * Service untuk fungsionalitas khusus Admin (Manajemen User, Statistik, Audit).
@@ -51,16 +52,26 @@ export class AdminService {
 
   /**
    * Memperbarui data user tertentu.
+   *
+   * [BE-15] Invalidate auth cache supaya perubahan `name`/`email`/`isSuperAdmin`/
+   *   `userStatus` immediately effective di authMiddleware (tidak perlu nunggu TTL 5 menit).
+   *   Penting untuk admin action — mis. suspend user harus segera berlaku.
    */
   async updateUser(userId, data) {
-    return this.adminRepository.updateUserById(userId, data);
+    const updated = await this.adminRepository.updateUserById(userId, data);
+    await invalidateAuthUserCache(userId);
+    return updated;
   }
 
   /**
    * Admin menghapus user secara permanen.
+   *
+   * [BE-15] Invalidate auth cache untuk user yang dihapus — supaya request
+   *   in-flight dengan token user tersebut langsung gagal di middleware.
    */
   async deleteUser(targetUserId, adminId, req) {
     const result = await this.adminRepository.deleteUserById(targetUserId);
+    await invalidateAuthUserCache(targetUserId);
 
     await this._logActivity("DELETE_USER", adminId, targetUserId, "Admin menghapus user permanen.", req);
     
