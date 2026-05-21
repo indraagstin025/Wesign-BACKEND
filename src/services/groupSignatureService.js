@@ -4,7 +4,6 @@ import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
 /**
  * @file groupSignatureService.js
  * @description Service untuk manajemen tanda tangan dalam grup (Kolaborasi).
- * ✅ Draft disimpan di Redis, hanya data final yang masuk PostgreSQL.
  */
 export class GroupSignatureService {
     /**
@@ -37,10 +36,6 @@ export class GroupSignatureService {
         this.io = io;
         this.notificationService = notificationService;
     }
-
-    // =============================================
-    // ✅ REDIS HELPERS UNTUK DRAFT SIGNATURES
-    // =============================================
 
     /**
      * [DRAFT] Menyimpan Draft Tanda Tangan Group (Auto-save Drag & Drop).
@@ -96,13 +91,6 @@ export class GroupSignatureService {
         // Hubungkan SignerRequest ke ID tanda tangan (sinkronisasi awal).
         await this.groupDocumentSignerRepository.updateSignatureId(documentId, safeUserId, result.id);
 
-        // 2. ✅ Cache ke Redis (agar updateDraftPosition bisa lookup cepat)
-        const redisDraft = {
-            ...result,
-            documentId: documentId,
-        };
-        await this._saveDraftToRedis(documentId, safeUserId, redisDraft);
-
         this._emitToGroup(document.groupId, "group_document_update", {
             action: "draft_saved",
             documentId,
@@ -128,13 +116,13 @@ export class GroupSignatureService {
             throw CommonError.BadRequest("Tanda tangan final tidak dapat diubah posisinya.");
         }
 
-        // Fallback: Langsung update PostgreSQL
-        const existing = await this.groupSignatureRepository.findById(signatureId);
-        if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
-        if (String(existing.signerId) !== safeUserId) {
-            throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
-        }
-        const updated = await this.groupSignatureRepository.update(signatureId, updateFields);
+        const updated = await this.groupSignatureRepository.update(signatureId, {
+            positionX: positionData.positionX,
+            positionY: positionData.positionY,
+            width: positionData.width,
+            height: positionData.height,
+            pageNumber: positionData.pageNumber,
+        });
         return updated;
     }
 
@@ -153,12 +141,6 @@ export class GroupSignatureService {
             throw CommonError.BadRequest("Tanda tangan final tidak dapat dihapus.");
         }
 
-        // 2. Hapus dari PostgreSQL
-        const existing = await this.groupSignatureRepository.findById(signatureId);
-        if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
-        if (String(existing.signerId) !== safeUserId) {
-            throw CommonError.Forbidden("Anda tidak memiliki izin menghapus tanda tangan ini.");
-        }
         const result = await this.groupSignatureRepository.delete(signatureId);
         return result && result.count > 0;
     }
