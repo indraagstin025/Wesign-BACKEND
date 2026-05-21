@@ -72,7 +72,7 @@ export class PrismaGroupRepository extends GroupRepository {
               id: true,
               status: true,
               signedAt: true,
-              userId: true,
+              signerId: true,
               pageNumber: true,
               positionX: true,
               positionY: true,
@@ -150,7 +150,7 @@ export class PrismaGroupRepository extends GroupRepository {
    * method ini untuk response ~5KB instead of 50-200KB.
    *
    * @param {number} groupId
-   * @returns {Promise<object|null>} { id, name, code, createdAt, admin: {...}, _count: { members, documents } }
+   * @returns {Promise<object|null>} { id, name, createdAt, admin: {...}, _count: { members, documents } }
    */
   async findSummaryById(groupId) {
     try {
@@ -159,7 +159,6 @@ export class PrismaGroupRepository extends GroupRepository {
         select: {
           id: true,
           name: true,
-          code: true,
           adminId: true,
           createdAt: true,
           updatedAt: true,
@@ -240,7 +239,7 @@ export class PrismaGroupRepository extends GroupRepository {
               id: true,
               status: true,
               signedAt: true,
-              userId: true,
+              signerId: true,
               pageNumber: true,
               positionX: true,
               positionY: true,
