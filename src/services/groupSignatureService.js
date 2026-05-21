@@ -103,27 +103,50 @@ export class GroupSignatureService {
     /**
      * [UPDATE POSITION] Update posisi draft group (Drag/Resize).
      * [FIX #4] Hanya bisa diubah bila status masih 'draft' (bukan 'final').
+     *
+     * [REALTIME-PERF] Optimisasi: 1 atomic UPDATE conditional alih-alih
+     * SELECT + UPDATE (2 round-trip ke DB). Where clause include guard
+     * status='draft' + signerId=userId, jadi:
+     *   - Bila signature tidak ada / status final / bukan owner → 0 row updated
+     *   - Bila valid → 1 row updated
+     *
+     * Saving: ~50ms RTT DB query per drop/resize. Dengan banyak drag,
+     * ini bisa jadi 100ms+ per gerakan jadi worth dioptimasi.
      */
     async updateDraftPosition(userId, signatureId, positionData) {
-        // [BE-17] Pakai findOwnershipById (light) — kita hanya butuh signerId
-        //   untuk authorization. Heavy include signer:true tidak perlu.
-        const existing = await this.groupSignatureRepository.findOwnershipById(signatureId);
-        if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
-        if (String(existing.signerId) !== String(userId)) {
-            throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
-        }
-        if (existing.status !== "draft") {
-            throw CommonError.BadRequest("Tanda tangan final tidak dapat diubah posisinya.");
+        const result = await this.groupSignatureRepository.updateConditional({
+            id: signatureId,
+            signerId: String(userId),
+            requireStatus: 'draft',
+            data: {
+                positionX: positionData.positionX,
+                positionY: positionData.positionY,
+                width: positionData.width,
+                height: positionData.height,
+                pageNumber: positionData.pageNumber,
+            },
+        });
+
+        // [REALTIME-PERF] Distinguishable error: kita hanya tahu update gagal,
+        // tidak tahu reason exact (not found vs final vs forbidden). Untuk
+        // hot path drag/resize, error klasifikasi tidak critical — UX
+        // recovery sama: rollback state, retry, atau abaikan. Klien tinggal
+        // gunakan code 400 generic untuk re-fetch state kalau perlu.
+        if (result.count === 0) {
+            // Lookup minimal untuk klasifikasi error (cold path, hanya saat error).
+            const existing = await this.groupSignatureRepository.findOwnershipById(signatureId);
+            if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
+            if (String(existing.signerId) !== String(userId)) {
+                throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
+            }
+            if (existing.status !== "draft") {
+                throw CommonError.BadRequest("Tanda tangan final tidak dapat diubah posisinya.");
+            }
+            throw CommonError.BadRequest("Update posisi gagal — silakan refresh halaman.");
         }
 
-        const updated = await this.groupSignatureRepository.update(signatureId, {
-            positionX: positionData.positionX,
-            positionY: positionData.positionY,
-            width: positionData.width,
-            height: positionData.height,
-            pageNumber: positionData.pageNumber,
-        });
-        return updated;
+        // Sukses — return minimal payload (caller controller hanya kirim 200 OK)
+        return { id: signatureId, ...positionData };
     }
 
     /**

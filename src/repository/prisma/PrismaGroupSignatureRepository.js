@@ -100,6 +100,43 @@ export class PrismaGroupSignatureRepository {
     }
 
     /**
+     * [REALTIME-PERF] Atomic conditional UPDATE untuk hot path drag/resize.
+     *
+     * Sebelumnya `updateDraftPosition` di service: SELECT (auth check) +
+     * UPDATE (apply position) = 2 round-trip DB → ~100ms. Di Railway US
+     * dengan user Indonesia, ini noticeable per drop event.
+     *
+     * Sekarang: 1 UPDATE dengan WHERE include guard signerId + status.
+     * Postgres lakukan check di plan execution (sub-millisecond di-row level).
+     * Saving 1 round-trip → ~50ms tiap drop.
+     *
+     * @param {object} params
+     * @param {string} params.id - Signature ID
+     * @param {string} params.signerId - User ID (untuk ownership guard)
+     * @param {string} params.requireStatus - Status guard ("draft" untuk drag/resize)
+     * @param {object} params.data - Field yang di-update (positionX, positionY, width, height, pageNumber)
+     * @returns {Promise<{count: number}>} count = 1 kalau sukses, 0 kalau guard fail
+     */
+    async updateConditional({ id, signerId, requireStatus, data }) {
+        const cleanData = {};
+        // Whitelist field yang boleh di-update via conditional path
+        if (data.positionX !== undefined) cleanData.positionX = data.positionX;
+        if (data.positionY !== undefined) cleanData.positionY = data.positionY;
+        if (data.width !== undefined) cleanData.width = data.width;
+        if (data.height !== undefined) cleanData.height = data.height;
+        if (data.pageNumber !== undefined) cleanData.pageNumber = data.pageNumber;
+
+        return this.prisma.signatureGroup.updateMany({
+            where: {
+                id,
+                signerId,
+                ...(requireStatus ? { status: requireStatus } : {}),
+            },
+            data: cleanData,
+        });
+    }
+
+    /**
      * [M-9] Light variant findById khusus VerificationService.
      *
      * Hanya select field yang dibutuhkan oleh `_formatVerificationMetadata` —
