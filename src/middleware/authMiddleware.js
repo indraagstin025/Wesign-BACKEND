@@ -109,14 +109,13 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
     // tersebut bermanfaat untuk debug tapi memberi profile sistem ke pihak
     // yang membaca log aggregator. Nama error cukup untuk diagnostik umum.
     //
-    // [LOG-NOISE] Pakai console.warn (bukan error) untuk TokenExpiredError
-    // karena ini expected behavior — access token short-lived akan expired
-    // secara natural dan frontend handle via auto-refresh interceptor di
-    // services/api.js. Log sebagai error bikin false alarm di monitoring.
-    // JsonWebTokenError (signature invalid, malformed, dll) tetap pakai
-    // error level karena indikasi tampering atau bug.
+    // [LOG-NOISE] TokenExpiredError adalah expected behavior — access token
+    // short-lived akan expired secara natural dan frontend handle via
+    // auto-refresh interceptor di services/api.js. Tiap user aktif
+    // generate ini setiap ~15 menit — tidak ada nilai diagnostik untuk
+    // di-log. Suppress totally. JsonWebTokenError (signature invalid,
+    // malformed) tetap log error level karena indikasi tampering atau bug.
     if (error.name === "TokenExpiredError") {
-      console.warn("JWT Verification: TokenExpiredError (expected, frontend will auto-refresh)");
       throw AuthError.SessionExpired("Sesi berakhir. Silakan login kembali.");
     }
     console.error("JWT Verification Error:", error.name || "UnknownError");

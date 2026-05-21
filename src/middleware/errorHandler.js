@@ -15,24 +15,38 @@ import { Prisma } from "@prisma/client";
  * untuk hindari leak info.
  *
  * Log level dipilih berdasarkan severity:
- * - Client errors 4xx (validation, auth, not found, etc.) → `warn`, tanpa stack.
- *   Ini termasuk SESSION_EXPIRED yang sebenarnya expected behavior — token
- *   short-lived akan expired secara natural dan frontend handle via
- *   auto-refresh interceptor. Log sebagai `error` membuat false alarm di
- *   monitoring (alerting threshold ke-trigger oleh churn token natural).
+ * - Expected auth errors (SESSION_EXPIRED, INVALID_CREDENTIALS, MISSING_TOKEN,
+ *   INVALID_TOKEN) → suppressed total. Ini terjadi natural saat user aktif
+ *   (token expired tiap ~15 menit, login fail tiap salah password). Tidak
+ *   ada nilai diagnostik untuk di-log; bikin signal-to-noise jelek di
+ *   production log.
+ * - Lain client errors 4xx (validation, not found, forbidden) → `warn`, tanpa
+ *   stack. Tetap di-log karena indikasi user behavior anomalous.
  * - Server errors 5xx (DB down, internal exception) → `error` dengan stack.
  *
  * @private
  */
+const SUPPRESSED_ERROR_CODES = new Set([
+  "SESSION_EXPIRED",
+  "INVALID_CREDENTIALS",
+  "MISSING_TOKEN",
+  "INVALID_TOKEN",
+]);
+
 const _logError = (err, req) => {
   const isProduction = process.env.NODE_ENV === "production";
+
+  // Suppress expected auth errors total — tidak ada nilai diagnostik.
+  if (err.code && SUPPRESSED_ERROR_CODES.has(err.code)) {
+    return;
+  }
 
   // Tentukan severity berdasarkan statusCode (BaseError punya field statusCode,
   // selain itu treat sebagai 5xx).
   const statusCode = err.statusCode || 500;
   const isClientError = statusCode >= 400 && statusCode < 500;
 
-  // Client error 4xx (termasuk 401 SESSION_EXPIRED) — log sebagai warn tanpa stack.
+  // Client error 4xx (selain yang di-suppress) — log sebagai warn tanpa stack.
   // Stack trace di sini noise; backtrace SDK ke router/middleware bukan info
   // yang actionable. Code + message + path sudah cukup untuk diagnostik.
   const level = isClientError ? "warn" : "error";

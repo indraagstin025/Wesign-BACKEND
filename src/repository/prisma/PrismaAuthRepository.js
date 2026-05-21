@@ -180,7 +180,28 @@ class PrismaAuthRepository extends AuthRepository {
       const accessToken = this._generateAccessToken(user);
       const refreshToken = this._generateRefreshToken(user);
 
-      // ✅ [REDIS] Simpan Refresh Token ke Redis (bukan PostgreSQL lagi)
+      // Persist refresh token ke Postgres (untuk reuse detection +
+      // replacement chain di method refreshToken yang dependent ke
+      // field isRevoked / revokedAt / replacedById di tabel
+      // refresh_tokens). Best-effort: kalau gagal, login tetap sukses
+      // tapi user tidak akan bisa refresh nanti — itu lebih baik daripada
+      // login gagal total.
+      try {
+        await this.prisma.refreshToken.create({
+          data: {
+            token: refreshToken,
+            userId: user.id,
+            ipAddress: fingerprint.ip,
+            userAgent: fingerprint.userAgent,
+            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          }
+        });
+      } catch (err) {
+        console.warn("[AUTH] Gagal persist refresh token ke Postgres:", err.message);
+      }
+
+      // Cache refresh token ke Redis (untuk fast lookup tanpa hit DB di
+      // setiap auth check + revocation set untuk revoke-all).
       await this._saveRefreshTokenToRedis(refreshToken, user.id, fingerprint);
 
       return {
@@ -264,15 +285,15 @@ class PrismaAuthRepository extends AuthRepository {
         );
       }
 
-      // 3. ✅ [REDIS] Cari token di Redis (bukan PostgreSQL)
-      const storedData = await this._getRefreshTokenFromRedis(oldToken);
-      if (!storedData) {
-        throw AuthError.InvalidToken("Refresh token tidak ditemukan. Silakan login kembali.");
-      }
-
-      // 5. ROTASI TOKEN — Atomic transaction.
+      // 3. ROTASI TOKEN — Atomic transaction.
       //   [H-10] Track replacement chain (replacedById + revokedAt) agar
       //   benign reuse di tab lain bisa dideteksi via grace period.
+      //
+      //   Catatan: Redis hanya dipakai sebagai cache for fast lookup di
+      //   loginUser. Source of truth untuk reuse detection adalah Postgres
+      //   (storedToken.isRevoked / revokedAt / replacedById). Sebelumnya
+      //   ada double-check ke Redis di sini yang bikin login fresh gagal
+      //   refresh kalau Redis miss (cache evict, restart, dll).
       const user = storedToken.user;
       const newAccessToken = this._generateAccessToken(user);
       const newRefreshToken = this._generateRefreshToken(user);
@@ -299,6 +320,12 @@ class PrismaAuthRepository extends AuthRepository {
           }
         });
       });
+
+      // Sync Redis cache: tambah token baru, revoke yang lama.
+      // Best-effort — kalau Redis gagal, refresh tetap sukses karena
+      // Postgres adalah source of truth.
+      await this._saveRefreshTokenToRedis(newRefreshToken, user.id, fingerprint);
+      await this._revokeRefreshToken(oldToken, storedToken.userId);
 
       return {
         session: { access_token: newAccessToken, refresh_token: newRefreshToken, expires_in: 900 },
