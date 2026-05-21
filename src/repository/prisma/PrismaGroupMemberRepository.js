@@ -217,7 +217,7 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
           take: Math.max(1, Math.min(limit, 100)),
           orderBy: [
             { role: "asc" }, // admin_group dulu (alphabetical)
-            { joinedAt: "asc" },
+            { createdAt: "asc" }, // [BE-4 fix] schema pakai createdAt, bukan joinedAt
           ],
           include: {
             user: {
