@@ -313,45 +313,77 @@ export class AuditTrailGenerator {
       // Signature preview image (AUDIT-17) — right-aligned, aspect-ratio preserved
       if (signer.signatureImageUrl) {
         try {
-          const imgData = signer.signatureImageUrl.replace(/^data:image\/png;base64,/, "");
-          const imgBytes = Buffer.from(imgData, "base64");
-          if (imgBytes[0] === 0x89 && imgBytes[1] === 0x50 && imgBytes.length < 512 * 1024) {
-            const embedded = await pdfDoc.embedPng(imgBytes);
-            const { width: imgW, height: imgH } = embedded.size();
-            const imgRatio = imgW / imgH;
-
-            // Box max dimensions
-            const maxW = 90;
-            const maxH = 45;
-
-            // Scale to fit while preserving aspect ratio
-            let drawW, drawH;
-            if (imgRatio > maxW / maxH) {
-              drawW = maxW;
-              drawH = maxW / imgRatio;
-            } else {
-              drawH = maxH;
-              drawW = maxH * imgRatio;
-            }
-
-            const boxPad = 5;
-            const boxW = drawW + boxPad * 2;
-            const boxH = drawH + boxPad * 2;
-            const boxX = width - MARGIN - boxW - 5;
-            const boxY = yPos - boxH - 10;
-
-            // Label above
-            page.drawText("Signature:", { x: boxX, y: boxY + boxH + 5, size: 7, font: fonts.regular, color: GRAY });
-            // Border box
-            page.drawRectangle({
-              x: boxX, y: boxY, width: boxW, height: boxH,
-              borderColor: rgb(0.8, 0.8, 0.8), borderWidth: 0.5,
-              color: rgb(1, 1, 1),
-            });
-            // Image centered in box
-            page.drawImage(embedded, { x: boxX + boxPad, y: boxY + boxPad, width: drawW, height: drawH });
+          // [BUG-AUDIT-IMG] Hanya parse data URI base64. URL https akan
+          // skip preview di sini — pdfService sekarang pre-resolve URL
+          // https ke data URI sebelum pass ke generator (lihat
+          // _resolvedDataUri di pdfService step 3 → step 4).
+          const url = signer.signatureImageUrl;
+          if (!url.startsWith("data:image/")) {
+            // Defensive: skip kalau bukan data URI — generator tidak fetch.
+            throw new Error("non-data-uri-skip");
           }
-        } catch { /* skip preview if fails */ }
+          // Strip prefix `data:image/{png|jpeg|jpg|...};base64,`
+          const imgData = url.replace(/^data:image\/[a-z+]+;base64,/, "");
+          const imgBytes = Buffer.from(imgData, "base64");
+          if (imgBytes.length === 0 || imgBytes.length >= 512 * 1024) {
+            throw new Error("invalid-size");
+          }
+
+          // Detect format dari magic bytes (sama pattern dengan pdfService).
+          let embedded;
+          if (imgBytes[0] === 0x89 && imgBytes[1] === 0x50 && imgBytes[2] === 0x4E && imgBytes[3] === 0x47) {
+            embedded = await pdfDoc.embedPng(imgBytes);
+          } else if (imgBytes[0] === 0xFF && imgBytes[1] === 0xD8 && imgBytes[2] === 0xFF) {
+            embedded = await pdfDoc.embedJpg(imgBytes);
+          } else {
+            // Fallback try PNG → JPG
+            try {
+              embedded = await pdfDoc.embedPng(imgBytes);
+            } catch {
+              embedded = await pdfDoc.embedJpg(imgBytes);
+            }
+          }
+
+          const { width: imgW, height: imgH } = embedded.size();
+          const imgRatio = imgW / imgH;
+
+          // Box max dimensions
+          const maxW = 90;
+          const maxH = 45;
+
+          // Scale to fit while preserving aspect ratio
+          let drawW, drawH;
+          if (imgRatio > maxW / maxH) {
+            drawW = maxW;
+            drawH = maxW / imgRatio;
+          } else {
+            drawH = maxH;
+            drawW = maxH * imgRatio;
+          }
+
+          const boxPad = 5;
+          const boxW = drawW + boxPad * 2;
+          const boxH = drawH + boxPad * 2;
+          const boxX = width - MARGIN - boxW - 5;
+          const boxY = yPos - boxH - 10;
+
+          // Label above
+          page.drawText("Signature:", { x: boxX, y: boxY + boxH + 5, size: 7, font: fonts.regular, color: GRAY });
+          // Border box
+          page.drawRectangle({
+            x: boxX, y: boxY, width: boxW, height: boxH,
+            borderColor: rgb(0.8, 0.8, 0.8), borderWidth: 0.5,
+            color: rgb(1, 1, 1),
+          });
+          // Image centered in box
+          page.drawImage(embedded, { x: boxX + boxPad, y: boxY + boxPad, width: drawW, height: drawH });
+        } catch (err) {
+          // Skip preview gracefully — log untuk diagnostic, jangan crash
+          // generator kalau 1 signer punya image bermasalah.
+          if (err?.message && err.message !== "non-data-uri-skip" && err.message !== "invalid-size") {
+            console.warn(`[AuditTrail] Skip preview signature ${signer.email || "unknown"}: ${err.message}`);
+          }
+        }
       }
 
       yPos -= 15;
