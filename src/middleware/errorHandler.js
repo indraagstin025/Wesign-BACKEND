@@ -14,13 +14,32 @@ import { Prisma } from "@prisma/client";
  * Loggly, ELK). Dev tetap dapat stack trace; production stack disembunyikan
  * untuk hindari leak info.
  *
+ * Log level dipilih berdasarkan severity:
+ * - Client errors 4xx (validation, auth, not found, etc.) → `warn`, tanpa stack.
+ *   Ini termasuk SESSION_EXPIRED yang sebenarnya expected behavior — token
+ *   short-lived akan expired secara natural dan frontend handle via
+ *   auto-refresh interceptor. Log sebagai `error` membuat false alarm di
+ *   monitoring (alerting threshold ke-trigger oleh churn token natural).
+ * - Server errors 5xx (DB down, internal exception) → `error` dengan stack.
+ *
  * @private
  */
 const _logError = (err, req) => {
   const isProduction = process.env.NODE_ENV === "production";
+
+  // Tentukan severity berdasarkan statusCode (BaseError punya field statusCode,
+  // selain itu treat sebagai 5xx).
+  const statusCode = err.statusCode || 500;
+  const isClientError = statusCode >= 400 && statusCode < 500;
+
+  // Client error 4xx (termasuk 401 SESSION_EXPIRED) — log sebagai warn tanpa stack.
+  // Stack trace di sini noise; backtrace SDK ke router/middleware bukan info
+  // yang actionable. Code + message + path sudah cukup untuk diagnostik.
+  const level = isClientError ? "warn" : "error";
+
   const payload = {
     timestamp: new Date().toISOString(),
-    level: "error",
+    level,
     method: req.method,
     path: req.originalUrl,
     userId: req.user?.id,
@@ -29,11 +48,20 @@ const _logError = (err, req) => {
       name: err.name,
       message: err.message,
       code: err.code,
-      // Stack hanya di non-production untuk hindari leak path/struktur internal
-      stack: isProduction ? undefined : err.stack,
+      // Stack: hanya untuk 5xx dan non-production. 4xx tidak butuh stack
+      // karena origin selalu di middleware/controller validation, bukan
+      // bug runtime yang perlu di-trace.
+      stack: !isClientError && !isProduction ? err.stack : undefined,
     },
   };
-  console.error(JSON.stringify(payload));
+
+  // Pakai console.warn untuk 4xx supaya log aggregator bisa filter.
+  // (Datadog/Loggly map "warn" ke severity rendah, "error" ke alerting tier.)
+  if (level === "warn") {
+    console.warn(JSON.stringify(payload));
+  } else {
+    console.error(JSON.stringify(payload));
+  }
 };
 
 const errorHandler = (err, req, res, next) => {
