@@ -7,11 +7,33 @@ export class PrismaGroupDocumentSignerRepository {
   }
 
   /**
+   * @description [M-3] List signer aktif per dokumen — untuk re-validation diff.
+   *   Dipakai oleh `updateGroupDocumentSigners` agar diff dihitung dari state
+   *   DB terkini, bukan snapshot dari findById awal yang bisa stale (mis. ada
+   *   tab lain yang manipulasi signers concurrent).
+   * @param {string} documentId
+   * @returns {Promise<Array<{userId: string, status: string, user?: {name: string}}>>}
+   */
+  async findAllByDocumentId(documentId) {
+    try {
+      return await this.prisma.groupDocumentSigner.findMany({
+        where: { documentId },
+        select: {
+          userId: true,
+          status: true,
+          user: { select: { id: true, name: true } },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil daftar signer dokumen: ${err.message}`);
+    }
+  }
+
+  /**
    * Membuat daftar penanda tangan (Bulk Create).
    */
   async createSigners(documentId, userIds) {
     try {
-      const start = Date.now();
       const data = userIds.map((userId) => ({
         documentId,
         userId,
@@ -29,8 +51,8 @@ export class PrismaGroupDocumentSignerRepository {
   }
 
   /**
-   * Mencari request tanda tangan spesifik user & dokumen yang masih PENDING.
-   * [FIX #2.2] Filter status: "PENDING" wajib ada agar user yang sudah SIGNED tidak lolos.
+   * [DITAMBAHKAN] Mencari request tanda tangan spesifik user & dokumen yang masih PENDING.
+   * Ini adalah fungsi yang error sebelumnya.
    */
   async findPendingByUserAndDoc(userId, documentId) {
     try {
@@ -38,7 +60,7 @@ export class PrismaGroupDocumentSignerRepository {
         where: {
           userId: userId,
           documentId: documentId,
-          status: "PENDING", // [FIX] Aktifkan kembali — mencegah double-sign vulnerability
+          status: "PENDING",
         },
       });
       return result;
@@ -49,20 +71,26 @@ export class PrismaGroupDocumentSignerRepository {
 
   /**
    * Mencari dokumen yang PERLU ditandatangani oleh User tertentu (Untuk Dashboard).
+   * [GP-2] Optimized: hanya select field yang dibutuhkan untuk list view.
    */
   async findPendingByUser(userId) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupDocumentSigner.findMany({
         where: {
           userId,
           status: "PENDING",
         },
-        include: {
+        select: {
+          id: true,
+          status: true,
+          createdAt: true,
           document: {
-            include: {
-              currentVersion: true,
-              group: { select: { name: true } },
+            select: {
+              id: true,
+              title: true,
+              status: true,
+              createdAt: true,
+              group: { select: { id: true, name: true } },
             },
           },
         },
@@ -100,6 +128,8 @@ export class PrismaGroupDocumentSignerRepository {
 
   /**
    * [BARU] Menghubungkan ID tanda tangan ke signer request (tahap draft).
+   * [FIX #14] Hanya update signer yang masih PENDING agar tidak menggeser
+   * signatureGroupId milik signer yang sudah SIGNED.
    */
   async updateSignatureId(documentId, userId, signatureGroupId) {
     try {
@@ -107,6 +137,7 @@ export class PrismaGroupDocumentSignerRepository {
         where: {
           documentId: documentId,
           userId: userId,
+          status: "PENDING",
         },
         data: {
           signatureGroupId: signatureGroupId,
@@ -119,7 +150,6 @@ export class PrismaGroupDocumentSignerRepository {
 
   /**
    * Menghitung berapa orang yang BELUM tanda tangan di dokumen ini.
-   * [FIX #2.3] Tambahkan try-catch agar error DB tidak menjadi unhandled rejection.
    */
   async countPendingSigners(documentId) {
     try {
@@ -131,7 +161,7 @@ export class PrismaGroupDocumentSignerRepository {
       });
       return result;
     } catch (err) {
-      throw CommonError.DatabaseError(`Gagal menghitung signer pending: ${err.message}`);
+      throw CommonError.DatabaseError(`Gagal menghitung pending signers: ${err.message}`);
     }
   }
 
@@ -163,6 +193,59 @@ export class PrismaGroupDocumentSignerRepository {
     }
   }
 
+  /**
+   * [FIX #10] Mengganti daftar signer PENDING dalam satu transaksi atomik.
+   *
+   * Sebelumnya `groupDocumentService.updateGroupDocumentSigners` memanggil
+   * `Promise.all(toRemove.map(deleteSpecificSigner))` lalu `createSigners(toAdd)`
+   * secara terpisah — bila salah satu gagal di tengah jalan, signer berakhir
+   * pada keadaan tidak konsisten (sebagian dihapus, sebagian belum / belum dibuat).
+   *
+   * Menggabungkan delete + create menjadi single `$transaction` + memakai
+   * `deleteMany` dengan `userId: { in: ... }` jauh lebih aman dan efisien.
+   *
+   * @param {string} documentId
+   * @param {string[]} userIdsToRemove - signer PENDING yang akan dihapus.
+   * @param {string[]} userIdsToAdd - signer baru yang akan ditambahkan.
+   * @returns {Promise<{ removed: number, added: number }>}
+   */
+  async replacePendingSigners(documentId, userIdsToRemove = [], userIdsToAdd = []) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        let removed = 0;
+        let added = 0;
+
+        if (userIdsToRemove.length > 0) {
+          const result = await tx.groupDocumentSigner.deleteMany({
+            where: {
+              documentId,
+              userId: { in: userIdsToRemove },
+              status: "PENDING", // Safety: jangan pernah hapus signer SIGNED
+            },
+          });
+          removed = result.count;
+        }
+
+        if (userIdsToAdd.length > 0) {
+          const data = userIdsToAdd.map((userId) => ({
+            documentId,
+            userId,
+            status: "PENDING",
+          }));
+          const result = await tx.groupDocumentSigner.createMany({
+            data,
+            skipDuplicates: true,
+          });
+          added = result.count;
+        }
+
+        return { removed, added };
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengganti daftar penanda tangan: ${err.message}`);
+    }
+  }
+
   async resetSigners(documentId) {
     try {
       return await this.prisma.groupDocumentSigner.updateMany({
@@ -177,11 +260,18 @@ export class PrismaGroupDocumentSignerRepository {
     }
   }
 
+  /**
+   * [FIX #13] Tandai HANYA signer yang masih PENDING menjadi SIGNED.
+   * Mencegah override status signer yang sudah valid (audit trail tetap akurat).
+   * Catatan: dipakai untuk skenario "force complete" oleh admin.
+   */
   async markAllAsSigned(documentId) {
     try {
-      // Update semua signer di dokumen ini menjadi SIGNED
       return await this.prisma.groupDocumentSigner.updateMany({
-        where: { documentId: documentId },
+        where: {
+          documentId: documentId,
+          status: "PENDING",
+        },
         data: { status: "SIGNED" },
       });
     } catch (err) {
@@ -206,6 +296,56 @@ export class PrismaGroupDocumentSignerRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal membersihkan status signer member: ${err.message}`);
+    }
+  }
+
+  /**
+   * Update status signer menjadi REJECTED beserta alasan penolakan.
+   * Hanya bisa dilakukan jika status masih PENDING.
+   * @param {string} documentId
+   * @param {string} userId
+   * @param {string|null} reason - Alasan penolakan (opsional)
+   * @returns {Promise<{count: number}>}
+   */
+  async updateStatusToRejected(documentId, userId, reason = null) {
+    try {
+      const result = await this.prisma.groupDocumentSigner.updateMany({
+        where: {
+          documentId,
+          userId,
+          status: "PENDING",
+        },
+        data: {
+          status: "REJECTED",
+          rejectionReason: reason,
+        },
+      });
+
+      if (result.count === 0) {
+        console.warn(`[Warning] Gagal reject. User ${userId} tidak ada di list atau sudah bukan PENDING.`);
+      }
+
+      return result;
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal update status penolakan: ${err.message}`);
+    }
+  }
+
+  /**
+   * Menghitung jumlah signer yang REJECTED di dokumen.
+   * @param {string} documentId
+   * @returns {Promise<number>}
+   */
+  async countRejectedSigners(documentId) {
+    try {
+      return await this.prisma.groupDocumentSigner.count({
+        where: {
+          documentId,
+          status: "REJECTED",
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal menghitung rejected signers: ${err.message}`);
     }
   }
 }

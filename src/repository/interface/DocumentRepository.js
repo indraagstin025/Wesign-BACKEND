@@ -40,6 +40,18 @@ export class DocumentRepository {
     throw new Error("Metode findById belum diimplementasikan.");
   }
 
+  async findPersonalByTitle(userId, title, { excludeDocumentId = null } = {}) {
+    throw new Error("Metode findPersonalByTitle belum diimplementasikan.");
+  }
+
+  async findGroupByTitle(groupId, title, { excludeDocumentId = null } = {}) {
+    throw new Error("Metode findGroupByTitle belum diimplementasikan.");
+  }
+
+  async findGroupDocumentById(documentId, groupId, { include = null } = {}) {
+    throw new Error("Metode findGroupDocumentById belum diimplementasikan.");
+  }
+
   /**
    * Memperbarui data pada record dokumen.
    * @abstract

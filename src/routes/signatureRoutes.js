@@ -1,6 +1,7 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { uploadPdfForVerification } from "../middleware/uploadMiddleware.js";
+import { verificationRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 export default (signatureController) => {
     const router = express.Router();
@@ -18,6 +19,11 @@ export default (signatureController) => {
 
     // =================================================================
     //  👇 PUBLIC VERIFICATION ROUTES 👇
+    //
+    //  [BE-22] Endpoint publik (no auth) → di-protect rate limiter per IP
+    //    untuk cegah brute force UUID acak yang setiap miss = 3× DB query
+    //    worst case (BE-3 discovery mode). 30 req/menit cukup untuk UX
+    //    normal (scan QR + PIN unlock + verify file < 30 req).
     // =================================================================
 
     /**
@@ -28,6 +34,7 @@ export default (signatureController) => {
      */
     router.get(
         "/verify/:signatureId",
+        verificationRateLimiter,
         signatureController.getSignatureVerification
     );
 
@@ -38,6 +45,7 @@ export default (signatureController) => {
      */
     router.post(
         "/verify/:signatureId/unlock",
+        verificationRateLimiter,
         signatureController.unlockSignatureVerification
     );
 
@@ -48,6 +56,7 @@ export default (signatureController) => {
      */
     router.post(
         "/verify-file",
+        verificationRateLimiter,
         uploadPdfForVerification.single("file"),
         signatureController.verifyUploadedSignature
     );

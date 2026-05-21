@@ -2,6 +2,53 @@ import crypto from "crypto";
 import UserError from "../errors/UserError.js";
 import CommonError from "../errors/CommonError.js";
 import { DOCUMENT_LIMITS, USER_QUOTAS } from "../config/constants.js";
+import { invalidateAuthUserCache } from "../middleware/authMiddleware.js";
+import { cacheAside, invalidate } from "../lib/cache.js";
+
+/**
+ * [Redis P1-4] Cache key + TTL untuk profile & quota.
+ *
+ * Profile (`user:profile:{userId}`) — TTL 5 menit. Invalidate saat user
+ *   update profile sendiri (name/phone/title/address/picture).
+ *
+ * Quota (`user:quota:{userId}`) — TTL 60 detik. Berisi `userStatus` + counts
+ *   (ownedGroups, personalDocuments). Counts berubah dari banyak entry point
+ *   (create/delete document, create/delete group), jadi pakai TTL pendek
+ *   instead of explicit invalidation di setiap mutation. User akan lihat
+ *   data agak lag tapi tidak signifikan untuk UX.
+ *
+ * Untuk update quota immediately effective (mis. setelah create document
+ * langsung tampilkan quota baru), caller bisa panggil `invalidateUserQuotaCache(userId)`.
+ */
+const PROFILE_CACHE_TTL_SECONDS = 5 * 60;
+const QUOTA_CACHE_TTL_SECONDS = 60;
+const profileCacheKey = (userId) => `user:profile:${userId}`;
+const quotaCacheKey = (userId) => `user:quota:${userId}`;
+
+/**
+ * Helper public — invalidate cache profile + quota sekaligus.
+ * Berguna untuk caller external (mis. adminService, documentService).
+ *
+ * @param {string} userId
+ */
+export const invalidateUserCache = async (userId) => {
+  if (!userId) return;
+  await Promise.all([
+    invalidate(profileCacheKey(userId)),
+    invalidate(quotaCacheKey(userId)),
+  ]);
+};
+
+/**
+ * Helper public — invalidate quota cache saja (untuk mutation yang
+ * affect counters tapi tidak profile).
+ *
+ * @param {string} userId
+ */
+export const invalidateUserQuotaCache = async (userId) => {
+  if (!userId) return;
+  await invalidate(quotaCacheKey(userId));
+};
 
 export class UserService {
   constructor(userRepository, fileStorage) {
@@ -22,48 +69,37 @@ export class UserService {
   }
 
   /**
-   * [BARU] Helper Centralized untuk cek status Premium.
-   * Method ini akan dipanggil oleh service lain (Document/Group/Package)
-   * untuk menentukan limitasi fitur.
-   * @param {string} userId
-   * @param {Object} [user=null] - Objek user opsional jika sudah di-fetch sebelumnya.
-   * @returns {Promise<boolean>} true jika PREMIUM dan BELUM EXPIRED.
-   */
-  async isUserPremium(userId, user = null) {
-    const userData = user || (await this.userRepository.findById(userId));
-
-    if (!userData) return false;
-
-    if (userData.userStatus !== "PREMIUM") return false;
-
-    if (!userData.premiumUntil) return false;
-
-    const now = new Date();
-    const premiumUntil = new Date(userData.premiumUntil);
-
-    return now <= premiumUntil;
-  }
-
-  /**
    * Mengambil profil user login.
    * Mengubah path file menjadi Public URL bersih.
    * [NOTE] Data 'userStatus' dan 'premiumUntil' otomatis terbawa karena
    * update pada PrismaUserRepository.
+   *
+   * [Redis P1-4] Cache 5 menit di key `user:profile:{userId}`. Mutation
+   *   profile via `updateUserProfile*` / `deleteUserProfilePicture` /
+   *   admin update akan invalidate cache.
    */
   async getMyProfile(userId) {
-    const user = await this.userRepository.findById(userId);
-    if (!user) {
-      throw UserError.NotFound();
-    }
-
-    // [REMOVE]: Formatting dipindahkan ke Controller/Helper agar terpusat
-    // if (user.profilePictureUrl) { ... }
-
-    return user;
+    return cacheAside(
+      profileCacheKey(userId),
+      async () => {
+        const user = await this.userRepository.findById(userId);
+        if (!user) {
+          throw UserError.NotFound();
+        }
+        return user;
+      },
+      PROFILE_CACHE_TTL_SECONDS,
+    );
   }
 
   /**
    * Update data teks user (Tanpa ganti foto).
+   *
+   * [BE-19] Sebelumnya: `await update()` (write) + `return this.getMyProfile()`
+   *   (read DB lagi) = 2 DB query per profile update.
+   *   Sekarang: pakai hasil return dari `userRepository.update()` yang sudah
+   *   include semua field profile (lihat select di PrismaUserRepository.update).
+   *   = 1 DB query saja, hemat 1 round-trip per profile update.
    */
   async updateUserProfile(userId, profileData) {
     const allowedUpdates = {};
@@ -73,12 +109,24 @@ export class UserService {
     if (profileData.address !== undefined) allowedUpdates.address = profileData.address;
 
     if (Object.keys(allowedUpdates).length === 0) {
+      // Tidak ada perubahan, return profile saat ini
       return this.getMyProfile(userId);
     }
 
-    await this.userRepository.update(userId, allowedUpdates);
+    // [BE-19] update() di repo sudah return field lengkap via select.
+    // Tidak perlu re-fetch via getMyProfile().
+    const updated = await this.userRepository.update(userId, allowedUpdates);
 
-    return this.getMyProfile(userId);
+    // [BE-15] Invalidate auth cache supaya `name`/`email` change immediately effective
+    //   di authMiddleware (tidak perlu nunggu TTL 5 menit).
+    // [Redis P1-4] Invalidate juga profile + quota cache sekaligus.
+    await Promise.all([
+      invalidateAuthUserCache(userId),
+      invalidate(profileCacheKey(userId)),
+      invalidate(quotaCacheKey(userId)),
+    ]);
+
+    return updated;
   }
 
   /**
@@ -119,6 +167,15 @@ export class UserService {
 
     await this.userRepository.update(userId, allowedUpdates);
 
+    // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
+    // [Redis P1-4] + profile cache (URL picture berubah).
+    // [Redis P3-5] + picture history cache (item baru ditambah).
+    await Promise.all([
+      invalidateAuthUserCache(userId),
+      invalidate(profileCacheKey(userId)),
+      invalidate(`user:pictures:${userId}`),
+    ]);
+
     return this.getFullUserProfileData(userId);
   }
 
@@ -139,31 +196,62 @@ export class UserService {
 
     await this.userRepository.update(userId, allowedUpdates);
 
+    // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
+    // [Redis P1-4] + profile cache (URL picture berubah).
+    // [Redis P3-5] + picture history cache (isActive flag berubah antar items).
+    await Promise.all([
+      invalidateAuthUserCache(userId),
+      invalidate(profileCacheKey(userId)),
+      invalidate(`user:pictures:${userId}`),
+    ]);
+
     return this.getFullUserProfileData(userId);
   }
 
   /**
    * Mengambil history foto profil dengan URL Public.
+   *
+   * [Redis P3-5] Cache 5 menit di key `user:pictures:{userId}`.
+   *   Picture history rarely changes (upload baru, delete, set active).
+   *   Mutation invalidate via mutation hooks di method
+   *   updateUserProfileWithNewPicture / WithOldPicture / deleteUserProfilePicture.
    */
   async getUserProfilePictures(userId) {
-    const picturesFromDb = await this.userRepository.findAllProfilePictures(userId);
+    return cacheAside(
+      `user:pictures:${userId}`,
+      async () => {
+        const picturesFromDb = await this.userRepository.findAllProfilePictures(userId);
 
-    if (!picturesFromDb || picturesFromDb.length === 0) {
-      return [];
-    }
+        if (!picturesFromDb || picturesFromDb.length === 0) {
+          return [];
+        }
 
-    const picturesWithPublicUrls = picturesFromDb.map((picture) => {
-      return {
-        ...picture,
-        url: this.fileStorage.getPublicUrl(picture.url),
-      };
-    });
+        const picturesWithPublicUrls = picturesFromDb.map((picture) => {
+          return {
+            ...picture,
+            url: this.fileStorage.getPublicUrl(picture.url),
+          };
+        });
 
-    return picturesWithPublicUrls;
+        return picturesWithPublicUrls;
+      },
+      5 * 60, // 5 menit
+    );
   }
 
   /**
    * Menghapus foto profil dari storage dan database.
+   *
+   * [BE-24] Sebelumnya `deleteProfilePicture` (deleteMany non-transactional).
+   *   Race risk: kalau guard `CannotDeleteActivePicture` di-bypass (race window
+   *   antara cek isActive di service dengan deleteMany di repo), bisa state
+   *   inkonsisten — picture row hilang tapi `user.profilePictureUrl` masih
+   *   reference ID yang sudah deleted.
+   *
+   *   Sekarang pakai `deletePictureInTransaction` yang atomic:
+   *   - Hapus picture row
+   *   - Bila isActive (defense-in-depth, walau guard di atas seharusnya cegah),
+   *     clear user.profilePictureUrl ke null dalam transaksi yang sama
    */
   async deleteUserProfilePicture(userId, pictureId) {
     const picture = await this.userRepository.findProfilePictureById(userId, pictureId);
@@ -174,9 +262,18 @@ export class UserService {
       throw UserError.CannotDeleteActivePicture();
     }
 
+    // Hapus dari storage dulu (kalau gagal, DB masih konsisten)
     await this.fileStorage.deleteFile(picture.url);
 
-    await this.userRepository.deleteProfilePicture(userId, pictureId);
+    // [BE-24] Atomic delete + (kalau perlu) clear profilePictureUrl di user
+    await this.userRepository.deletePictureInTransaction(userId, pictureId, picture.isActive);
+
+    // [Redis P1-4] Profile cache stale — picture history berubah.
+    // [Redis P3-5] Picture list cache stale.
+    await Promise.all([
+      invalidate(profileCacheKey(userId)),
+      invalidate(`user:pictures:${userId}`),
+    ]);
 
     return this.getFullUserProfileData(userId);
   }
@@ -197,24 +294,40 @@ export class UserService {
   /**
    * [QUOTA] Mengambil informasi quota dan usage untuk user.
    * Digunakan oleh Frontend untuk menampilkan limit & progress bar.
+   *
+   * [Redis P1-4] Cache 60 detik di key `user:quota:{userId}`. TTL pendek
+   *   sengaja dipilih supaya tidak perlu invalidate dari banyak entry point
+   *   (create/delete document, create/delete group, dll) — user akan lihat
+   *   counter terlambat max 1 menit, acceptable trade-off untuk progress bar.
+   *
    * @param {string} userId
    * @returns {Promise<Object>} Quota info dengan limits dan current usage
    */
   async getUserQuota(userId) {
+    return cacheAside(
+      quotaCacheKey(userId),
+      () => this._buildUserQuota(userId),
+      QUOTA_CACHE_TTL_SECONDS,
+    );
+  }
+
+  /**
+   * @private
+   * Build quota object dari DB. Dipanggil oleh `getUserQuota` pada cache miss.
+   */
+  async _buildUserQuota(userId) {
     const user = await this.userRepository.findById(userId);
     if (!user) throw UserError.NotFound();
 
-    const isPremium = await this.isUserPremium(userId, user);
-
     const limits = {
-      maxFileSize: isPremium ? DOCUMENT_LIMITS.MAX_FILE_SIZE_PREMIUM : DOCUMENT_LIMITS.MAX_FILE_SIZE_FREE,
-      maxFileSizeLabel: isPremium ? "50 MB" : "10 MB",
-      maxVersionsPerDocument: isPremium ? DOCUMENT_LIMITS.MAX_VERSION_LIMIT_PREMIUM : DOCUMENT_LIMITS.MAX_VERSION_LIMIT_FREE,
-      maxOwnedGroups: isPremium ? USER_QUOTAS.MAX_OWNED_GROUPS_PREMIUM : USER_QUOTAS.MAX_OWNED_GROUPS_FREE,
-      maxMembersPerGroup: isPremium ? USER_QUOTAS.MAX_MEMBERS_PER_GROUP_PREMIUM : USER_QUOTAS.MAX_MEMBERS_PER_GROUP_FREE,
-      maxDocsPerGroup: isPremium ? USER_QUOTAS.MAX_DOCS_PER_GROUP_PREMIUM : USER_QUOTAS.MAX_DOCS_PER_GROUP_FREE,
-      maxDocsPerPackage: isPremium ? DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_PREMIUM : DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS_FREE,
-      maxPersonalDocs: isPremium ? USER_QUOTAS.MAX_PERSONAL_DOCS_PREMIUM : USER_QUOTAS.MAX_PERSONAL_DOCS_FREE,
+      maxFileSize: DOCUMENT_LIMITS.MAX_FILE_SIZE,
+      maxFileSizeLabel: `${Math.round(DOCUMENT_LIMITS.MAX_FILE_SIZE / (1024 * 1024))} MB`,
+      maxVersionsPerDocument: DOCUMENT_LIMITS.MAX_VERSION_LIMIT,
+      maxOwnedGroups: USER_QUOTAS.MAX_OWNED_GROUPS,
+      maxMembersPerGroup: USER_QUOTAS.MAX_MEMBERS_PER_GROUP,
+      maxDocsPerGroup: USER_QUOTAS.MAX_DOCS_PER_GROUP,
+      maxDocsPerPackage: DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS,
+      maxPersonalDocs: USER_QUOTAS.MAX_PERSONAL_DOCS,
     };
 
     const usage = await this.userRepository.getUserUsageStats(userId);
@@ -224,8 +337,6 @@ export class UserService {
 
     return {
       userStatus: user.userStatus,
-      premiumUntil: user.premiumUntil,
-      isPremiumActive: isPremium,
       limits,
       usage: {
         ownedGroups: ownedGroupsCount,

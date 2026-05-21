@@ -1,6 +1,7 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { uploadDocumentsArray } from "../middleware/uploadMiddleware.js";
+import { packageUploadRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 /**
  * Membuat router untuk endpoint terkait Signing Package.
@@ -23,7 +24,7 @@ export const createPackageRoutes = (packageController) => {
    * @desc    Membuat paket baru dengan mengunggah beberapa dokumen sekaligus.
    * @access  Private
    */
-  router.post("/upload", authMiddleware, uploadDocumentsArray, packageController.uploadPackage);
+  router.post("/upload", authMiddleware, packageUploadRateLimiter, uploadDocumentsArray, packageController.uploadPackage);
 
   /**
    * @route   GET /api/packages
@@ -32,6 +33,21 @@ export const createPackageRoutes = (packageController) => {
    * IMPORTANT: Harus SEBELUM /:packageId agar tidak di-match sebagai parameter!
    */
   router.get("/", authMiddleware, packageController.getAllPackages);
+
+  /**
+   * @route   GET /api/packages/trash
+   * @desc    Mengambil paket milik user yang sudah dihapus (soft delete).
+   * @access  Private
+   * IMPORTANT: Harus SEBELUM /:packageId agar tidak di-match sebagai parameter!
+   */
+  router.get("/trash", authMiddleware, packageController.getMyTrash);
+
+  /**
+   * @route   POST /api/packages/trash/:packageId/restore
+   * @desc    Restore paket milik user dari trash.
+   * @access  Private
+   */
+  router.post("/trash/:packageId/restore", authMiddleware, packageController.restoreMyPackage);
 
   /**
    * @route   GET /api/packages/:packageId

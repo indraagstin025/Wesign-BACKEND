@@ -1,10 +1,57 @@
 import crypto from "crypto";
 import CommonError from "../errors/CommonError.js";
+import { get, set } from "../lib/cache.js";
+
+/**
+ * [BE-3] Verification discovery cache.
+ *
+ * Endpoint publik `/api/signatures/verify/:id` tidak tahu tipe signature.
+ * Discovery mode looping `[PERSONAL, PACKAGE, GROUP]` × 3 round-trip DB
+ * worst case (kalau type ada di belakang). Setiap repo punya `include` heavy.
+ *
+ * Cache simple `signatureId -> type` (string) untuk skip 2/3 query saat
+ * repeat verification. TTL 1 jam — signature type immutable, jadi cache
+ * relatif lama OK.
+ *
+ * Key pattern: `sig:type:{signatureId}` → "PERSONAL" | "PACKAGE" | "GROUP"
+ * TTL: 3600 detik (1 jam)
+ */
+const SIG_TYPE_CACHE_TTL_SECONDS = 60 * 60;
+const sigTypeCacheKey = (signatureId) => `sig:type:${signatureId}`;
 
 /**
  * @file verificationService.js
  * @description Layanan terpusat untuk verifikasi QR Code, PIN Lock, dan File Hashing.
  * Menghilangkan duplikasi logika di SignatureService, GroupSignatureService, dan PackageService.
+ *
+ * ## Discovery Mode (M-4)
+ *
+ * Endpoint publik verifikasi (`/api/signatures/verify/:id`) tidak tahu apakah ID
+ * yang dikirim merupakan PERSONAL, GROUP, atau PACKAGE signature. Untuk handle
+ * ini ada "Discovery Mode" — `searchVerificationDetails` / `searchUnlock` /
+ * `searchVerifyFile` looping `[PERSONAL, PACKAGE, GROUP]` dan return match pertama.
+ *
+ * **Trade-off & batasan:**
+ * - **UUID v4 collision risk: nyaris nol** (~1 in 2^122). Aman untuk asumsi
+ *   ID unique cross-type.
+ * - **Urutan iterasi penting**: PERSONAL dulu, lalu PACKAGE, lalu GROUP.
+ *   Dipilih karena PERSONAL paling banyak volume; GROUP terakhir karena ada
+ *   logic khusus error handling (bila dokumen group belum finalized,
+ *   `verifyUploadedFile` re-throw error langsung di `searchVerifyFile`).
+ * - **Fail-fast**: pada `searchUnlock`, error 400 (PIN salah) atau 403 (terkunci)
+ *   akan langsung di-throw — tidak coba tipe berikutnya. Hindari brute-force
+ *   PIN lintas tipe.
+ * - **Performance**: worst case = 3 query DB sebelum return null. Untuk
+ *   trafik produksi tinggi, frontend bisa inject `type` hint di header
+ *   untuk skip discovery (TODO future improvement).
+ *
+ * ## Repository Map
+ *
+ * Constructor menerima `repositories: { PERSONAL, GROUP, PACKAGE }`. Semua repo
+ * harus implement variant light untuk verifikasi:
+ * - PERSONAL & GROUP: `findByIdForVerification(id)` — light select.
+ * - PACKAGE: `findPackageSignatureById(id)` (nama berbeda untuk konsistensi
+ *   API legacy).
  */
 export class VerificationService {
     /**
@@ -29,16 +76,31 @@ export class VerificationService {
     }
 
     /**
+     * Helper internal — fetch signature lengkap dengan relasi untuk verifikasi.
+     *
+     * [M-9] Sebelumnya inline pattern `(repo.findByIdForVerification || repo.findById).call(repo, ...)`
+     *   yang fallback ke method heavy-include bila variant light belum ada.
+     *   Sekarang semua repo (PERSONAL, GROUP, PACKAGE) sudah punya variant
+     *   verification-specific, jadi tidak perlu fallback. Centralize di helper.
+     * @private
+     */
+    async _findSignatureForVerification(type, signatureId) {
+        const repo = this._getRepository(type);
+        if (type === 'PACKAGE') {
+            return await repo.findPackageSignatureById(signatureId);
+        }
+        // PERSONAL & GROUP — pakai variant light yang sudah ada di kedua repo.
+        return await repo.findByIdForVerification(signatureId);
+    }
+
+    /**
      * Mendapatkan detail verifikasi untuk tampilan QR Gatekeeper.
      * Mendukung pencarian otomatis jika tipe tidak diketahui (Discovery Mode).
      */
     async getVerificationDetails(signatureId, type = null) {
         if (!type) return await this.searchVerificationDetails(signatureId);
 
-        const repo = this._getRepository(type);
-        const sig = type === 'PACKAGE' 
-            ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+        const sig = await this._findSignatureForVerification(type, signatureId);
 
         if (!sig) return null;
 
@@ -67,9 +129,7 @@ export class VerificationService {
      */
     async unlockVerification(signatureId, type, inputCode) {
         const repo = this._getRepository(type);
-        const sig = type === 'PACKAGE' 
-            ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+        const sig = await this._findSignatureForVerification(type, signatureId);
 
         if (!sig) return null;
 
@@ -111,10 +171,7 @@ export class VerificationService {
      * Verifikasi integritas file yang diunggah dengan membandingkan hash.
      */
     async verifyUploadedFile(signatureId, type, uploadedFileBuffer, inputAccessCode = null) {
-        const repo = this._getRepository(type);
-        const sig = type === 'PACKAGE' 
-            ? await repo.findPackageSignatureById(signatureId)
-            : await repo.findById(signatureId);
+        const sig = await this._findSignatureForVerification(type, signatureId);
 
         if (!sig) return null;
 
@@ -142,12 +199,28 @@ export class VerificationService {
 
     /**
      * Public Search: Mencari signature di semua repository (Discovery).
+     *
+     * [BE-3] Bila signatureId pernah di-discover sebelumnya, cache kembalikan
+     *   tipenya — skip looping 3× DB query. Cache miss → discovery normal,
+     *   lalu cache hasilnya untuk request berikutnya.
      */
     async searchVerificationDetails(signatureId) {
+        const cachedType = await get(sigTypeCacheKey(signatureId));
+        if (cachedType) {
+            const details = await this.getVerificationDetails(signatureId, cachedType);
+            if (details) return details;
+            // Cache stale (signature deleted) — fall through ke discovery
+        }
+
         for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
             try {
                 const details = await this.getVerificationDetails(signatureId, type);
-                if (details) return details;
+                if (details) {
+                    // Cache type mapping untuk speed up repeat verify.
+                    // Best-effort — bila Redis down, set() return false (no-op).
+                    await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
+                    return details;
+                }
             } catch (e) {}
         }
         return null;
@@ -155,12 +228,30 @@ export class VerificationService {
 
     /**
      * Public Unlock: Mencari dan membuka kunci di semua repository.
+     *
+     * [BE-3] Pakai cached type kalau ada — jangan loop 3× DB untuk PIN attempt.
      */
     async searchUnlock(signatureId, inputCode) {
+        const cachedType = await get(sigTypeCacheKey(signatureId));
+        if (cachedType) {
+            try {
+                const result = await this.unlockVerification(signatureId, cachedType, inputCode);
+                if (result) return result;
+            } catch (e) {
+                // FAIL FAST: Jika PIN salah (400) atau Terkunci (403), stop pencarian
+                if (e.statusCode === 400 || e.statusCode === 403) throw e;
+            }
+        }
+
         for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
+            // Skip type yang sudah dicoba via cache
+            if (type === cachedType) continue;
             try {
                 const result = await this.unlockVerification(signatureId, type, inputCode);
-                if (result) return result;
+                if (result) {
+                    await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
+                    return result;
+                }
             } catch (e) {
                 // FAIL FAST: Jika PIN salah (400) atau Terkunci (403), stop pencarian
                 if (e.statusCode === 400 || e.statusCode === 403) throw e;
@@ -171,12 +262,31 @@ export class VerificationService {
 
     /**
      * Public Verify File: Mencari dan memverifikasi file di semua repository.
+     *
+     * [BE-3] Pakai cached type kalau ada — skip 2/3 round-trip DB pada repeat verify.
      */
     async searchVerifyFile(signatureId, fileBuffer, accessCode = null) {
+        const cachedType = await get(sigTypeCacheKey(signatureId));
+        if (cachedType) {
+            try {
+                const result = await this.verifyUploadedFile(signatureId, cachedType, fileBuffer, accessCode);
+                if (result) return result;
+            } catch (e) {
+                // Khusus Group: Handle error khusus jika belum finalized
+                if (cachedType === 'GROUP' && e.message && e.message.includes("belum difinalisasi")) {
+                    throw e;
+                }
+            }
+        }
+
         for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
+            if (type === cachedType) continue;
             try {
                 const result = await this.verifyUploadedFile(signatureId, type, fileBuffer, accessCode);
-                if (result) return result;
+                if (result) {
+                    await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
+                    return result;
+                }
             } catch (e) {
                 // Khusus Group: Handle error khusus jika belum finalized
                 if (type === 'GROUP' && e.message && e.message.includes("belum difinalisasi")) {

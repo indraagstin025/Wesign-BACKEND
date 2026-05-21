@@ -14,29 +14,54 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
   }
 
   /**
-   * @description Mencari data keanggotaan spesifik berdasarkan groupId dan userId.
-   * [FIX #2.6] Tambahkan include group agar service bisa akses member.group.adminId & member.group.name
-   * @param {number} groupId - ID grup (INT).
-   * @param {string} userId - ID user (UUID String).
-   * @param {boolean} includeGroup - Apakah include relasi group? Default: true.
-   * @returns {Promise<object|null>} Objek keanggotaan atau null.
+   * @description Mencari banyak member sekaligus berdasarkan groupId dan list userIds.
+   *
+   * [H-5] Sebelumnya `_validateSignerMembership` di service loop
+   * `findByGroupAndUser` per signer → N+1 round-trip ke DB. Method ini
+   * batch query satu kali untuk semua userId, kemudian caller cek selisih
+   * di memory.
+   *
+   * @param {number} groupId
+   * @param {string[]} userIds
+   * @returns {Promise<Array<{userId: string}>>}
    */
-  async findByGroupAndUser(groupId, userId, includeGroup = true) {
+  async findManyByGroupAndUserIds(groupId, userIds) {
+    if (!Array.isArray(userIds) || userIds.length === 0) return [];
     try {
-      const result = await this.prisma.groupMember.findFirst({
+      return await this.prisma.groupMember.findMany({
         where: {
           groupId,
-          userId,
+          userId: { in: userIds },
         },
-        include: includeGroup ? {
-          group: {
-            select: {
-              id: true,
-              name: true,
-              adminId: true,
-            },
+        select: { userId: true },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal cek member batch: ${err.message}`);
+    }
+  }
+
+  /**
+   * @description Mencari data keanggotaan spesifik berdasarkan groupId dan userId.
+   * @param {number} groupId - ID grup (INT).
+   * @param {string} userId - ID user (UUID String).
+   * @returns {Promise<object|null>} Objek keanggotaan atau null.
+   */
+  async findByGroupAndUser(groupId, userId) {
+    try {
+      // [POST-MIGRASI] Pakai findUnique compound karena schema sudah punya
+      // @@unique([groupId, userId], name: "unique_member_per_group").
+      // [SB-3] Include group.name — caller (createGroupDocument, assignDocumentToGroup)
+      // akses `member.group.name` untuk notifikasi.
+      const result = await this.prisma.groupMember.findUnique({
+        where: {
+          unique_member_per_group: {
+            groupId,
+            userId,
           },
-        } : undefined,
+        },
+        include: {
+          group: { select: { id: true, name: true } },
+        },
       });
       return result;
     } catch (err) {
@@ -46,18 +71,15 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
 
   /**
    * @description Menemukan semua keanggotaan grup dari seorang user.
-   * [FIX #2.7] Merge options secara aman agar where.userId tidak bisa di-overwrite oleh caller.
    * @param {string} userId - ID user (UUID String).
-   * @param {object} options - Opsi Prisma tambahan (misal: { include: { group: true } }). TIDAK boleh berisi 'where'.
+   * @param {object} options - Opsi Prisma (misal: { include: { group: true } }).
    * @returns {Promise<object[]>} Array keanggotaan.
    */
   async findAllByUserId(userId, options = {}) {
     try {
-      // [FIX] Ekstrak 'where' dari options agar tidak menimpa filter userId
-      const { where: _ignoredWhere, ...safeOptions } = options;
       const result = await this.prisma.groupMember.findMany({
-        where: { userId }, // where dikunci, tidak bisa di-overwrite
-        ...safeOptions,
+        where: { userId },
+        ...options,
       });
       return result;
     } catch (err) {
@@ -76,38 +98,64 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
   async createFromInvitation(invitation, userId) {
     try {
       return await this.prisma.$transaction(async (tx) => {
-        // 1. CEK WAKTU (Validasi Utama Anda)
-        if (invitation.expiresAt < new Date()) {
+        // [FIX #5] Re-read invitation di dalam transaksi untuk mencegah race condition.
+        // Snapshot dari caller bisa stale ketika 2 user concurrent menerima undangan yang sama.
+        const freshInvite = await tx.groupInvitation.findUnique({
+          where: { id: invitation.id },
+        });
+        if (!freshInvite) {
+          throw CommonError.BadRequest("Undangan tidak ditemukan.");
+        }
+
+        // 1. CEK STATUS & WAKTU
+        if (freshInvite.status !== "active") {
+          throw CommonError.BadRequest("Undangan sudah tidak aktif.");
+        }
+        if (freshInvite.expiresAt < new Date()) {
           throw CommonError.BadRequest("Undangan telah kedaluwarsa.");
         }
 
         // 2. CEK LIMIT (Hanya jika diset angka, jika null lewat saja)
-        if (typeof invitation.usageLimit === "number" && invitation.usageLimit <= 0) {
+        if (typeof freshInvite.usageLimit === "number" && freshInvite.usageLimit <= 0) {
           throw CommonError.BadRequest("Kuota undangan ini sudah habis.");
+        }
+
+        // [FIX #5b] Cek user sudah jadi member di dalam transaksi yang sama.
+        const existingMember = await tx.groupMember.findFirst({
+          where: { groupId: freshInvite.groupId, userId },
+        });
+        if (existingMember) {
+          throw CommonError.BadRequest("Anda sudah menjadi anggota grup ini.");
         }
 
         // 3. Masukkan User ke Grup
         const newMember = await tx.groupMember.create({
           data: {
-            groupId: invitation.groupId,
+            groupId: freshInvite.groupId,
             userId: userId,
-            role: invitation.role,
+            role: freshInvite.role,
           },
         });
 
         // 4. LOGIKA UPDATE (Hanya jalan jika Anda suatu saat pakai limit angka)
         // Jika usageLimit NULL (Unlimited), blok ini TIDAK AKAN DIJALANKAN.
-        if (typeof invitation.usageLimit === "number") {
+        if (typeof freshInvite.usageLimit === "number") {
           const updatedInvite = await tx.groupInvitation.update({
-            where: { id: invitation.id },
+            where: { id: freshInvite.id },
             data: {
               usageLimit: { decrement: 1 },
             },
           });
 
+          // [FIX #5c] Validasi defensif: bila negatif, berarti race condition lolos
+          // (mis. limit=1 dan dua tx berjalan bersamaan). Lempar agar Prisma rollback.
+          if (updatedInvite.usageLimit < 0) {
+            throw CommonError.BadRequest("Kuota undangan habis bersamaan dengan user lain.");
+          }
+
           if (updatedInvite.usageLimit <= 0) {
             await tx.groupInvitation.update({
-              where: { id: invitation.id },
+              where: { id: freshInvite.id },
               data: { status: "used" },
             });
           }
@@ -124,13 +172,78 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
 
   async countByGroupId(groupId) {
     try {
-      const start = Date.now();
       const result = await this.prisma.groupMember.count({
         where: { groupId: groupId },
       });
       return result;
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal menghitung anggota grup: ${err.message}`);
+    }
+  }
+
+  /**
+   * [BE-4] Members listing dengan pagination + optional search.
+   *
+   * Sebelumnya frontend ambil semua members via `findById` (yang juga bawa
+   * 100 documents + signerRequests). Endpoint `/groups/:id/members?page=X`
+   * pakai method ini untuk fetch hanya members slice yang dipakai.
+   *
+   * @param {number} groupId
+   * @param {object} [options]
+   * @param {number} [options.page=1]
+   * @param {number} [options.limit=20]
+   * @param {string|null} [options.search] - Filter case-insensitive by user name/email.
+   * @returns {Promise<{ data: object[], pagination: { page, limit, total, totalPages } }>}
+   */
+  async findMembersByGroupId(groupId, { page = 1, limit = 20, search = null } = {}) {
+    try {
+      const skip = (Math.max(1, page) - 1) * limit;
+      const where = { groupId };
+      if (search && search.trim()) {
+        const term = search.trim();
+        where.user = {
+          OR: [
+            { name: { contains: term, mode: "insensitive" } },
+            { email: { contains: term, mode: "insensitive" } },
+          ],
+        };
+      }
+
+      const [total, data] = await Promise.all([
+        this.prisma.groupMember.count({ where }),
+        this.prisma.groupMember.findMany({
+          where,
+          skip,
+          take: Math.max(1, Math.min(limit, 100)),
+          orderBy: [
+            { role: "asc" }, // admin_group dulu (alphabetical)
+            { createdAt: "asc" }, // [BE-4 fix] schema pakai createdAt, bukan joinedAt
+          ],
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                userStatus: true,
+                profilePictureUrl: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+      return {
+        data,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
+      };
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil anggota grup: ${err.message}`);
     }
   }
 
@@ -146,6 +259,35 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal menghapus anggota grup: ${err.message}`);
+    }
+  }
+
+  /**
+   * @description Menemukan SEMUA Admin dari sebuah grup.
+   *
+   * [M-6] Sebelumnya hanya `findAdminByGroupId` (return 1 admin). Schema
+   *   memungkinkan multiple admin per grup, tapi notifikasi finalize hanya
+   *   ke 1 admin pertama. Sekarang return list, caller bisa loop notify.
+   *
+   * @param {number} groupId
+   * @returns {Promise<Array<{userId: string, group: {name: string}}>>}
+   */
+  async findAllAdminsByGroupId(groupId) {
+    try {
+      return await this.prisma.groupMember.findMany({
+        where: {
+          groupId,
+          role: "admin_group",
+        },
+        select: {
+          userId: true,
+          group: {
+            select: { name: true },
+          },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mencari semua Admin grup: ${err.message}`);
     }
   }
 

@@ -30,6 +30,10 @@ export class VersionRepository {
     throw new Error("Metode findByUserAndHash belum diimplementasikan.");
   }
 
+  async findGroupByHash(groupId, hash, { excludeDocumentId = null } = {}) {
+    throw new Error("Metode findGroupByHash belum diimplementasikan.");
+  }
+
   /**
    * Menemukan satu versi dokumen berdasarkan ID uniknya.
    * @param {string} versionId - ID versi dokumen.
@@ -69,5 +73,51 @@ export class VersionRepository {
    */
   async deleteById(versionId) {
     throw new Error("Metode deleteById belum diimplementasikan.");
+  }
+
+  /**
+   * [FIX #40] Variant light dari `findById` \u2014 hanya field dasar (tanpa
+   * relasi). Cocok untuk caller yang hanya butuh metadata versi.
+   * @param {string} versionId
+   * @returns {Promise<object|null>}
+   */
+  async findMetadataById(versionId) {
+    throw new Error("Metode findMetadataById belum diimplementasikan.");
+  }
+
+  async findByIdSimple(versionId) {
+    return this.findMetadataById(versionId);
+  }
+
+  /**
+   * [FIX #40] Variant light dari `findAllByDocumentId` \u2014 hanya `id`, `url`,
+   * `createdAt`, di-order ASC. Cocok untuk flow rollback.
+   * @param {string} documentId
+   * @returns {Promise<Array<{id: string, url: string, createdAt: Date}>>}
+   */
+  async findRollbackCandidatesByDocumentId(documentId) {
+    throw new Error("Metode findRollbackCandidatesByDocumentId belum diimplementasikan.");
+  }
+
+  async findAllIdsByDocumentId(documentId) {
+    return this.findRollbackCandidatesByDocumentId(documentId);
+  }
+
+  async findStorageUrlsByDocumentId(documentId) {
+    throw new Error("Metode findStorageUrlsByDocumentId belum diimplementasikan.");
+  }
+
+  async findUrlsByDocumentId(documentId) {
+    return this.findStorageUrlsByDocumentId(documentId);
+  }
+
+  /**
+   * [FIX #37] Bulk delete versi berdasarkan array ID. Mengganti loop sequential
+   * `deleteById` di flow rollback (1 round-trip, bukan N).
+   * @param {string[]} versionIds
+   * @returns {Promise<{count: number}>}
+   */
+  async deleteManyByIds(versionIds) {
+    throw new Error("Metode deleteManyByIds belum diimplementasikan.");
   }
 }

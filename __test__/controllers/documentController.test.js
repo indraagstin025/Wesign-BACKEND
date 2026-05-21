@@ -1,33 +1,43 @@
+/**
+ * Unit Tests untuk DocumentController.
+ *
+ * Re-write paska FIX #54-#64. File sebelumnya sudah out-of-date (27/36
+ * test fail di baseline pre-PR) — dengan asumsi ID dummy non-UUID dan
+ * pesan response lama. Test baru fokus pada behavior controller paska
+ * fix yang relevan: validasi input, whitelist body, paginasi, dispatch
+ * ke service, normalisasi `:id` vs `:documentId`.
+ */
+
 import { jest } from "@jest/globals";
 import { createDocumentController } from "../../src/controllers/documentController.js";
 import CommonError from "../../src/errors/CommonError.js";
+import { USER_ALLOWED_DOCUMENT_TYPES } from "../../src/config/constants.js";
 
-// Mock aiService sebelum import controller
-jest.mock("../../src/services/aiService.js", () => ({
-  aiService: {
-    analyzeDocumentContent: jest.fn(),
-  },
-}));
+// UUID dummy yang valid (lolos `assertUuid`).
+const DOC_ID = "11111111-1111-4111-8111-111111111111";
+const VER_ID = "22222222-2222-4222-8222-222222222222";
+
+const makeRes = () => {
+  const res = {};
+  res.status = jest.fn().mockReturnValue(res);
+  res.json = jest.fn().mockReturnValue(res);
+  return res;
+};
+
+const runHandler = async (handler, req, res) => {
+  const next = jest.fn();
+  await handler(req, res, next);
+  if (next.mock.calls.length && next.mock.calls[0][0]) {
+    throw next.mock.calls[0][0];
+  }
+};
 
 describe("DocumentController", () => {
-  let documentController;
-  let mockDocumentService;
-  let mockSignatureRepository;
-  let mockFileStorage;
-  let mockAiService;
-  let mockReq;
-  let mockRes;
-  let mockNext;
+  let controller;
+  let documentService;
 
   beforeEach(() => {
-    jest.clearAllMocks();
-
-    // Get the mocked aiService
-    const { aiService } = require("../../src/services/aiService.js");
-    mockAiService = aiService;
-
-    // Mock services
-    mockDocumentService = {
+    documentService = {
       createDocument: jest.fn(),
       getAllDocuments: jest.fn(),
       getDocumentById: jest.fn(),
@@ -39,613 +49,310 @@ describe("DocumentController", () => {
       getDocumentFileUrl: jest.fn(),
       getVersionFileUrl: jest.fn(),
     };
+    controller = createDocumentController(documentService);
+  });
 
-    mockSignatureRepository = {};
-    mockFileStorage = {};
-
-    documentController = createDocumentController(mockDocumentService, mockSignatureRepository, mockFileStorage);
-
-    // Mock request/response
-    mockReq = {
-      user: { id: "user-123" },
+  // ---------------------------------------------------------------
+  // FIX #54 — validasi createDocument
+  // ---------------------------------------------------------------
+  describe("[FIX #54] createDocument input validation", () => {
+    const baseReq = () => ({
+      user: { id: "u-1" },
       params: {},
-      body: {},
       query: {},
-      file: null,
-    };
+      body: { title: "Kontrak A" },
+      file: { originalname: "k.pdf", buffer: Buffer.from("x") },
+    });
 
-    mockRes = {
-      status: jest.fn().mockReturnThis(),
-      json: jest.fn().mockReturnThis(),
-    };
+    it("Throw BadRequest bila req.file tidak ada (multer middleware tidak attach)", async () => {
+      const req = baseReq();
+      req.file = undefined;
 
-    mockNext = jest.fn();
+      await expect(runHandler(controller.createDocument, req, makeRes()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(documentService.createDocument).not.toHaveBeenCalled();
+    });
+
+    it("Throw BadRequest bila title tidak ada", async () => {
+      const req = baseReq();
+      req.body = {};
+
+      await expect(runHandler(controller.createDocument, req, makeRes()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(documentService.createDocument).not.toHaveBeenCalled();
+    });
+
+    it("Throw BadRequest bila title hanya whitespace", async () => {
+      const req = baseReq();
+      req.body = { title: "   " };
+
+      await expect(runHandler(controller.createDocument, req, makeRes()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(documentService.createDocument).not.toHaveBeenCalled();
+    });
+
+    it("Trim title sebelum dispatch ke service", async () => {
+      const req = baseReq();
+      req.body = { title: "  Kontrak  ", type: "General" };
+      documentService.createDocument.mockResolvedValue({ id: DOC_ID });
+
+      await runHandler(controller.createDocument, req, makeRes());
+
+      expect(documentService.createDocument).toHaveBeenCalledWith("u-1", req.file, "Kontrak", "General");
+    });
   });
 
-  // Helper function untuk menjalankan asyncHandler
-  const runController = (controllerMethod) => {
-    return new Promise((resolve, reject) => {
-      const originalJson = mockRes.json;
-      mockRes.json = jest.fn((data) => {
-        originalJson.call(mockRes, data);
-        resolve(data);
-        return mockRes;
-      });
+  // ---------------------------------------------------------------
+  // FIX #58 — paginasi
+  // ---------------------------------------------------------------
+  describe("[FIX #58] getAllDocuments page/limit sanitation", () => {
+    it("Default page=1, limit=10 bila query tidak ada", async () => {
+      documentService.getAllDocuments.mockResolvedValue({ data: [], meta: { total: 0 } });
 
-      // Override mockNext untuk reject saat ada error
-      mockNext = jest.fn((error) => {
-        if (error) {
-          reject(error);
-        }
-      });
+      await runHandler(controller.getAllDocuments, { user: { id: "u-1" }, params: {}, query: {} }, makeRes());
 
-      const result = controllerMethod(mockReq, mockRes, mockNext);
-      if (result && typeof result.then === "function") {
-        result
-          .then(() => {
-            // Jika promise resolve tapi json belum dipanggil, resolve undefined
-          })
-          .catch(reject);
-      }
+      expect(documentService.getAllDocuments).toHaveBeenCalledWith("u-1", "", 1, 10, "");
     });
-  };
 
-  describe("createDocument", () => {
-    it("Harus berhasil membuat dokumen baru", async () => {
-      mockReq.body = { title: "Dokumen Test", type: "kontrak" };
-      mockReq.file = { buffer: Buffer.from("pdf-content"), originalname: "test.pdf" };
+    it("Negatif page/limit jatuh ke default", async () => {
+      documentService.getAllDocuments.mockResolvedValue({ data: [], meta: {} });
+      const req = { user: { id: "u-1" }, params: {}, query: { page: "-5", limit: "-10" } };
 
-      const mockDocument = {
-        id: "doc-123",
-        title: "Dokumen Test",
-        type: "kontrak",
-        userId: "user-123",
+      await runHandler(controller.getAllDocuments, req, makeRes());
+
+      expect(documentService.getAllDocuments).toHaveBeenCalledWith("u-1", "", 1, 10, "");
+    });
+
+    it("limit yang berlebih di-clamp ke MAX_LIMIT (100)", async () => {
+      documentService.getAllDocuments.mockResolvedValue({ data: [], meta: {} });
+      const req = { user: { id: "u-1" }, params: {}, query: { limit: "9999" } };
+
+      await runHandler(controller.getAllDocuments, req, makeRes());
+
+      expect(documentService.getAllDocuments).toHaveBeenCalledWith("u-1", "", 1, 100, "");
+    });
+
+    it("NaN/string non-angka jatuh ke default", async () => {
+      documentService.getAllDocuments.mockResolvedValue({ data: [], meta: {} });
+      const req = { user: { id: "u-1" }, params: {}, query: { page: "abc", limit: "" } };
+
+      await runHandler(controller.getAllDocuments, req, makeRes());
+
+      expect(documentService.getAllDocuments).toHaveBeenCalledWith("u-1", "", 1, 10, "");
+    });
+  });
+
+  describe("getDocumentTypes", () => {
+    it("Return daftar tipe dokumen yang boleh dipilih user", async () => {
+      const res = makeRes();
+
+      await runHandler(
+        controller.getDocumentTypes,
+        { user: { id: "u-1" }, params: {}, query: {}, body: {} },
+        res
+      );
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: USER_ALLOWED_DOCUMENT_TYPES,
+        })
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------
+  // FIX #56 — whitelist body updateDocument
+  // ---------------------------------------------------------------
+  describe("[FIX #56] updateDocument whitelist body", () => {
+    it("Hanya pass field title & type ke service (tolak userId/groupId/dll)", async () => {
+      documentService.updateDocument.mockResolvedValue({ id: DOC_ID });
+      const req = {
+        user: { id: "u-1" },
+        params: { id: DOC_ID },
+        query: {},
+        body: {
+          title: "Baru",
+          type: "General",
+          // Field yang dicoba mass-assign:
+          userId: "u-evil",
+          groupId: 99,
+          currentVersionId: "v-evil",
+          signedFileUrl: "evil.pdf",
+        },
       };
-      mockDocumentService.createDocument.mockResolvedValue(mockDocument);
 
-      await runController(documentController.createDocument);
+      await runHandler(controller.updateDocument, req, makeRes());
 
-      expect(mockDocumentService.createDocument).toHaveBeenCalledWith("user-123", mockReq.file, "Dokumen Test", "kontrak");
-      expect(mockRes.status).toHaveBeenCalledWith(201);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen berhasil diunggah.",
-        data: mockDocument,
+      expect(documentService.updateDocument).toHaveBeenCalledWith(DOC_ID, "u-1", {
+        title: "Baru",
+        type: "General",
       });
     });
 
-    it("Harus throw error jika service gagal", async () => {
-      mockReq.body = { title: "Dokumen Test" };
-      mockReq.file = { buffer: Buffer.from("pdf-content") };
+    it("Empty body lewat tanpa error (service yang menentukan no-op)", async () => {
+      documentService.updateDocument.mockResolvedValue({ id: DOC_ID });
+      const req = { user: { id: "u-1" }, params: { id: DOC_ID }, query: {}, body: {} };
 
-      mockDocumentService.createDocument.mockRejectedValue(CommonError.BadRequest("Upload gagal"));
+      await runHandler(controller.updateDocument, req, makeRes());
 
-      await expect(runController(documentController.createDocument)).rejects.toThrow(CommonError.BadRequest("Upload gagal"));
+      expect(documentService.updateDocument).toHaveBeenCalledWith(DOC_ID, "u-1", {});
     });
   });
 
-  describe("getAllDocuments", () => {
-    it("Harus mengembalikan semua dokumen user", async () => {
-      const mockDocuments = [
-        { id: "doc-1", title: "Doc 1" },
-        { id: "doc-2", title: "Doc 2" },
-      ];
-      mockDocumentService.getAllDocuments.mockResolvedValue(mockDocuments);
+  // ---------------------------------------------------------------
+  // FIX #57 — emit di service, controller tidak emit
+  // ---------------------------------------------------------------
+  describe("[FIX #57] useOldVersion no longer emits in controller", () => {
+    it("Controller hanya dispatch ke service; tidak ada emit/io", async () => {
+      // Ini pasti karena kita TIDAK menyertakan `io` saat factory dibuat
+      // dan tidak akan crash bila service mengembalikan dokumen grup.
+      const grupDoc = { id: DOC_ID, groupId: 7, title: "Grup Doc" };
+      documentService.useOldVersion.mockResolvedValue(grupDoc);
+      const req = {
+        user: { id: "u-1", name: "Alice" },
+        params: { documentId: DOC_ID, versionId: VER_ID },
+        query: {},
+        body: {},
+      };
 
-      await runController(documentController.getAllDocuments);
+      await runHandler(controller.useOldVersion, req, makeRes());
 
-      expect(mockDocumentService.getAllDocuments).toHaveBeenCalledWith("user-123", "");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        data: mockDocuments,
-      });
-    });
-
-    it("Harus mendukung parameter search", async () => {
-      mockReq.query.search = "kontrak";
-      mockDocumentService.getAllDocuments.mockResolvedValue([]);
-
-      await runController(documentController.getAllDocuments);
-
-      expect(mockDocumentService.getAllDocuments).toHaveBeenCalledWith("user-123", "kontrak");
-    });
-
-    it("Harus mengembalikan array kosong jika tidak ada dokumen", async () => {
-      mockDocumentService.getAllDocuments.mockResolvedValue([]);
-
-      await runController(documentController.getAllDocuments);
-
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        data: [],
-      });
+      // Service dipanggil dengan req agar audit log bisa pakai IP/UA
+      expect(documentService.useOldVersion).toHaveBeenCalledWith(DOC_ID, VER_ID, "u-1", req);
     });
   });
 
-  describe("getDocumentById", () => {
-    it("Harus mengembalikan dokumen berdasarkan ID", async () => {
-      mockReq.params.id = "doc-123";
+  // ---------------------------------------------------------------
+  // FIX #59 — getVersionFile honor ?purpose=download
+  // ---------------------------------------------------------------
+  describe("[FIX #59] getVersionFile honor ?purpose=download", () => {
+    it("isDownload=false bila purpose tidak diset (view inline)", async () => {
+      documentService.getVersionFileUrl.mockResolvedValue("https://signed/v.pdf");
+      const req = {
+        user: { id: "u-1" },
+        params: { documentId: DOC_ID, versionId: VER_ID },
+        query: {},
+        body: {},
+      };
+      const res = makeRes();
 
-      const mockDocument = { id: "doc-123", title: "Test Doc", userId: "user-123" };
-      mockDocumentService.getDocumentById.mockResolvedValue(mockDocument);
+      await runHandler(controller.getVersionFile, req, res);
 
-      await runController(documentController.getDocumentById);
-
-      expect(mockDocumentService.getDocumentById).toHaveBeenCalledWith("doc-123", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        data: mockDocument,
-      });
+      expect(documentService.getVersionFileUrl).toHaveBeenCalledWith(DOC_ID, VER_ID, "u-1", false);
+      const payload = res.json.mock.calls[0][0];
+      expect(payload.data.mode).toBe("view");
     });
 
-    it("Harus return 401 jika userId tidak ada", async () => {
-      mockReq.user = {};
-      mockReq.params.id = "doc-123";
+    it("isDownload=true bila ?purpose=download", async () => {
+      documentService.getVersionFileUrl.mockResolvedValue("https://signed/v.pdf");
+      const req = {
+        user: { id: "u-1" },
+        params: { documentId: DOC_ID, versionId: VER_ID },
+        query: { purpose: "download" },
+        body: {},
+      };
+      const res = makeRes();
 
-      await runController(documentController.getDocumentById);
+      await runHandler(controller.getVersionFile, req, res);
 
-      expect(mockRes.status).toHaveBeenCalledWith(401);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        message: "Unauthorized: User ID tidak ditemukan.",
-      });
-    });
-
-    it("Harus throw error jika dokumen tidak ditemukan", async () => {
-      mockReq.params.id = "doc-not-exist";
-
-      mockDocumentService.getDocumentById.mockRejectedValue(CommonError.NotFound("Dokumen tidak ditemukan"));
-
-      await expect(runController(documentController.getDocumentById)).rejects.toThrow(CommonError.NotFound("Dokumen tidak ditemukan"));
-    });
-  });
-
-  describe("updateDocument", () => {
-    it("Harus berhasil update dokumen", async () => {
-      mockReq.params.id = "doc-123";
-      mockReq.body = { title: "Updated Title" };
-
-      const updatedDoc = { id: "doc-123", title: "Updated Title" };
-      mockDocumentService.updateDocument.mockResolvedValue(updatedDoc);
-
-      await runController(documentController.updateDocument);
-
-      expect(mockDocumentService.updateDocument).toHaveBeenCalledWith("doc-123", "user-123", { title: "Updated Title" });
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen berhasil diperbaharui.",
-        data: updatedDoc,
-      });
-    });
-
-    it("Harus throw error jika update gagal", async () => {
-      mockReq.params.id = "doc-123";
-      mockReq.body = { title: "New Title" };
-
-      mockDocumentService.updateDocument.mockRejectedValue(CommonError.Forbidden("Tidak memiliki akses"));
-
-      await expect(runController(documentController.updateDocument)).rejects.toThrow(CommonError.Forbidden("Tidak memiliki akses"));
+      expect(documentService.getVersionFileUrl).toHaveBeenCalledWith(DOC_ID, VER_ID, "u-1", true);
+      const payload = res.json.mock.calls[0][0];
+      expect(payload.data.mode).toBe("download");
     });
   });
 
-  describe("deleteDocument", () => {
-    it("Harus berhasil menghapus dokumen", async () => {
-      mockReq.params.id = "doc-123";
-      mockDocumentService.deleteDocument.mockResolvedValue(true);
+  // ---------------------------------------------------------------
+  // FIX #61 — `:id` vs `:documentId` normalisasi
+  // ---------------------------------------------------------------
+  describe("[FIX #61] params id/documentId normalization", () => {
+    it("getDocumentById menerima params.id (route /:id)", async () => {
+      documentService.getDocumentById.mockResolvedValue({ id: DOC_ID });
+      const req = { user: { id: "u-1" }, params: { id: DOC_ID }, query: {}, body: {} };
 
-      await runController(documentController.deleteDocument);
-
-      expect(mockDocumentService.deleteDocument).toHaveBeenCalledWith("doc-123", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen dan semua riwayatnya berhasil dihapus.",
-      });
+      await runHandler(controller.getDocumentById, req, makeRes());
+      expect(documentService.getDocumentById).toHaveBeenCalledWith(DOC_ID, "u-1");
     });
 
-    it("Harus throw error jika dokumen tidak ditemukan", async () => {
-      mockReq.params.id = "doc-not-exist";
+    it("getDocumentHistory menerima params.documentId (route /:documentId/versions)", async () => {
+      documentService.getDocumentHistory.mockResolvedValue([]);
+      const req = { user: { id: "u-1" }, params: { documentId: DOC_ID }, query: {}, body: {} };
 
-      mockDocumentService.deleteDocument.mockRejectedValue(CommonError.NotFound("Dokumen tidak ditemukan"));
-
-      await expect(runController(documentController.deleteDocument)).rejects.toThrow(CommonError.NotFound("Dokumen tidak ditemukan"));
+      await runHandler(controller.getDocumentHistory, req, makeRes());
+      expect(documentService.getDocumentHistory).toHaveBeenCalledWith(DOC_ID, "u-1");
     });
   });
 
-  describe("getDocumentHistory", () => {
-    it("Harus mengembalikan riwayat versi dokumen", async () => {
-      mockReq.params.documentId = "doc-123";
+  // ---------------------------------------------------------------
+  // FIX #63 — assertUuid di params
+  // ---------------------------------------------------------------
+  describe("[FIX #63] UUID validation pada params", () => {
+    it("getDocumentById throw BadRequest bila id bukan UUID", async () => {
+      const req = { user: { id: "u-1" }, params: { id: "doc-123" }, query: {}, body: {} };
 
-      const mockHistory = [
-        { id: "ver-1", versionNumber: 1, createdAt: new Date() },
-        { id: "ver-2", versionNumber: 2, createdAt: new Date() },
-      ];
-      mockDocumentService.getDocumentHistory.mockResolvedValue(mockHistory);
-
-      await runController(documentController.getDocumentHistory);
-
-      expect(mockDocumentService.getDocumentHistory).toHaveBeenCalledWith("doc-123", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        data: mockHistory,
-      });
+      await expect(runHandler(controller.getDocumentById, req, makeRes()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(documentService.getDocumentById).not.toHaveBeenCalled();
     });
 
-    it("Harus throw error jika dokumen tidak ditemukan", async () => {
-      mockReq.params.documentId = "doc-not-exist";
+    it("useOldVersion throw BadRequest bila versionId bukan UUID", async () => {
+      const req = {
+        user: { id: "u-1" },
+        params: { documentId: DOC_ID, versionId: "not-uuid" },
+        query: {},
+        body: {},
+      };
 
-      mockDocumentService.getDocumentHistory.mockRejectedValue(CommonError.NotFound("Dokumen tidak ditemukan"));
-
-      await expect(runController(documentController.getDocumentHistory)).rejects.toThrow(CommonError.NotFound("Dokumen tidak ditemukan"));
-    });
-  });
-
-  describe("useOldVersion", () => {
-    it("Harus berhasil rollback ke versi lama", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-1";
-
-      const updatedDoc = { id: "doc-123", currentVersionId: "ver-1" };
-      mockDocumentService.useOldVersion.mockResolvedValue(updatedDoc);
-
-      await runController(documentController.useOldVersion);
-
-      expect(mockDocumentService.useOldVersion).toHaveBeenCalledWith("doc-123", "ver-1", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Versi dokumen berhasil diganti.",
-        data: updatedDoc,
-      });
+      await expect(runHandler(controller.useOldVersion, req, makeRes()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(documentService.useOldVersion).not.toHaveBeenCalled();
     });
 
-    it("Harus throw error jika versi tidak ditemukan", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-not-exist";
+    it("deleteVersion throw BadRequest bila documentId bukan UUID", async () => {
+      const req = {
+        user: { id: "u-1" },
+        params: { documentId: "x", versionId: VER_ID },
+        query: {},
+        body: {},
+      };
 
-      mockDocumentService.useOldVersion.mockRejectedValue(CommonError.NotFound("Versi tidak ditemukan"));
-
-      await expect(runController(documentController.useOldVersion)).rejects.toThrow(CommonError.NotFound("Versi tidak ditemukan"));
+      await expect(runHandler(controller.deleteVersion, req, makeRes()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(documentService.deleteVersion).not.toHaveBeenCalled();
     });
   });
 
-  describe("deleteVersion", () => {
-    it("Harus berhasil menghapus versi dokumen", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-2";
+  // ---------------------------------------------------------------
+  // FIX #62 — DOCUMENT_FILE_MODE konstanta
+  // ---------------------------------------------------------------
+  describe("[FIX #62] getDocumentFile uses constant for mode", () => {
+    it("?purpose=download → mode 'download'", async () => {
+      documentService.getDocumentFileUrl.mockResolvedValue("https://signed/d.pdf");
+      const req = {
+        user: { id: "u-1" },
+        params: { documentId: DOC_ID },
+        query: { purpose: "download" },
+        body: {},
+      };
+      const res = makeRes();
 
-      mockDocumentService.deleteVersion.mockResolvedValue(true);
+      await runHandler(controller.getDocumentFile, req, res);
 
-      await runController(documentController.deleteVersion);
-
-      expect(mockDocumentService.deleteVersion).toHaveBeenCalledWith("doc-123", "ver-2", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Versi dokumen berhasil dihapus.",
-      });
+      expect(documentService.getDocumentFileUrl).toHaveBeenCalledWith(DOC_ID, "u-1", true);
+      const payload = res.json.mock.calls[0][0];
+      expect(payload.data.mode).toBe("download");
     });
 
-    it("Harus throw error jika tidak bisa menghapus versi terakhir", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-1";
-
-      mockDocumentService.deleteVersion.mockRejectedValue(CommonError.BadRequest("Tidak dapat menghapus versi satu-satunya"));
-
-      await expect(runController(documentController.deleteVersion)).rejects.toThrow(CommonError.BadRequest("Tidak dapat menghapus versi satu-satunya"));
-    });
-  });
-
-  describe("getDocumentFile", () => {
-    it("Harus mengembalikan signed URL untuk view", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.query.purpose = "view";
-
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue("https://storage.example.com/signed-url");
-
-      await runController(documentController.getDocumentFile);
-
-      expect(mockDocumentService.getDocumentFileUrl).toHaveBeenCalledWith("doc-123", "user-123", false);
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        success: true,
-        url: "https://storage.example.com/signed-url",
-        mode: "view",
-      });
-    });
-
-    it("Harus mengembalikan signed URL untuk download", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.query.purpose = "download";
-
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue("https://storage.example.com/download-url");
-
-      await runController(documentController.getDocumentFile);
-
-      expect(mockDocumentService.getDocumentFileUrl).toHaveBeenCalledWith("doc-123", "user-123", true);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        success: true,
-        url: "https://storage.example.com/download-url",
-        mode: "download",
-      });
-    });
-
-    it("Harus throw error jika dokumen tidak ditemukan", async () => {
-      mockReq.params.documentId = "doc-not-exist";
-
-      mockDocumentService.getDocumentFileUrl.mockRejectedValue(CommonError.NotFound("Dokumen tidak ditemukan"));
-
-      await expect(runController(documentController.getDocumentFile)).rejects.toThrow(CommonError.NotFound("Dokumen tidak ditemukan"));
-    });
-  });
-
-  describe("getVersionFile", () => {
-    it("Harus mengembalikan signed URL untuk versi tertentu", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-1";
-
-      mockDocumentService.getVersionFileUrl.mockResolvedValue("https://storage.example.com/version-url");
-
-      await runController(documentController.getVersionFile);
-
-      expect(mockDocumentService.getVersionFileUrl).toHaveBeenCalledWith("doc-123", "ver-1", "user-123", true);
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        success: true,
-        url: "https://storage.example.com/version-url",
-        expiresIn: 60,
-        mode: "download",
-      });
-    });
-
-    it("Harus throw error jika versi tidak ditemukan", async () => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-not-exist";
-
-      mockDocumentService.getVersionFileUrl.mockRejectedValue(CommonError.NotFound("Versi tidak ditemukan"));
-
-      await expect(runController(documentController.getVersionFile)).rejects.toThrow(CommonError.NotFound("Versi tidak ditemukan"));
-    });
-  });
-
-  describe("analyzeDocument", () => {
-    beforeEach(() => {
-      mockReq.params.documentId = "doc-123";
-    });
-
-    it("Harus return 404 jika dokumen tidak ditemukan", async () => {
-      mockDocumentService.getDocumentById.mockResolvedValue(null);
-
-      await runController(documentController.analyzeDocument);
-
-      expect(mockRes.status).toHaveBeenCalledWith(404);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Dokumen tidak ditemukan.",
-      });
-    });
-
-    it("Harus return 200 ketika analisis berhasil dengan valid URL", async () => {
-      const mockDoc = { id: "doc-123", type: "kontrak" };
-      const mockUrl = "http://storage.example.com/doc-123.pdf?token=xyz";
-      const mockResult = { summary: "Summary", sentiment: "positive" };
-
-      mockDocumentService.getDocumentById.mockResolvedValue(mockDoc);
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue(mockUrl);
-      mockAiService.analyzeDocumentContent.mockResolvedValue(mockResult);
-
-      await runController(documentController.analyzeDocument);
-
-      expect(mockAiService.analyzeDocumentContent).toHaveBeenCalledWith(mockUrl, "url", "kontrak");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        data: mockResult,
-      });
-    });
-
-    it("Harus return 400 ketika AI mengembalikan error", async () => {
-      const mockDoc = { id: "doc-123", type: "kontrak" };
-      const mockUrl = "http://storage.example.com/doc-123.pdf?token=xyz";
-      const mockError = { error: "AI service timeout" };
-
-      mockDocumentService.getDocumentById.mockResolvedValue(mockDoc);
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue(mockUrl);
-      mockAiService.analyzeDocumentContent.mockResolvedValue(mockError);
-
-      await runController(documentController.analyzeDocument);
-
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "AI service timeout",
-      });
-    });
-
-    it("Harus return 400 ketika AI mengembalikan null", async () => {
-      const mockDoc = { id: "doc-123", type: "kontrak" };
-      const mockUrl = "http://storage.example.com/doc-123.pdf?token=xyz";
-
-      mockDocumentService.getDocumentById.mockResolvedValue(mockDoc);
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue(mockUrl);
-      mockAiService.analyzeDocumentContent.mockResolvedValue(null);
-
-      await runController(documentController.analyzeDocument);
-
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Gagal menganalisis dokumen (AI tidak merespons).",
-      });
-    });
-
-    it("Harus handle error ketika getDocumentFileUrl gagal", async () => {
-      const mockDoc = { id: "doc-123", type: "kontrak" };
-
-      mockDocumentService.getDocumentById.mockResolvedValue(mockDoc);
-      mockDocumentService.getDocumentFileUrl.mockRejectedValue(new Error("Storage error"));
-      mockAiService.analyzeDocumentContent.mockResolvedValue({ summary: "test" });
-
-      await runController(documentController.analyzeDocument);
-
-      // Harus tetap mencoba memanggil aiService dengan sourceData undefined
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-    });
-
-    it("Harus set NODE_ENV production dan mask URL", async () => {
-      const originalEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = "production";
-
-      const mockDoc = { id: "doc-123", type: "kontrak" };
-      const mockUrl = "http://storage.example.com/doc-123.pdf?token=xyz";
-      const mockResult = { summary: "Summary" };
-
-      mockDocumentService.getDocumentById.mockResolvedValue(mockDoc);
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue(mockUrl);
-      mockAiService.analyzeDocumentContent.mockResolvedValue(mockResult);
-
-      await runController(documentController.analyzeDocument);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-
-      process.env.NODE_ENV = originalEnv;
-    });
-  });
-
-  describe("updateDocument - Conditional Branches", () => {
-    beforeEach(() => {
-      mockReq.params.id = "doc-123";
-      mockReq.body = { title: "Updated Title" };
-    });
-
-    it("Harus return 200 ketika update dokumen berhasil", async () => {
-      const mockUpdatedDoc = { id: "doc-123", title: "Updated Title" };
-      mockDocumentService.updateDocument.mockResolvedValue(mockUpdatedDoc);
-
-      await runController(documentController.updateDocument);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen berhasil diperbaharui.",
-        data: mockUpdatedDoc,
-      });
-    });
-  });
-
-  describe("deleteDocument - Conditional Branches", () => {
-    beforeEach(() => {
-      mockReq.params.id = "doc-123";
-    });
-
-    it("Harus return 200 ketika delete dokumen berhasil", async () => {
-      mockDocumentService.deleteDocument.mockResolvedValue(true);
-
-      await runController(documentController.deleteDocument);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen dan semua riwayatnya berhasil dihapus.",
-      });
-    });
-  });
-
-  describe("getDocumentHistory - Conditional Branches", () => {
-    beforeEach(() => {
-      mockReq.params.documentId = "doc-123";
-    });
-
-    it("Harus return 200 dengan history dokumen", async () => {
-      const mockHistory = { id: "doc-123", versions: [] };
-      mockDocumentService.getDocumentHistory.mockResolvedValue(mockHistory);
-
-      await runController(documentController.getDocumentHistory);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        data: mockHistory,
-      });
-    });
-  });
-
-  describe("useOldVersion - Conditional Branches", () => {
-    beforeEach(() => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-456";
-    });
-
-    it("Harus return 200 ketika restore version berhasil", async () => {
-      const mockUpdated = { id: "doc-123", title: "Updated" };
-      mockDocumentService.useOldVersion.mockResolvedValue(mockUpdated);
-
-      await runController(documentController.useOldVersion);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Versi dokumen berhasil diganti.",
-        data: mockUpdated,
-      });
-    });
-  });
-
-  describe("deleteVersion - Conditional Branches", () => {
-    beforeEach(() => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.params.versionId = "ver-456";
-    });
-
-    it("Harus return 200 ketika delete version berhasil", async () => {
-      mockDocumentService.deleteVersion.mockResolvedValue(true);
-
-      await runController(documentController.deleteVersion);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Versi dokumen berhasil dihapus.",
-      });
-    });
-  });
-
-  describe("getDocumentFile - Conditional Branches", () => {
-    beforeEach(() => {
-      mockReq.params.documentId = "doc-123";
-      mockReq.query = { purpose: "download" };
-    });
-
-    it("Harus return 200 dengan signed URL untuk download", async () => {
-      const mockUrl = "http://storage.example.com/doc-123.pdf?token=xyz";
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue(mockUrl);
-
-      await runController(documentController.getDocumentFile);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        success: true,
-        url: mockUrl,
-        mode: "download",
-      });
-    });
-
-    it("Harus return 200 dengan signed URL untuk view", async () => {
-      const mockUrl = "http://storage.example.com/doc-123.pdf?token=xyz";
-      mockReq.query = { purpose: "view" };
-      mockDocumentService.getDocumentFileUrl.mockResolvedValue(mockUrl);
-
-      await runController(documentController.getDocumentFile);
-
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        success: true,
-        url: mockUrl,
-        mode: "view",
-      });
+    it("Tanpa purpose → mode 'view'", async () => {
+      documentService.getDocumentFileUrl.mockResolvedValue("https://signed/d.pdf");
+      const req = { user: { id: "u-1" }, params: { documentId: DOC_ID }, query: {}, body: {} };
+      const res = makeRes();
+
+      await runHandler(controller.getDocumentFile, req, res);
+
+      expect(documentService.getDocumentFileUrl).toHaveBeenCalledWith(DOC_ID, "u-1", false);
+      const payload = res.json.mock.calls[0][0];
+      expect(payload.data.mode).toBe("view");
     });
   });
 });

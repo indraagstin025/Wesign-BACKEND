@@ -1,6 +1,11 @@
-import crypto from "crypto";
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
+import crypto from "crypto";
+import { DOCUMENT_LIMITS } from "../config/constants.js";
+import { Hasher } from "../infrastructure/hashing/Hasher.js";
+import { buildVerificationUrl } from "../utils/urlHelper.js";
+import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
+import { AuditTrailUploader } from "../infrastructure/pdf/AuditTrailUploader.js";
 
 /**
  * @file signatureService.js
@@ -8,38 +13,58 @@ import CommonError from "../errors/CommonError.js";
  */
 export class SignatureService {
   /**
-   * @param {Object} signatureRepository
-   * @param {Object} documentRepository
-   * @param {Object} versionRepository
-   * @param {Object} pdfService
-   * @param {Object} auditService
-   * @param {Object} userService
+   * [SQ-1] Object DI — konsisten dengan PackageUseCases, DocumentUseCases, dll.
    */
-  constructor(signatureRepository, documentRepository, versionRepository, pdfService, auditService, userService) {
+  constructor({
+    signatureRepository,
+    documentRepository,
+    versionRepository,
+    pdfService,
+    auditService,
+    userService,
+    fileStorage,
+    hasher = new Hasher(),
+  } = {}) {
     this.signatureRepository = signatureRepository;
     this.documentRepository = documentRepository;
     this.versionRepository = versionRepository;
     this.pdfService = pdfService;
     this.auditService = auditService;
     this.userService = userService;
+    this.fileStorage = fileStorage;
+    this.hasher = hasher;
+  }
+
+  /**
+   * [SS-1, L-1] Validasi signatureImageUrl — delegasi ke helper terpusat.
+   * @private
+   */
+  _validateSignatureImageUrl(url) {
+    return validateSignatureImageUrl(url, { allowHttps: true });
   }
 
   /**
    * Tanda tangani dokumen (Personal / Mandiri).
    */
   async addPersonalSignature(userId, documentVersionId, signatures, auditData, options, req = null) {
+    // [SS-1] Validasi semua signatureImageUrl sebelum proses
+    for (const sig of signatures) {
+      this._validateSignatureImageUrl(sig.signatureImageUrl);
+    }
+
     const user = await this.userService.findById(userId);
     if (!user) {
       throw CommonError.NotFound("User tidak ditemukan.");
     }
 
-    const versionLimit = 20;
+    // [SS-2] Pakai konstanta, bukan hardcoded magic number
+    const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
     const documentVersion = await this.versionRepository.findById(documentVersionId);
     if (!documentVersion) {
       throw SignatureError.NotFound("Versi dokumen tidak ditemukan.");
     }
 
-    // ✅ Security: Verifikasi kepemilikan dokumen
+    // Security: Verifikasi kepemilikan dokumen
     const document = documentVersion.document;
     if (!document || String(document.userId) !== String(userId)) {
       throw CommonError.Forbidden("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
@@ -50,27 +75,28 @@ export class SignatureService {
       throw SignatureError.BadRequest(`Batas revisi dokumen tercapai (${versionLimit}).`);
     }
 
-    const signaturePromises = signatures.map((sig) =>
-      this.signatureRepository.create({
-        documentVersionId,
-        userId,
-        signatureImageUrl: sig.signatureImageUrl,
-        pageNumber: sig.pageNumber,
-        positionX: sig.positionX,
-        positionY: sig.positionY,
-        width: sig.width,
-        height: sig.height,
-        method: sig.method || 'canvas',
-        ipAddress: auditData.ipAddress,
-        userAgent: auditData.userAgent,
-      })
-    );
+    // [SP-1] Batch create signatures — 1 round-trip instead of N
+    const signatureDataArray = signatures.map((sig) => ({
+      documentVersionId,
+      userId,
+      signatureImageUrl: sig.signatureImageUrl,
+      pageNumber: sig.pageNumber,
+      positionX: sig.positionX,
+      positionY: sig.positionY,
+      width: sig.width,
+      height: sig.height,
+      method: sig.method || "canvas",
+      category: sig.category || "signing",
+      metadata: sig.metadata || null,
+      ipAddress: auditData.ipAddress,
+      userAgent: auditData.userAgent,
+    }));
 
-    const createdSignatures = await Promise.all(signaturePromises);
+    const createdSignatures = await this.signatureRepository.createMany(signatureDataArray);
     const firstSignatureId = createdSignatures[0].id;
 
-    const base = (process.env.VERIFICATION_URL || "http://localhost:5173").replace(/\/$/, "");
-    const verificationUrl = `${base}/verify/${firstSignatureId}`;
+    // [L-3] Pakai helper terpusat
+    const verificationUrl = buildVerificationUrl(firstSignatureId);
 
     const signaturesForPdf = signatures.map((sig, index) => ({
       ...sig,
@@ -81,16 +107,34 @@ export class SignatureService {
       signedAt: new Date(),
     }));
 
-    const { signedFileBuffer, publicUrl, accessCode } = await this.pdfService.generateSignedPdf(documentVersionId, signaturesForPdf, {
-      displayQrCode: options.displayQrCode,
-      verificationUrl,
-    });
+    // [SB-1] Jika PDF generation gagal, cleanup signatures yang sudah dibuat
+    let signedFileBuffer, publicUrl, accessCode, auditTrailBuffer;
+    try {
+      ({ signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
+        documentVersionId,
+        signaturesForPdf,
+        { displayQrCode: options.displayQrCode, verificationUrl, auditTrailMode: options.auditTrailMode || "embedded" }
+      ));
+    } catch (pdfErr) {
+      // Rollback: hapus signatures orphan
+      const createdIds = createdSignatures.map((s) => s.id);
+      try {
+        await this.signatureRepository.deleteManyByIds(createdIds);
+      } catch (cleanupErr) {
+        console.warn("[signatureService] Gagal rollback signatures:", cleanupErr.message);
+      }
+      throw pdfErr;
+    }
 
     if (accessCode) {
       await this.signatureRepository.update(firstSignatureId, { accessCode });
     }
 
-    const signedFileHash = crypto.createHash("sha256").update(signedFileBuffer).digest("hex");
+    const signedFileHash = this.hasher.sha256Hex(signedFileBuffer);
+
+    // [L-2] BE-AT-2: Upload audit trail terpisah via helper terpusat.
+    const auditUploader = new AuditTrailUploader(this.fileStorage);
+    const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
 
     const newVersion = await this.versionRepository.create({
       documentId: documentVersion.documentId,
@@ -98,6 +142,7 @@ export class SignatureService {
       url: publicUrl,
       hash: signedFileHash,
       signedFileHash,
+      auditTrailUrl,
     });
 
     await this.documentRepository.update(documentVersion.documentId, {
@@ -114,6 +159,7 @@ export class SignatureService {
       versionId: newVersion.id,
       url: publicUrl,
       accessCode,
+      auditTrailUrl,
     };
   }
 }

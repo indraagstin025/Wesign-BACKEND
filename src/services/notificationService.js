@@ -87,4 +87,40 @@ Terima kasih.`;
       console.error("[NotificationService] Gagal mengirim notifikasi ke Admin:", error.message);
     }
   }
+
+  /**
+   * Mengirim notifikasi kepada Admin Grup bahwa seorang signer menolak dokumen.
+   * @param {string} adminUserId - ID Admin Grup.
+   * @param {string} docTitle - Judul dokumen terkait.
+   * @param {string} groupName - Nama grup.
+   * @param {string|null} reason - Alasan penolakan.
+   */
+  async notifyAdminDocumentRejected(adminUserId, docTitle, groupName = "Signify", reason = null) {
+    if (!adminUserId) return;
+
+    try {
+      const admin = await this.userRepository.findById(adminUserId);
+      if (!admin || !admin.phoneNumber) return;
+
+      const appUrl = (process.env.CLIENT_URL || "http://localhost:5173").replace(/\/$/, "");
+      const documentLink = `${appUrl}/dashboard/groups`;
+
+      const reasonText = reason ? `\n📝 Alasan: _${reason}_` : "";
+
+      const message = `Halo *${admin.name}*! ⚠️
+
+Seorang penanda tangan telah **MENOLAK** dokumen di grup *${groupName}*.
+
+📄 Judul: *${docTitle}*${reasonText}
+
+Anda dapat mengganti penanda tangan atau merevisi dokumen melalui:
+👉 ${documentLink}
+
+Terima kasih.`;
+
+      await sendWhatsappNotification(admin.phoneNumber, message);
+    } catch (error) {
+      console.error("[NotificationService] Gagal mengirim notifikasi rejection ke Admin:", error.message);
+    }
+  }
 }

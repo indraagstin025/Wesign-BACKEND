@@ -1,5 +1,4 @@
 import asyncHandler from "../utils/asyncHandler.js";
-import { runPremiumExpiryCheck } from "../cron/premiumExpiryJob.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 
 /**
@@ -89,16 +88,18 @@ export const createAdminController = (adminService) => {
     }),
 
     /**
-     * @description Mengambil semua dokumen di sistem untuk moderasi
-     * @route GET /api/admin/documents
+     * @description Mengambil semua dokumen di sistem untuk moderasi (paginated).
+     * @route GET /api/admin/documents?page=1&limit=10&search=&status=
      * @access Admin only
      */
     getAllDocuments: asyncHandler(async (req, res) => {
-      const documents = await adminService.getAllDocuments();
-      return sendSuccess(res, "Daftar dokumen berhasil diambil.", {
-        count: documents.length,
-        documents: documents,
-      });
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+      const search = req.query.search || null;
+      const status = req.query.status || null;
+
+      const result = await adminService.getAllDocuments({ page, limit, search, status });
+      return sendSuccess(res, "Daftar dokumen berhasil diambil.", result);
     }),
 
     /**
@@ -114,18 +115,6 @@ export const createAdminController = (adminService) => {
       await adminService.forceDeleteDocument(adminId, documentId, reason, req);
 
       return sendSuccess(res, "Dokumen berhasil dihapus secara paksa demi keamanan/moderasi.");
-    }),
-
-    /**
-     * @description Admin manually trigger premium expiry cron job (untuk testing/emergency)
-     * @route POST /api/admin/cron/premium-expiry
-     * @access Admin only
-     */
-    triggerPremiumExpiryCheck: asyncHandler(async (req, res) => {
-      console.log(`🔧 [Admin] Manual trigger Premium Expiry by Admin ID: ${req.user.id}`);
-      const result = await runPremiumExpiryCheck();
-
-      return sendSuccess(res, "Premium expiry check executed successfully.", result);
     }),
 
     /**
@@ -151,6 +140,49 @@ export const createAdminController = (adminService) => {
       const updatedReport = await adminService.updateReportStatus(adminId, reportId, status, req);
 
       return sendSuccess(res, "Status laporan berhasil diperbarui.", updatedReport);
+    }),
+
+    // ── Trash Management (Soft Delete) ────────────────────────────────────
+
+    /**
+     * @description Mengambil dokumen yang sudah di-soft-delete (trash).
+     * @route GET /api/admin/trash
+     * @access Admin only
+     */
+    getTrash: asyncHandler(async (req, res) => {
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 10;
+
+      const result = await adminService.getDeletedDocuments({ page, limit });
+
+      return sendSuccess(res, "Daftar dokumen di trash berhasil diambil.", result);
+    }),
+
+    /**
+     * @description Restore dokumen dari trash.
+     * @route POST /api/admin/trash/:documentId/restore
+     * @access Admin only
+     */
+    restoreDocument: asyncHandler(async (req, res) => {
+      const { documentId } = req.params;
+
+      const restored = await adminService.restoreDocument(documentId);
+
+      return sendSuccess(res, "Dokumen berhasil di-restore dari trash.", restored);
+    }),
+
+    /**
+     * @description Hard delete dokumen secara permanen (tidak bisa di-undo).
+     * @route DELETE /api/admin/trash/:documentId/permanent
+     * @access Admin only (super admin)
+     */
+    permanentDelete: asyncHandler(async (req, res) => {
+      const { documentId } = req.params;
+      const adminId = req.user.id;
+
+      await adminService.permanentDeleteDocument(adminId, documentId, req);
+
+      return sendSuccess(res, "Dokumen berhasil dihapus secara permanen.");
     }),
   };
 };

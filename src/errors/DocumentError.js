@@ -76,6 +76,35 @@ class DocumentError extends BaseError {
     const defaultMessage = "Anda tidak memiliki izin untuk melakukan aksi ini pada dokumen.";
     return new DocumentError("DOCUMENT_FORBIDDEN", 403, message || defaultMessage);
   }
+
+  /**
+   * @description Dilempar saat dokumen sudah mencapai batas maksimum versi/revisi.
+   * @param {string} [message] - Pesan error opsional.
+   * @returns {DocumentError}
+   */
+  static RevisionLimitReached(message) {
+    const defaultMessage = "Dokumen sudah mencapai batas maksimum revisi.";
+    return new DocumentError("DOCUMENT_REVISION_LIMIT_REACHED", 400, message || defaultMessage);
+  }
+
+  /**
+   * @description Dilempar saat versi dokumen dengan `(documentId, hash)` yang sama sudah ada.
+   *   Sebelumnya `PrismaVersionRepository.create` mengembalikan versi existing
+   *   secara diam-diam saat menemui `P2002` — perilaku itu menyembunyikan
+   *   bug race / replay (lihat issue #32). Sekarang dilempar eksplisit.
+   * @param {string} documentId
+   * @param {string} hash
+   * @returns {DocumentError}
+   */
+  static DuplicateVersion(documentId, hash) {
+    const err = new DocumentError(
+      "DOCUMENT_VERSION_ALREADY_EXISTS",
+      409,
+      `Versi dokumen dengan hash konten yang sama sudah ada untuk dokumen '${documentId}'.`
+    );
+    err.meta = { documentId, hash };
+    return err;
+  }
 }
 
 export default DocumentError;

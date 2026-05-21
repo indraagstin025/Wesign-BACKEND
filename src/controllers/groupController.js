@@ -1,21 +1,47 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import { formatAvatarUrl } from "../utils/urlHelper.js";
+import { parseGroupId } from "../utils/validationUtils.js";
 import GroupError from "../errors/GroupError.js";
 
+// [FIX #28] Whitelist role yang diperbolehkan untuk invitation.
+const ALLOWED_INVITATION_ROLES = ["member", "admin_group", "viewer"];
+const MAX_GROUP_NAME_LENGTH = 100;
+
 /**
- * @description Helper internal untuk memvalidasi dan mengonversi ID Grup dari string (params) ke integer.
- * @param {string} idParam - ID yang didapat dari URL parameter.
- * @returns {number} ID Grup dalam bentuk Integer.
- * @throws {GroupError.BadRequest} Jika ID bukan angka valid.
+ * [BE-18] Single-pass avatar normalization untuk response getGroupById.
+ *
+ * Mutate object in-place untuk efisiensi (tidak alokasi map() baru per level).
+ * Triple-loop members + admin + documents.signerRequests ditangani di helper
+ * tunggal supaya pattern konsisten dan mudah unit test.
  */
-const validateAndParseGroupId = (idParam) => {
-  const groupId = parseInt(idParam, 10);
-  if (isNaN(groupId)) {
-    throw GroupError.BadRequest("Format ID Grup tidak valid. Harap gunakan Angka.");
+function normalizeGroupAvatars(group) {
+  if (!group) return;
+
+  if (group.admin) {
+    group.admin.profilePictureUrl = formatAvatarUrl(group.admin.profilePictureUrl);
   }
-  return groupId;
-};
+
+  if (group.members) {
+    for (const member of group.members) {
+      if (member.user) {
+        member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
+      }
+    }
+  }
+
+  if (group.documents) {
+    for (const doc of group.documents) {
+      if (doc.signerRequests) {
+        for (const sr of doc.signerRequests) {
+          if (sr.user) {
+            sr.user.profilePictureUrl = formatAvatarUrl(sr.user.profilePictureUrl);
+          }
+        }
+      }
+    }
+  }
+}
 
 /**
  * Membuat instance GroupController dengan dependency injection.
@@ -31,7 +57,16 @@ export const createGroupController = (groupService) => {
       const { name } = req.body;
       const adminId = req.user?.id;
 
-      const newGroup = await groupService.createGroup(adminId, name);
+      // [FIX #28] Validasi panjang nama grup di controller.
+      const trimmedName = typeof name === "string" ? name.trim() : "";
+      if (!trimmedName) {
+        throw GroupError.BadRequest("Nama grup tidak boleh kosong.");
+      }
+      if (trimmedName.length > MAX_GROUP_NAME_LENGTH) {
+        throw GroupError.BadRequest(`Nama grup maksimal ${MAX_GROUP_NAME_LENGTH} karakter.`);
+      }
+
+      const newGroup = await groupService.createGroup(adminId, trimmedName);
 
       return sendSuccess(res, "Grup berhasil dibuat.", newGroup, 201);
     }),
@@ -48,59 +83,93 @@ export const createGroupController = (groupService) => {
 
     /**
      * @description Mengambil detail spesifik sebuah grup (termasuk daftar anggota dan dokumen).
+     *
+     * [BE-5] Default tidak include base64 signature image. Caller yang butuh
+     * (mis. signing page) pass `?includeSignatureImages=true` di query.
+     *
+     * [BE-18] Avatar normalization sebelumnya 3 nested map (members × admin
+     * × documents.signerRequests) dengan branching kondisi → N×M complexity.
+     * Untuk grup 50 member × 100 doc × 5 signer = 25K calls formatAvatarUrl.
+     * Sekarang single-pass via helper rekursif yang traverse sekali +
+     * conditional check.
      */
     getGroupById: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const includeSignatureImages = req.query.includeSignatureImages === "true";
+
+      const group = await groupService.getGroupById(groupId, userId, { includeSignatureImages });
+
+      // [BE-18] Single-pass normalization
+      normalizeGroupAvatars(group);
+
+      return sendSuccess(res, "Detail grup berhasil diambil.", group);
+    }),
+
+    /**
+     * @description [BE-4] Ringkasan grup ringan (metadata + counts).
+     *   Cocok untuk header, breadcrumb, atau pre-fetch sebelum buka detail penuh.
+     *   Response ~5KB vs ~50-200KB untuk getGroupById.
+     * @route GET /api/groups/:groupId/summary
+     */
+    getGroupSummary: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
 
-      const group = await groupService.getGroupById(groupId, userId);
+      const summary = await groupService.getGroupSummary(groupId, userId);
 
-      // Normalisasi profilePictureUrl untuk seluruh anggota
-      if (group.members) {
-        group.members = group.members.map(member => {
+      // Normalisasi single avatar admin
+      if (summary.admin) {
+        summary.admin.profilePictureUrl = formatAvatarUrl(summary.admin.profilePictureUrl);
+      }
+
+      return sendSuccess(res, "Ringkasan grup berhasil diambil.", summary);
+    }),
+
+    /**
+     * @description [BE-4] List anggota grup dengan pagination.
+     *   Sebelumnya members hanya tersedia via getGroupById (full payload).
+     *   Endpoint ini cocok untuk member tab / dialog yang butuh paginated list.
+     * @route GET /api/groups/:groupId/members?page=1&limit=20&search=
+     */
+    getGroupMembers: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 20;
+      const search = req.query.search?.trim() || null;
+
+      const result = await groupService.getGroupMembers(groupId, userId, { page, limit, search });
+
+      // Normalisasi avatar di list members
+      if (result.data) {
+        for (const member of result.data) {
           if (member.user) {
             member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
           }
-          return member;
-        });
+        }
       }
 
-      // Normalisasi untuk admin
-      if (group.admin) {
-        group.admin.profilePictureUrl = formatAvatarUrl(group.admin.profilePictureUrl);
-      }
-
-      // Normalisasi untuk penanda tangan di masing-masing dokumen
-      if (group.documents) {
-        group.documents = group.documents.map(doc => {
-          if (doc.signerRequests) {
-            doc.signerRequests = doc.signerRequests.map(req => {
-              if (req.user) {
-                req.user.profilePictureUrl = formatAvatarUrl(req.user.profilePictureUrl);
-              }
-              return req;
-            });
-          }
-          return doc;
-        });
-      }
-
-      return sendSuccess(res, "Detail grup berhasil diambil.", group);
+      return sendSuccess(res, "Anggota grup berhasil diambil.", result);
     }),
 
     /**
      * @description Mengubah nama grup yang sudah ada.
      */
     updateGroup: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
       const { name } = req.body;
 
-      if (!name) {
+      const trimmedName = typeof name === "string" ? name.trim() : "";
+      if (!trimmedName) {
         throw GroupError.BadRequest("Properti 'name' wajib diisi.");
       }
+      if (trimmedName.length > MAX_GROUP_NAME_LENGTH) {
+        throw GroupError.BadRequest(`Nama grup maksimal ${MAX_GROUP_NAME_LENGTH} karakter.`);
+      }
 
-      const updatedGroup = await groupService.updateGroup(groupId, userId, name);
+      const updatedGroup = await groupService.updateGroup(groupId, userId, trimmedName);
 
       return sendSuccess(res, "Nama grup berhasil diperbarui.", updatedGroup);
     }),
@@ -109,7 +178,7 @@ export const createGroupController = (groupService) => {
      * @description Menghapus grup secara permanen.
      */
     deleteGroup: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
 
       await groupService.deleteGroup(groupId, userId);
@@ -121,12 +190,15 @@ export const createGroupController = (groupService) => {
      * @description Membuat tautan undangan (invitation link) untuk bergabung ke grup.
      */
     createInvitation: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const inviterId = req.user?.id;
       const { role } = req.body;
 
-      if (!role) {
-        throw GroupError.BadRequest("Properti 'role' wajib diisi.");
+      // [FIX #28] Whitelist role.
+      if (!role || !ALLOWED_INVITATION_ROLES.includes(role)) {
+        throw GroupError.BadRequest(
+          `Properti 'role' wajib diisi dan harus salah satu dari: ${ALLOWED_INVITATION_ROLES.join(", ")}.`
+        );
       }
 
       const invitation = await groupService.createInvitation(groupId, inviterId, role);
@@ -150,10 +222,9 @@ export const createGroupController = (groupService) => {
 
       const newMember = await groupService.acceptInvitation(token, userId);
 
-      // Normalisasi foto profil member baru
-      if (newMember?.user) {
-        newMember.user.profilePictureUrl = formatAvatarUrl(newMember.user.profilePictureUrl);
-      }
+      // [FIX #26] Normalisasi avatar dihapus karena `createFromInvitation` tidak meng-include
+      // relasi `user` (selalu undefined). Bila kelak service mulai include user,
+      // tambahkan kembali normalisasi di sini.
 
       return sendSuccess(res, "Berhasil bergabung dengan grup.", newMember, 201);
     }),
@@ -162,13 +233,53 @@ export const createGroupController = (groupService) => {
      * @description Mengeluarkan anggota dari grup (Kick Member).
      */
     removeMember: asyncHandler(async (req, res) => {
-      const groupId = validateAndParseGroupId(req.params.groupId);
+      const groupId = parseGroupId(req.params.groupId);
       const adminId = req.user?.id;
       const { userIdToRemove } = req.params;
+
+      // [FIX #28] Validasi minimal: userIdToRemove harus string non-empty.
+      if (typeof userIdToRemove !== "string" || !userIdToRemove.trim()) {
+        throw GroupError.BadRequest("User ID yang akan dikeluarkan wajib diisi.");
+      }
 
       await groupService.removeMember(groupId, adminId, userIdToRemove);
 
       return sendSuccess(res, "Anggota berhasil dikeluarkan dari grup.");
+    }),
+
+    /**
+     * @description Mengambil dokumen grup dengan server-side pagination.
+     * @route GET /api/groups/:groupId/documents?page=1&limit=10&search=&status=
+     *
+     * [BE-5] Default tidak include base64 signature image (`?includeSignatureImages=true` untuk include).
+     */
+    getGroupDocuments: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 5;
+      const search = req.query.search || null;
+      const status = req.query.status || null;
+      const sortBy = req.query.sortBy || 'newest';
+      const includeSignatureImages = req.query.includeSignatureImages === "true";
+
+      const result = await groupService.getGroupDocuments(groupId, userId, { page, limit, search, status, sortBy, includeSignatureImages });
+
+      // [BE-18] Normalisasi profilePictureUrl untuk signer di setiap dokumen.
+      // Single-pass via helper — tidak alokasi map() baru per level.
+      if (result.data) {
+        for (const doc of result.data) {
+          if (doc.signerRequests) {
+            for (const sr of doc.signerRequests) {
+              if (sr.user) {
+                sr.user.profilePictureUrl = formatAvatarUrl(sr.user.profilePictureUrl);
+              }
+            }
+          }
+        }
+      }
+
+      return sendSuccess(res, "Dokumen grup berhasil diambil.", result);
     }),
   };
 };

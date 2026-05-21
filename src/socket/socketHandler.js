@@ -2,8 +2,7 @@ import prisma from '../config/prismaClient.js';
 import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
-import { getRedisClient } from '../config/redisClient.js';
-
+import { get, set } from '../lib/cache.js';
 
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
@@ -12,6 +11,16 @@ import { supabaseBucket } from '../config/supabaseAdmin.js';
 const REDIS_URL = process.env.REDIS_URL;
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_BUCKET = "avatar";
+
+// [CR-3] Fail-fast: ACCESS_TOKEN_SECRET wajib diset.
+// Sebelumnya pakai fallback string literal "super-secret-key-123" yang sudah
+// bocor di repo — bila env miss-config, attacker bisa menandatangani JWT
+// sembarangan dengan secret default dan bypass autentikasi WebSocket.
+// Pola sama dengan PrismaAuthRepository yang juga throw saat env hilang.
+const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
+if (!ACCESS_TOKEN_SECRET) {
+    throw new Error("ACCESS_TOKEN_SECRET harus didefinisikan di environment variables (Socket auth).");
+}
 
 /**
  * Helper: Mengubah path relatif menjadi Full URL Public Supabase.
@@ -37,24 +46,20 @@ const formatAvatarUrl = (path) => {
 };
 
 export const initSocket = (io) => {
-    // 🔧 [DEBUG] Log status koneksi Redis
-    const hasUpstash = !!process.env.UPSTASH_REDIS_REST_URL;
-    const hasRedisUrl = !!REDIS_URL;
+    // 🔧 [DEBUG] Log untuk memastikan env variable REDIS_URL terbaca
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    console.log('🔧 [REDIS] Upstash REST:', hasUpstash ? '✅ Connected' : '❌ Not Set');
-    console.log('🔧 [REDIS] Socket Adapter (TCP):', hasRedisUrl ? '✅ Available' : '⚠️ Using Memory');
+    console.log('🔧 [REDIS DEBUG] REDIS_URL exists:', !!REDIS_URL);
+    console.log('🔧 [REDIS DEBUG] REDIS_URL value:', REDIS_URL ? REDIS_URL.replace(/:[^:@]+@/, ':****@') : 'NOT SET');
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
-    // --- 1. SETUP REDIS ADAPTER (Hanya jika ada REDIS_URL untuk koneksi TCP) ---
-    // Socket.IO Adapter membutuhkan koneksi TCP standar (bukan REST API)
-    // Upstash REST tidak bisa digunakan untuk pub/sub adapter
+    // --- 1. SETUP REDIS ADAPTER ---
     if (REDIS_URL) {
-        console.log('🚀 Mendeteksi REDIS_URL, setup Socket.IO Redis Adapter...');
+        console.log('🚀 Mendeteksi REDIS_URL, mencoba koneksi Redis...');
         const pubClient = createClient({
             url: REDIS_URL,
             socket: {
-                tls: REDIS_URL.startsWith('rediss://'),
-                rejectUnauthorized: false
+                tls: REDIS_URL.startsWith('rediss://'), // Auto-enable TLS for rediss://
+                rejectUnauthorized: false // Railway often uses self-signed certs for internal redis
             }
         });
         const subClient = pubClient.duplicate();
@@ -62,24 +67,25 @@ export const initSocket = (io) => {
         pubClient.on('error', (err) => console.error('❌ Redis Pub Client Error:', err));
         subClient.on('error', (err) => console.error('❌ Redis Sub Client Error:', err));
 
+        // Non-blocking connection to allow server to start immediately
         Promise.all([pubClient.connect(), subClient.connect()])
             .then(async () => {
                 io.adapter(createAdapter(pubClient, subClient));
                 console.log('✅ Redis Adapter Terhubung (Mode Cluster Siap)');
+
+                // [DEBUG] Tulis key test untuk memastikan koneksi Redis berhasil & bisa write
+                try {
+                    await pubClient.set('DIGISIGN_STATUS', 'Redis Connected Successfully - ' + new Date().toISOString());
+                    console.log('📝 Test Key [DIGISIGN_STATUS] berhasil ditulis ke Redis');
+                } catch (writeErr) {
+                    console.error('⚠️ Gagal menulis test key ke Redis:', writeErr);
+                }
             })
             .catch((error) => {
-                console.error('⚠️ Gagal connect Redis Adapter, fallback ke Memory:', error);
+                console.error('⚠️ Gagal connect Redis, fallback ke Memory:', error);
             });
     } else {
-        console.log('☕ Socket.IO: Menggunakan RAM (Memory Adapter) — cocok untuk single server');
-    }
-
-    // --- 1b. TEST UPSTASH DATA CONNECTION ---
-    const redis = getRedisClient();
-    if (redis) {
-        redis.set('DIGISIGN_STATUS', 'Upstash Connected - ' + new Date().toISOString())
-            .then(() => console.log('📝 Test Key [DIGISIGN_STATUS] berhasil ditulis ke Upstash'))
-            .catch((err) => console.error('⚠️ Gagal menulis test key ke Upstash:', err.message));
+        console.log('☕ Mode Development: Menggunakan RAM Laptop (Tanpa Redis)');
     }
 
     // --- 2. MIDDLEWARE AUTH (LocalStorage / Bearer Token) ---
@@ -89,14 +95,12 @@ export const initSocket = (io) => {
         try {
             let accessToken = null;
 
-            // PRIMARY: Token dari handshake auth (frontend kirim dari localStorage)
+            // PRIMARY: Token dari handshake auth (frontend kirim dari localStorage).
+            // [M-1] Fallback `socket.handshake.query.token` dihapus — token via
+            // query string ter-log di proxy/access log dan browser history,
+            // memunculkan resiko leakage. Frontend wajib pakai handshake.auth.token.
             if (socket.handshake.auth?.token) {
                 accessToken = socket.handshake.auth.token;
-            }
-
-            // FALLBACK: Token dari query param (untuk compatibility)
-            if (!accessToken && socket.handshake.query?.token) {
-                accessToken = socket.handshake.query.token;
             }
 
             if (!accessToken) {
@@ -107,8 +111,9 @@ export const initSocket = (io) => {
             let user = null;
 
             try {
-                const secret = process.env.ACCESS_TOKEN_SECRET || "super-secret-key-123";
-                const decoded = jwt.verify(accessToken, secret);
+                // [CR-3] Pakai ACCESS_TOKEN_SECRET dari module-level constant
+                // (sudah divalidasi non-null saat module load).
+                const decoded = jwt.verify(accessToken, ACCESS_TOKEN_SECRET);
                 if (decoded?.userId) {
                     user = { id: decoded.userId };
                 }
@@ -170,30 +175,64 @@ export const initSocket = (io) => {
             });
 
             // 2. Beri tahu user BARU tentang user LAMA
+            //
+            // [BE-10] `fetchSockets()` adalah cross-cluster query (broadcast
+            //   pubsub query lalu await semua reply) — biaya signifikan untuk
+            //   multi-instance dengan Redis adapter. Cache hasil per-room di
+            //   Redis dengan TTL pendek (5 detik) supaya burst join (mis. 10
+            //   user buka dokumen bersamaan) hanya 1× fetchSockets, sisanya
+            //   cache hit.
+            //
+            //   TTL pendek = trade-off: kalau ada user yang join/leave dalam
+            //   5 detik tersebut, list yang di-emit ke user baru bisa stale.
+            //   Tapi `user_joined` / `user_left` event tetap di-broadcast
+            //   real-time, jadi UI akan sync ulang dengan cepat.
             try {
-                const sockets = await io.in(documentId).fetchSockets();
+                const cacheKey = `room:users:${documentId}`;
+                const cachedUsers = await get(cacheKey);
+                let uniqueUsers;
 
-                const existingUsers = sockets
-                    .map(s => {
-                        const u = s.data.user || s.user;
-                        if (!u) return null;
+                if (cachedUsers) {
+                    // Cache hit — parse + filter user yang join sekarang dari list
+                    const parsed = JSON.parse(cachedUsers);
+                    uniqueUsers = parsed.filter(
+                        (u) => String(u.userId) !== String(socket.user.id),
+                    );
+                } else {
+                    // Cache miss — query cross-cluster
+                    const sockets = await io.in(documentId).fetchSockets();
 
-                        return {
-                            userId: u.id,
-                            userName: u.name,
-                            profilePictureUrl: u.profilePictureUrl // Sudah Full URL
-                        };
-                    })
-                    .filter(u => u && u.userId && String(u.userId) !== String(socket.user.id));
+                    const existingUsers = sockets
+                        .map(s => {
+                            const u = s.data.user || s.user;
+                            if (!u) return null;
 
-                // Deduplikasi User
-                const uniqueUsers = [];
-                const seenIds = new Set();
-                for (const u of existingUsers) {
-                    if (!seenIds.has(u.userId)) {
-                        seenIds.add(u.userId);
-                        uniqueUsers.push(u);
+                            return {
+                                userId: u.id,
+                                userName: u.name,
+                                profilePictureUrl: u.profilePictureUrl // Sudah Full URL
+                            };
+                        })
+                        .filter(u => u && u.userId);
+
+                    // Deduplikasi User
+                    const dedupedUsers = [];
+                    const seenIds = new Set();
+                    for (const u of existingUsers) {
+                        if (!seenIds.has(u.userId)) {
+                            seenIds.add(u.userId);
+                            dedupedUsers.push(u);
+                        }
                     }
+
+                    // Cache full list (termasuk user saat ini supaya next join
+                    // dalam 5 detik tinggal filter — single source of truth).
+                    await set(cacheKey, dedupedUsers, 5);
+
+                    // Filter user yang sedang join sekarang dari emit
+                    uniqueUsers = dedupedUsers.filter(
+                        (u) => String(u.userId) !== String(socket.user.id),
+                    );
                 }
 
                 socket.emit("current_room_users", uniqueUsers);
@@ -242,11 +281,12 @@ export const initSocket = (io) => {
             // Broadcast ke document room (untuk signing page)
             socket.to(data.documentId).emit("signature_saved", payload);
 
-            // [FIX #1.1] Broadcast ke group room SPESIFIK berdasarkan data.groupId,
-            // bukan loop semua rooms — mencegah user menerima event 2x.
-            if (data.groupId) {
-                const gId = parseInt(data.groupId);
-                socket.to(`group_${gId}`).emit("signature_saved", payload);
+            // Broadcast ke group rooms (untuk group detail page)
+            // Socket yang join group room akan menerima notifikasi ini
+            for (const room of socket.rooms) {
+                if (room.startsWith('group_')) {
+                    socket.to(room).emit("signature_saved", payload);
+                }
             }
         });
 
@@ -300,13 +340,7 @@ export const initSocket = (io) => {
 
         // K. EVENT DISCONNECT
         socket.on("disconnect", () => {
-            // [FIX #1.4] Broadcast user_left ke semua rooms yang di-join socket ini
-            // agar online indicator tidak stale (tetap hijau padahal sudah offline)
-            for (const room of socket.rooms) {
-                // Skip room socket sendiri (socket.id)
-                if (room === socket.id) continue;
-                socket.to(room).emit("user_left", { userId: socket.user?.id });
-            }
+            // Cleanup jika perlu
         });
     });
 };

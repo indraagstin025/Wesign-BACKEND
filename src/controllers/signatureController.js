@@ -18,6 +18,15 @@ export const createSignatureController = (signatureService, verificationService)
   return {
     /**
      * @description [PERSONAL] Menambahkan tanda tangan digital ke dokumen secara mandiri.
+     *
+     * [BE-21] Endpoint mendukung dua shape body:
+     *   1. **Preferred (array)**: `{ signatures: [{ documentVersionId, method, ... }, ...], auditTrailMode? }`
+     *   2. **Legacy (single object)**: `{ documentVersionId, method, ..., auditTrailMode? }` — di-wrap jadi array.
+     *
+     *   Caller frontend disarankan selalu pakai array shape supaya konsisten
+     *   dengan service multi-signer behavior. Legacy single-object tetap
+     *   didukung untuk back-compat dengan integrator lama; kandidat dihapus
+     *   setelah audit pemakaian frontend menyatakan tidak ada lagi caller.
      */
     addPersonalSignature: asyncHandler(async (req, res, next) => {
       const userId = req.user?.id;
@@ -25,16 +34,35 @@ export const createSignatureController = (signatureService, verificationService)
         throw CommonError.Unauthorized("User ID tidak terdeteksi.");
       }
 
+      // Normalisasi body shape ke array (lihat JSDoc di atas).
       let signaturesToProcess = [];
       if (req.body.signatures && Array.isArray(req.body.signatures)) {
         signaturesToProcess = req.body.signatures;
-      } else {
-        const { documentVersionId, method, signatureImageUrl, positionX, positionY, pageNumber, width, height, displayQrCode } = req.body;
-        if (documentVersionId) {
-          signaturesToProcess.push({
-            documentVersionId, method, signatureImageUrl, positionX, positionY, pageNumber, width, height, displayQrCode,
-          });
-        }
+      } else if (req.body.documentVersionId) {
+        // [BE-21] Legacy fallback — pertahankan untuk back-compat. Hanya sekali
+        //   alokasi object dari destructuring spesifik whitelist field.
+        const {
+          documentVersionId,
+          method,
+          signatureImageUrl,
+          positionX,
+          positionY,
+          pageNumber,
+          width,
+          height,
+          displayQrCode,
+        } = req.body;
+        signaturesToProcess.push({
+          documentVersionId,
+          method,
+          signatureImageUrl,
+          positionX,
+          positionY,
+          pageNumber,
+          width,
+          height,
+          displayQrCode,
+        });
       }
 
       if (signaturesToProcess.length === 0) {
@@ -43,13 +71,14 @@ export const createSignatureController = (signatureService, verificationService)
 
       const documentVersionId = signaturesToProcess[0].documentVersionId;
       const displayQrCode = signaturesToProcess[0].displayQrCode ?? true;
+      const auditTrailMode = req.body.auditTrailMode || "embedded";
 
       const auditData = {
         ipAddress: getRealIpAddress(req),
         userAgent: req.headers["user-agent"],
       };
 
-      const result = await signatureService.addPersonalSignature(userId, documentVersionId, signaturesToProcess, auditData, { displayQrCode }, req);
+      const result = await signatureService.addPersonalSignature(userId, documentVersionId, signaturesToProcess, auditData, { displayQrCode, auditTrailMode }, req);
 
       return sendSuccess(res, "Dokumen berhasil ditandatangani.", result);
     }),

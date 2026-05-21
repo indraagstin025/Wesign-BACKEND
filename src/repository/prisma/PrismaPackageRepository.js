@@ -46,17 +46,95 @@ export class PrismaPackageRepository extends PackageRepository {
   }
 
   /**
+   * [H-4] Atomic finalize satu item paket di DB:
+   *   1. Create DocumentVersion baru (signed).
+   *   2. Update PackageDocument → arahkan ke versionId baru.
+   *   3. Update Document → currentVersionId baru + status completed + signedFileUrl.
+   *
+   * Bila salah satu gagal, rollback semua. Caller bertanggung jawab cleanup
+   * resource external (signatures yang sudah dibuat) di catch block-nya.
+   *
+   * @param {object} params
+   * @param {string} params.packageId
+   * @param {string} params.documentId
+   * @param {string} params.oldVersionId
+   * @param {object} params.newVersionData - { userId, url, hash, signedFileHash, auditTrailUrl }
+   * @param {string} params.signedFileUrl
+   * @returns {Promise<{newVersionId: string}>}
+   */
+  async finalizePackageItemDb({ packageId, documentId, oldVersionId, newVersionData, signedFileUrl }) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // Step 1: ambil dokumen untuk dapat scope info (dipakai DocumentVersion).
+        const document = await tx.document.findUnique({
+          where: { id: documentId },
+          select: { userId: true, groupId: true, type: true },
+        });
+        if (!document) {
+          throw CommonError.NotFound(`Dokumen ${documentId} tidak ditemukan.`);
+        }
+
+        // Step 2: Create DocumentVersion (signed).
+        // scopeKind/scopeUserId/scopeGroupId mengikuti scope dokumen induk.
+        const scopeKind = document.groupId ? "group" : "personal";
+        const scopeUserId = document.userId;
+        const scopeGroupId = document.groupId || null;
+
+        const newVersion = await tx.documentVersion.create({
+          data: {
+            documentId,
+            userId: newVersionData.userId,
+            scopeKind,
+            scopeUserId,
+            scopeGroupId,
+            url: newVersionData.url,
+            hash: newVersionData.hash,
+            signedFileHash: newVersionData.signedFileHash || null,
+            auditTrailUrl: newVersionData.auditTrailUrl || null,
+          },
+        });
+
+        // Step 3: Update PackageDocument → versionId baru.
+        await tx.packageDocument.updateMany({
+          where: { packageId, docVersionId: oldVersionId },
+          data: { docVersionId: newVersion.id },
+        });
+
+        // Step 4: Update Document → currentVersionId + status + signedFileUrl.
+        await tx.document.update({
+          where: { id: documentId },
+          data: {
+            currentVersion: { connect: { id: newVersion.id } },
+            status: "completed",
+            signedFileUrl,
+          },
+        });
+
+        return { newVersionId: newVersion.id };
+      });
+    } catch (error) {
+      if (error instanceof CommonError) throw error;
+      throw CommonError.DatabaseError(`Gagal finalize package item: ${error.message}`);
+    }
+  }
+
+  /**
    * @param packageId
    * @param userId
+   *
+   * [QP-3] Sebelumnya: OR clause + nested `some` subquery dalam satu query besar.
+   * Sekarang: pisah jadi 2 step — (1) cek akses ringan, (2) fetch data lengkap.
+   * Menghindari subquery EXISTS 2 level deep yang tidak bisa pakai index efisien.
    */
   async findPackageById(packageId, userId) {
     try {
-      const pkg = await this.prisma.signingPackage.findFirst({
+      // Step 1: Cek akses (ringan — hanya cek existence, tanpa include berat)
+      const hasAccess = await this.prisma.signingPackage.findFirst({
         where: {
           id: packageId,
           OR: [
             { userId: userId },
-            { 
+            {
               documents: {
                 some: {
                   signatures: {
@@ -67,26 +145,51 @@ export class PrismaPackageRepository extends PackageRepository {
             }
           ]
         },
+        select: { id: true },
+      });
+
+      if (!hasAccess) {
+        throw CommonError.NotFound(`Paket tanda tangan dengan ID '${packageId}' tidak ditemukan.`);
+      }
+
+      // Step 2: Fetch data lengkap (tanpa OR clause — langsung by PK, jauh lebih cepat)
+      // [BE-16] `signatures: true` sebelumnya = full row termasuk
+      //   `signatureImageUrl` base64 (bisa ratusan KB per signature). Backend
+      //   cuma butuh `id` (untuk cleanup retry di signPackage `partial_failure`)
+      //   dan `signerId` (untuk access guard discovery). Frontend tidak consume
+      //   `signatures` di response detail paket — drop signatureImageUrl saving
+      //   ratusan KB per response.
+      return await this.prisma.signingPackage.findUnique({
+        where: { id: packageId },
         include: {
           documents: {
-            orderBy: {order: "asc"},
+            orderBy: { order: "asc" },
             include: {
-              signatures: true,
+              signatures: {
+                select: {
+                  id: true,
+                  signerId: true,
+                  pageNumber: true,
+                  positionX: true,
+                  positionY: true,
+                  width: true,
+                  height: true,
+                  method: true,
+                  category: true,
+                  createdAt: true,
+                  // BUKAN: signatureImageUrl (base64), accessCode (sensitive),
+                  //         metadata, ipAddress, userAgent — tidak dipakai consumer
+                },
+              },
               docVersion: {
                 include: {
-                  document: {select: {id: true, title: true}},
+                  document: { select: { id: true, title: true } },
                 },
               },
             },
           },
         },
       });
-
-      if (!pkg) {
-        throw CommonError.NotFound(`Paket tanda tangan dengan ID '${packageId}' tidak ditemukan.`);
-      }
-
-      return pkg;
     } catch (error) {
       if (error instanceof CommonError) throw error;
       throw CommonError.DatabaseError(`Gagal mencari paket: ${error.message}`);
@@ -113,43 +216,83 @@ export class PrismaPackageRepository extends PackageRepository {
 
   /**
    * @description Memindahkan relasi PackageDocument dari versi lama (Draft) ke versi baru (Signed).
+   *
+   * [QP-2] Sebelumnya: `findFirst` + `update` (2 round-trips per dokumen).
+   * Sekarang: `updateMany` (1 round-trip). Dalam `signPackage` yang proses
+   * N dokumen paralel, ini mengurangi dari 2N ke N round-trips total.
+   *
+   * @returns {Promise<{count: number}>} Jumlah record yang di-update (0 atau 1).
    */
   async updatePackageDocumentVersion(packageId, oldVersionId, newVersionId) {
     try {
-      const packageDoc = await this.prisma.packageDocument.findFirst({
+      const result = await this.prisma.packageDocument.updateMany({
         where: {
           packageId: packageId,
           docVersionId: oldVersionId,
         },
-      });
-
-      if (!packageDoc) {
-        console.warn(`[Repo] PackageDocument tidak ditemukan untuk dipindahkan. Pkg: ${packageId}, Ver: ${oldVersionId}`);
-        return null;
-      }
-
-      return await this.prisma.packageDocument.update({
-        where: {id: packageDoc.id},
         data: {
           docVersionId: newVersionId,
         },
       });
+
+      if (result.count === 0) {
+        console.warn(`[Repo] PackageDocument tidak ditemukan untuk dipindahkan. Pkg: ${packageId}, Ver: ${oldVersionId}`);
+      }
+
+      return result;
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal memindahkan versi dokumen paket: ${error.message}`);
     }
   }
 
   /**
-   * @description Menyimpan banyak signature sekaligus.
-   * UPDATE: Karena schema.prisma sudah ada ipAddress, method ini otomatis support
-   * selama objek 'signaturesData' memiliki properti ipAddress.
+   * @description Menyimpan banyak signature sekaligus dalam 1 round-trip.
+   *
+   * [QP-1] Sebelumnya: `Promise.all(map(create))` — N individual INSERT
+   * (N round-trips ke DB). Untuk 5 dokumen × 3 TTD = 15 round-trips.
+   * Sekarang: `createManyAndReturn` (Prisma 5.14+) — 1 round-trip.
+   * Fallback: `createMany` + `findMany` untuk Prisma < 5.14.
+   *
    * @param {object[]} signaturesData
+   * @returns {Promise<object[]>} Array of created signatures with IDs
    */
   async createPackageSignatures(signaturesData) {
     try {
-      const promises = signaturesData.map((data) => this.prisma.packageSignature.create({data: data}));
+      // Validasi & sanitasi method sebelum kirim ke Prisma
+      const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+      const sanitized = signaturesData.map(data => {
+        const d = { ...data };
+        if (d.method === 'signature') d.method = 'canvas';
+        if (d.method && !VALID_METHODS.includes(d.method)) d.method = 'canvas';
+        if (!d.method) d.method = 'canvas';
+        // Hapus field undefined agar Prisma tidak error
+        if (d.metadata === undefined) delete d.metadata;
+        if (d.category === undefined) delete d.category;
+        return d;
+      });
 
-      return await Promise.all(promises);
+      // Prisma 5.14+ supports createManyAndReturn
+      if (this.prisma.packageSignature.createManyAndReturn) {
+        return await this.prisma.packageSignature.createManyAndReturn({
+          data: sanitized,
+        });
+      }
+
+      // Fallback for older Prisma: createMany + findMany (2 round-trips, still better than N)
+      await this.prisma.packageSignature.createMany({
+        data: sanitized,
+      });
+
+      // Fetch back the created records by matching packageDocumentId + signerId
+      return await this.prisma.packageSignature.findMany({
+        where: {
+          OR: signaturesData.map((s) => ({
+            packageDocumentId: s.packageDocumentId,
+            signerId: s.signerId,
+          })),
+        },
+        orderBy: { createdAt: "asc" },
+      });
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal menyimpan data tanda tangan paket: ${error.message}`);
     }
@@ -190,6 +333,22 @@ export class PrismaPackageRepository extends PackageRepository {
     }
   }
 
+  /**
+   * [FIX SECURITY-L12] Hapus signatures berdasarkan ID.
+   *
+   * Sebelumnya: error di-swallow (`console.error` saja, tanpa rethrow). Bila
+   * rollback signatures gagal di tengah `signPackage`, caller tidak tahu
+   * state DB sudah inkonsisten (signatures tetap ada padahal harusnya hilang).
+   *
+   * Sekarang: error dilempar sebagai `CommonError.DatabaseError` agar caller
+   * bisa decide compensating action / surface ke user. Pemanggil yang ingin
+   * best-effort cleanup tetap bisa wrap call ini dengan try/catch sendiri
+   * & log warn — pilihan eksplisit lebih baik daripada implisit silent fail.
+   *
+   * @param {string[]} signatureIds
+   * @returns {Promise<{count: number}>}
+   * @throws {CommonError.DatabaseError}
+   */
   async deleteSignaturesByIds(signatureIds) {
     try {
       return await this.prisma.packageSignature.deleteMany({
@@ -199,41 +358,78 @@ export class PrismaPackageRepository extends PackageRepository {
       });
     } catch (error) {
       console.error("[Repo] Gagal rollback signatures:", error);
+      throw CommonError.DatabaseError(
+        `Gagal menghapus signatures (rollback): ${error.message}`
+      );
     }
   }
 
 
   /**
-   * [NEW] Fetch all packages for a specific user.
+   * [NEW] Fetch all packages for a specific user with server-side pagination.
    * @param {string} userId
+   * @param {object} options - { page, limit, status, search }
+   * @returns {{ data: object[], meta: { total, page, limit, totalPages } }}
    */
-  async findAllPackages(userId) {
+  async findAllPackages(userId, { page = 1, limit = 5, status = null, search = null } = {}) {
     try {
-      return await this.prisma.signingPackage.findMany({
-        where: { userId: userId },
-        orderBy: { createdAt: 'desc' }, // Show newest packages first
-        select: {
-          id: true,
-          title: true,
-          label: true,
-          status: true,
-          createdAt: true,
-          documents: {
-            orderBy: { order: 'asc' },
-            take: 1, // Optimization: Only fetch the first document for preview/title
-            select: {
-              docVersion: {
-                select: {
-                  document: { select: { title: true } }
+      const skip = (page - 1) * limit;
+
+      const where = {
+        userId,
+        ...(status ? { status } : {}),
+        ...(search ? { title: { contains: search, mode: 'insensitive' } } : {}),
+      };
+
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.signingPackage.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            title: true,
+            label: true,
+            status: true,
+            createdAt: true,
+            documents: {
+              orderBy: { order: 'asc' },
+              select: {
+                id: true,
+                docVersion: {
+                  select: {
+                    document: { select: { title: true } }
+                  }
+                },
+                _count: {
+                  select: { signatures: true }
                 }
               }
+            },
+            _count: {
+              select: { documents: true }
             }
-          },
-          _count: {
-            select: { documents: true } // Efficiently count total documents in the package
           }
-        }
-      });
+        }),
+        this.prisma.signingPackage.count({ where }),
+      ]);
+
+      return {
+        data: data.map(pkg => ({
+          ...pkg,
+          documentCount: pkg._count.documents,
+          signedCount: pkg.documents.filter(d => d._count.signatures > 0).length,
+          previewDoc: pkg.documents[0]?.docVersion?.document?.title || pkg.title || 'Untitled Package',
+          documents: undefined, // Hapus raw documents dari response (sudah di-map)
+        })),
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+      };
     } catch (error) {
       throw CommonError.DatabaseError(`Failed to fetch package list: ${error.message}`);
     }
@@ -277,6 +473,10 @@ export class PrismaPackageRepository extends PackageRepository {
 
   /**
    * Delete Package Permanently
+   *
+   * NOTE: Karena `signingPackage` sekarang terdaftar di `softDeleteMiddleware`,
+   * call `prisma.signingPackage.delete` akan di-intercept menjadi UPDATE
+   * `deletedAt`. Untuk hard-delete (cron / admin), gunakan `hardDeletePackage`.
    */
   async deletePackage(packageId) {
     try {
@@ -285,6 +485,133 @@ export class PrismaPackageRepository extends PackageRepository {
       });
     } catch (error) {
        throw CommonError.DatabaseError(`Gagal menghapus paket: ${error.message}`);
+    }
+  }
+
+  // ── Soft Delete Operations ──────────────────────────────────────────────
+
+  /**
+   * Restore paket dari trash + restore dokumen-dokumen PackageItem yang
+   * direferensikan oleh PackageDocument paket ini.
+   *
+   * Catatan: PackageDocument tidak pernah ikut di-soft-delete (model itu
+   * tidak punya kolom deletedAt) sehingga relasi tetap utuh saat package
+   * di-soft-delete. Saat restore kita juga set `deletedAt = NULL` di
+   * Document yang terkait via PackageDocument → DocumentVersion → Document.
+   *
+   * @param {string} packageId
+   * @returns {Promise<object|null>}
+   */
+  async restorePackage(packageId) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // 1. Restore paket — bypass extension dengan raw query
+        const pkgRows = await tx.$queryRaw`
+          UPDATE "public"."signing_packages"
+             SET "deleted_at" = NULL, "updated_at" = NOW()
+           WHERE "id" = ${packageId}::uuid AND "deleted_at" IS NOT NULL
+          RETURNING *
+        `;
+        const restoredPkg = pkgRows[0] || null;
+        if (!restoredPkg) return null;
+
+        // 2. Restore dokumen-dokumen turunan (PackageItem) — set deletedAt = null
+        //    via raw query agar tidak di-intercept extension.
+        await tx.$executeRaw`
+          UPDATE "public"."documents"
+             SET "deleted_at" = NULL, "updated_at" = NOW()
+           WHERE "deleted_at" IS NOT NULL
+             AND "id" IN (
+               SELECT DISTINCT dv."document_id"
+                 FROM "public"."package_documents" pd
+                 JOIN "public"."document_versions" dv ON dv."id" = pd."doc_version_id"
+                WHERE pd."package_id" = ${packageId}::uuid
+             )
+        `;
+
+        return restoredPkg;
+      });
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal restore paket: ${error.message}`);
+    }
+  }
+
+  /**
+   * Cari paket di trash berdasarkan ID. Bypass auto-filter dengan filter
+   * eksplisit `deletedAt: { not: null }`.
+   */
+  async findDeletedPackageById(packageId) {
+    try {
+      return await this.prisma.signingPackage.findFirst({
+        where: { id: packageId, deletedAt: { not: null } },
+      });
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal mencari paket di trash: ${error.message}`);
+    }
+  }
+
+  /**
+   * List paket di trash dengan paginasi.
+   * @param {{page?:number, limit?:number, userId?:string|null}} options
+   */
+  async findDeletedPackages({ page = 1, limit = 10, userId = null } = {}) {
+    try {
+      const skip = (page - 1) * limit;
+      const where = {
+        deletedAt: { not: null },
+        ...(userId ? { userId } : {}),
+      };
+
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.signingPackage.findMany({
+          where,
+          orderBy: { deletedAt: "desc" },
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            title: true,
+            label: true,
+            status: true,
+            createdAt: true,
+            deletedAt: true,
+            userId: true,
+            _count: { select: { documents: true } },
+          },
+        }),
+        this.prisma.signingPackage.count({ where }),
+      ]);
+
+      return {
+        data: data.map((pkg) => ({
+          ...pkg,
+          documentCount: pkg._count.documents,
+        })),
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+      };
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal mengambil daftar paket terhapus: ${error.message}`);
+    }
+  }
+
+  /**
+   * Hard delete paket dari DB (bypass soft delete extension).
+   * Hanya untuk cron cleanup / super admin. Cascade akan menghapus
+   * PackageDocument & PackageSignature otomatis (lihat schema).
+   *
+   * @param {string} packageId
+   */
+  async hardDeletePackage(packageId) {
+    try {
+      await this.prisma.$executeRaw`DELETE FROM "public"."signing_packages" WHERE "id" = ${packageId}::uuid`;
+      return { count: 1 };
+    } catch (error) {
+      throw CommonError.DatabaseError(`Gagal hard delete paket: ${error.message}`);
     }
   }
 }

@@ -1,4 +1,6 @@
 import CommonError from "../errors/CommonError.js";
+import { invalidateAuthUserCache } from "../middleware/authMiddleware.js";
+import { invalidateUserCache } from "./userService.js";
 
 /**
  * Service untuk fungsionalitas khusus Admin (Manajemen User, Statistik, Audit).
@@ -7,10 +9,13 @@ export class AdminService {
   /**
    * @param {Object} adminRepository - Repository untuk data admin.
    * @param {Object} auditService - Service untuk pencatatan audit log.
+   * @param {Object} [fileStorage] - File storage untuk cleanup file fisik saat hard-delete.
+   *   Optional — bila tidak diberikan, file fisik tidak dihapus (DB-only delete).
    */
-  constructor(adminRepository, auditService) {
+  constructor(adminRepository, auditService, fileStorage = null) {
     this.adminRepository = adminRepository;
     this.auditService = auditService;
+    this.fileStorage = fileStorage;
   }
 
   /**
@@ -48,16 +53,36 @@ export class AdminService {
 
   /**
    * Memperbarui data user tertentu.
+   *
+   * [BE-15] Invalidate auth cache supaya perubahan `name`/`email`/`isSuperAdmin`/
+   *   `userStatus` immediately effective di authMiddleware (tidak perlu nunggu TTL 5 menit).
+   *   Penting untuk admin action — mis. suspend user harus segera berlaku.
+   *
+   * [Redis P1-4] Invalidate juga user profile + quota cache.
    */
   async updateUser(userId, data) {
-    return this.adminRepository.updateUserById(userId, data);
+    const updated = await this.adminRepository.updateUserById(userId, data);
+    await Promise.all([
+      invalidateAuthUserCache(userId),
+      invalidateUserCache(userId),
+    ]);
+    return updated;
   }
 
   /**
    * Admin menghapus user secara permanen.
+   *
+   * [BE-15] Invalidate auth cache untuk user yang dihapus — supaya request
+   *   in-flight dengan token user tersebut langsung gagal di middleware.
+   * [Redis P1-4] Invalidate profile + quota cache juga supaya tidak ada
+   *   stale data tertinggal.
    */
   async deleteUser(targetUserId, adminId, req) {
     const result = await this.adminRepository.deleteUserById(targetUserId);
+    await Promise.all([
+      invalidateAuthUserCache(targetUserId),
+      invalidateUserCache(targetUserId),
+    ]);
 
     await this._logActivity("DELETE_USER", adminId, targetUserId, "Admin menghapus user permanen.", req);
     
@@ -92,12 +117,9 @@ export class AdminService {
       requests: trafficMap[key],
     }));
 
-    const dummyTrends = {
-      users: 12.5,
-      documents: 5.4,
-      groups: 2.0,
-      verifications: 8.5,
-    };
+    // [L-4] Trends real — hitung % growth 7 hari vs 7 hari sebelumnya.
+    // Sebelumnya pakai hardcoded dummyTrends: { users: 12.5, documents: 5.4, ... }.
+    const trends = await this.adminRepository.getTrendsStats();
 
     return {
       counts: {
@@ -107,15 +129,16 @@ export class AdminService {
         verifications: realCounts.totalSignatures,
       },
       traffic: realTrafficData,
-      trends: dummyTrends,
+      trends,
     };
   }
 
   /**
-   * Mengambil semua dokumen di sistem.
+   * Mengambil semua dokumen di sistem (paginated).
+   * @param {{page?:number, limit?:number, search?:string, status?:string}} [options]
    */
-  async getAllDocuments() {
-    return this.adminRepository.findAllDocuments();
+  async getAllDocuments(options = {}) {
+    return this.adminRepository.findAllDocuments(options);
   }
 
   /**
@@ -127,18 +150,34 @@ export class AdminService {
 
   /**
    * Admin menghapus dokumen secara paksa (moderasi).
+   *
+   * [CR-2] Sebelumnya hanya soft-delete (extension intercept). Sekarang
+   * benar-benar hard-delete dari DB + cleanup file fisik di Backblaze
+   * (best-effort, tidak rollback bila storage gagal).
    */
   async forceDeleteDocument(adminId, documentId, reason, req) {
     const result = await this.adminRepository.forceDeleteDocument(documentId);
 
+    // Best-effort cleanup file fisik di storage. Bila gagal, log saja —
+    // jangan rollback DB delete yang sudah sukses.
+    if (this.fileStorage && Array.isArray(result.fileUrls)) {
+      for (const url of result.fileUrls) {
+        try {
+          await this.fileStorage.deleteFile(url);
+        } catch (err) {
+          console.warn(`[AdminService.forceDelete] Gagal hapus file ${url}: ${err.message}`);
+        }
+      }
+    }
+
     await this._logActivity(
-      "FORCE_DELETE_DOCUMENT", 
-      adminId, 
-      documentId, 
-      `Admin menghapus paksa dokumen. Alasan: ${reason || "_"}`, 
+      "FORCE_DELETE_DOCUMENT",
+      adminId,
+      documentId,
+      `Admin menghapus paksa dokumen. Alasan: ${reason || "_"}. ${result.fileUrls?.length || 0} file dihapus.`,
       req
     );
-    
+
     return result;
   }
 
@@ -169,5 +208,38 @@ export class AdminService {
     );
 
     return updatedReport;
+  }
+
+  // ── Trash Management (Soft Delete) ──────────────────────────────────────
+
+  /**
+   * Mengambil dokumen yang sudah di-soft-delete.
+   */
+  async getDeletedDocuments({ page = 1, limit = 10 } = {}) {
+    return this.adminRepository.findDeletedDocuments({ page, limit });
+  }
+
+  /**
+   * Restore dokumen dari trash.
+   */
+  async restoreDocument(documentId) {
+    return this.adminRepository.restoreDocument(documentId);
+  }
+
+  /**
+   * Hard delete dokumen secara permanen.
+   */
+  async permanentDeleteDocument(adminId, documentId, req) {
+    const result = await this.adminRepository.hardDeleteDocument(documentId);
+
+    await this._logActivity(
+      "FORCE_DELETE_DOCUMENT",
+      adminId,
+      documentId,
+      "Admin menghapus dokumen secara permanen dari trash.",
+      req
+    );
+
+    return result;
   }
 }

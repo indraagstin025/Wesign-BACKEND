@@ -6,13 +6,55 @@ import QRCode from "qrcode";
 import crypto from "crypto";
 import path from "path";
 import fs from "fs";
-import signerPkg from "node-signpdf";
-const signer = signerPkg.default;
-import { plainAddPlaceholder } from "node-signpdf/dist/helpers/index.js";
+import { SignPdf } from "@signpdf/signpdf";
+import { P12Signer } from "@signpdf/signer-p12";
+import { plainAddPlaceholder } from "@signpdf/placeholder-plain";
 
 import DocumentError from "../errors/DocumentError.js";
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
+import { AuditTrailGenerator } from "../infrastructure/pdf/AuditTrailGenerator.js";
+import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js";
+
+/**
+ * [BE-1] Cache P12 certificate buffer di module-level singleton.
+ *
+ * Sebelumnya: setiap kali `generateSignedPdf` di-call, kita lakukan
+ * `fs.existsSync` + `fs.readFileSync` (sync I/O — block event loop) atau
+ * `Buffer.from(env, 'base64')` (decode 4-8KB base64) ulang. Untuk batch
+ * signing paket 5 dokumen = 5× read + 5× decode = waste ~50ms aggregate
+ * dan event loop blocking.
+ *
+ * Sekarang: load sekali saat first call, cache di module scope. P12
+ * buffer tidak akan berubah selama runtime — ini optimisasi pure tanpa
+ * impact behavior.
+ *
+ * Reset utility (`_resetP12Cache`) di-export untuk testing — production
+ * tidak perlu pakai ini.
+ */
+let cachedP12Buffer = null;
+
+function getP12Buffer() {
+  if (cachedP12Buffer) return cachedP12Buffer;
+
+  const envCertPath = process.env.CERT_FILE_PATH || "./config/certificates/signer_cert.p12";
+  const p12Path = path.resolve(process.cwd(), envCertPath);
+
+  if (fs.existsSync(p12Path)) {
+    cachedP12Buffer = fs.readFileSync(p12Path);
+  } else if (process.env.CERT_BASE64) {
+    cachedP12Buffer = Buffer.from(process.env.CERT_BASE64, "base64");
+  } else {
+    throw CommonError.InternalServerError("Sertifikat Digital (P12) tidak ditemukan.");
+  }
+
+  return cachedP12Buffer;
+}
+
+// Untuk testing — production tidak pakai
+export function _resetP12Cache() {
+  cachedP12Buffer = null;
+}
 
 
 function createLockedStampAnnotation(pdfDoc, page, embeddedImage, x, y, width, height) {
@@ -58,7 +100,9 @@ export class PDFService {
     // 1. Load Data
     let version;
     try {
-      version = await this.versionRepository.findById(documentVersionId);
+      // [M-11] Pakai variant light — pdfService hanya butuh url, hash, userId,
+      //   documentId, document.title. Tidak butuh signaturesPersonal/Group/packages.
+      version = await this.versionRepository.findForPdfGeneration(documentVersionId);
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil versi dokumen: ${err.message}`);
     }
@@ -76,13 +120,86 @@ export class PDFService {
     }
 
     // 3. Prepare Visual Signatures (In Parallel)
+    const MAX_SIGNATURE_IMAGE_BYTES = 512 * 1024; // 512KB max per signature image
+
     const signaturesToEmbedWithImages = await Promise.all(signaturesToEmbed.map(async (sig) => {
       if (!sig.signatureImageUrl || !sig.width || !sig.height) return null;
       
-      const base64Data = sig.signatureImageUrl.replace(/^data:image\/png;base64,/, "");
-      const imageBytes = Buffer.from(base64Data, "base64");
-      const embeddedImage = await pdfDoc.embedPng(imageBytes);
-      return { ...sig, embeddedImage };
+      let imageBytes;
+      const url = sig.signatureImageUrl;
+
+      if (url.startsWith('data:image/')) {
+        // Base64 data URL — extract bytes
+        const base64Data = url.replace(/^data:image\/[a-z+]+;base64,/, "");
+        imageBytes = Buffer.from(base64Data, "base64");
+      } else if (url.startsWith('https://')) {
+        // [CR-5] Remote HTTPS URL — wajib lolos SSRF guard:
+        //   1. Protokol harus https (cegah file://, gopher://, dll)
+        //   2. Host harus di allowlist (Backblaze, Supabase, custom)
+        //   3. DNS resolution tidak boleh ke private IP (cegah metadata service / DNS rebinding)
+        //   4. Fetch dengan timeout 5 detik + size cap 1MB
+        try {
+          await assertSafeOutboundUrl(url);
+        } catch (err) {
+          console.warn(`[PDFService] URL ditolak SSRF guard: ${err.message}. Skipped.`);
+          return null;
+        }
+
+        try {
+          imageBytes = await safeFetchBuffer(url, {
+            timeoutMs: 5000,
+            maxBytes: MAX_SIGNATURE_IMAGE_BYTES,
+          });
+        } catch (err) {
+          console.warn(`[PDFService] Gagal fetch image: ${err.message}. Skipped.`);
+          return null;
+        }
+      } else {
+        console.warn("[PDFService] Format signatureImageUrl tidak dikenali (harus data URI atau https://). Skipped.");
+        return null;
+      }
+
+      // Validasi ukuran image (mencegah DoS via image besar)
+      if (imageBytes.length > MAX_SIGNATURE_IMAGE_BYTES) {
+        console.warn(`[PDFService] Signature image terlalu besar (${(imageBytes.length / 1024).toFixed(0)}KB > 512KB). Skipped.`);
+        return null;
+      }
+
+      // Embed berdasarkan format (PNG atau JPEG)
+      try {
+        let embeddedImage;
+        let imageMime = "png";
+        // Check PNG magic bytes
+        if (imageBytes[0] === 0x89 && imageBytes[1] === 0x50 && imageBytes[2] === 0x4E && imageBytes[3] === 0x47) {
+          embeddedImage = await pdfDoc.embedPng(imageBytes);
+          imageMime = "png";
+        } 
+        // Check JPEG magic bytes (FF D8 FF)
+        else if (imageBytes[0] === 0xFF && imageBytes[1] === 0xD8 && imageBytes[2] === 0xFF) {
+          embeddedImage = await pdfDoc.embedJpg(imageBytes);
+          imageMime = "jpeg";
+        } else {
+          // Coba PNG dulu, fallback ke JPG
+          try {
+            embeddedImage = await pdfDoc.embedPng(imageBytes);
+            imageMime = "png";
+          } catch {
+            embeddedImage = await pdfDoc.embedJpg(imageBytes);
+            imageMime = "jpeg";
+          }
+        }
+        // [BUG-AUDIT-IMG] Attach _resolvedDataUri supaya audit trail tidak
+        // perlu re-fetch URL https. AuditTrailGenerator hardcode parse
+        // data URI base64 (tidak support https), jadi kalau personal /
+        // package signing pakai saved asset dari Backblaze, audit trail
+        // tidak akan punya foto signature. Pre-resolve di sini biar single
+        // fetch dipakai untuk visual embed + audit preview.
+        const dataUri = `data:image/${imageMime};base64,${imageBytes.toString("base64")}`;
+        return { ...sig, embeddedImage, _resolvedDataUri: dataUri };
+      } catch (err) {
+        console.warn(`[PDFService] Gagal embed signature image: ${err.message}. Skipped.`);
+        return null;
+      }
     }));
 
     // Draw Visual Signatures
@@ -122,105 +239,79 @@ export class PDFService {
       createLockedStampAnnotation(pdfDoc, page, sig.embeddedImage, x, y, finalWidth, finalHeight);
     }
 
-    // 4. [BARU] GENERATE HALAMAN AUDIT TRAIL
+    // 4. GENERATE AUDIT TRAIL
+    // Mode: "embedded" (default) = halaman di akhir PDF
+    //       "separate" = PDF terpisah (return auditTrailBuffer)
+    //       "none" = tanpa audit trail
     let accessCode = null;
-    console.log("[PDFService] Audit Trail Check:", { displayQrCode: options.displayQrCode, verificationUrl: options.verificationUrl, signatureCount: signaturesToEmbed.length });
-    if (options.displayQrCode && options.verificationUrl) {
-      console.log("[PDFService] ✅ Generating Audit Trail page...");
+    let auditTrailBuffer = null;
+    const auditMode = options.auditTrailMode || "embedded"; // "embedded" | "separate" | "none"
+
+    // [BUG-AUDIT-IMG] Build lookup map id -> resolved data URI dari hasil
+    // visual embed di step 3. AuditTrailGenerator butuh data URI base64
+    // (tidak support https), jadi kalau signatureImageUrl berupa URL
+    // Backblaze (saved asset di personal/package), kita pakai data URI
+    // yang sudah di-fetch + decode di step 3 supaya:
+    //   - Tidak duplicate fetch + SSRF guard.
+    //   - Audit trail dapat foto signature meski source URL https.
+    // Hoisted ke scope outer karena dipakai 2x: untuk audit embedded di
+    // step 4 dan untuk audit separate (re-build dengan signedHash) di
+    // step setelah signing.
+    const dataUriById = new Map();
+    for (const item of signaturesToEmbedWithImages) {
+      if (item && item.id && item._resolvedDataUri) {
+        dataUriById.set(item.id, item._resolvedDataUri);
+      }
+    }
+
+    const buildAuditSigner = (sig) => ({
+      name: sig.signerName || "Unknown Signer",
+      email: sig.signerEmail || "-",
+      phoneNumber: sig.signerPhone || null,
+      ipAddress: sig.ipAddress || "-",
+      signedAt: sig.signedAt || sig.createdAt || new Date(),
+      signerId: sig.id || null,
+      method: sig.method || "canvas",
+      verificationMethod: sig.verificationMethod || "Email, Account Authentication",
+      // Prefer resolved data URI dari step 3 (jamin format data URI base64
+      // yang AuditTrailGenerator support). Fallback ke raw signatureImageUrl
+      // — kalau itu data URI juga akan diterima generator, kalau https
+      // generator akan skip preview (bug lama, sekarang minim terjadi).
+      signatureImageUrl: dataUriById.get(sig.id) || sig.signatureImageUrl || null,
+    });
+
+    const buildAuditData = ({ signedHash = null } = {}) => ({
+      documentTitle: version.document?.title || "Untitled Document",
+      documentId: version.document?.id || version.documentId,
+      originalHash: version.hash || "-",
+      signedHash,
+      pageCount: pdfDoc.getPageCount(),
+      proposerName: signaturesToEmbed[0]?.signerName || "Unknown",
+      proposerEmail: signaturesToEmbed[0]?.signerEmail || "-",
+      requestId: signaturesToEmbed[0]?.id || "-",
+      verificationUrl: options.verificationUrl,
+      accessCode,
+      createdAt: options.createdAt || new Date(),
+      completedAt: new Date(),
+      ipAddress: signaturesToEmbed[0]?.ipAddress || "-",
+      signers: signaturesToEmbed
+        .filter((sig) => (sig.category || 'signing') === 'signing')
+        .map(buildAuditSigner),
+    });
+
+    if (options.displayQrCode && options.verificationUrl && auditMode !== "none") {
       accessCode = crypto.randomBytes(3).toString("hex").toUpperCase();
 
-      // Buat halaman baru di akhir
-      const auditPage = pdfDoc.addPage();
-      const { width, height } = auditPage.getSize();
+      const auditData = buildAuditData(); // signedHash null untuk embedded mode
 
-      // Font
-      const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-      const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+      const auditGenerator = new AuditTrailGenerator();
 
-      let yPos = height - 50;
-
-      // HEADER
-      auditPage.drawText("DIGITAL SIGNATURE AUDIT TRAIL", { x: 50, y: yPos, size: 18, font: fontBold, color: rgb(0, 0, 0) });
-      yPos -= 25;
-      auditPage.drawText("Lembar ini adalah bagian tak terpisahkan dari dokumen ini.", { x: 50, y: yPos, size: 10, font: fontRegular, color: rgb(0.5, 0.5, 0.5) });
-      yPos -= 40;
-
-      // [OPT] Generate QR Code secara paralel dengan pembacaan data lainnya (jika ada)
-      // Namun karena library QRCode.toDataURL cukup cepat, kita fokus pada embedding.
-      try {
-        const qrDataUrl = await QRCode.toDataURL(options.verificationUrl);
-        const qrBytes = Buffer.from(qrDataUrl.split(",")[1], "base64");
-        const embeddedQr = await pdfDoc.embedPng(qrBytes);
-
-        // Gambar QR di sebelah kanan atas (opsional) atau di bawah header
-        // Kita taruh di bawah header kiri
-        const qrSize = 100;
-        auditPage.drawImage(embeddedQr, { x: 50, y: yPos - qrSize, width: qrSize, height: qrSize });
-
-        // Tulis Info Verifikasi di sebelah QR
-        const textX = 170;
-        let textY = yPos - 15;
-
-        auditPage.drawText("VERIFIKASI DOKUMEN", { x: textX, y: textY, size: 12, font: fontBold });
-        textY -= 20;
-        auditPage.drawText("Scan QR Code di samping untuk memverifikasi keaslian", { x: textX, y: textY, size: 10, font: fontRegular });
-        textY -= 15;
-        auditPage.drawText("dan integritas dokumen ini secara digital.", { x: textX, y: textY, size: 10, font: fontRegular });
-
-        textY -= 30;
-        auditPage.drawText(`ACCESS CODE (PIN):  ${accessCode}`, { x: textX, y: textY, size: 14, font: fontBold, color: rgb(0, 0, 0) });
-
-        yPos -= qrSize + 40; // Geser cursor ke bawah QR
-      } catch (err) {
-        console.error("[PDFService] ❌ Gagal render QR Audit:", err.message, "URL:", options.verificationUrl);
+      if (auditMode === "embedded") {
+        await auditGenerator.embedInDocument(pdfDoc, auditData);
+      } else if (auditMode === "separate") {
+        // Generate terpisah — akan di-upload setelah signing selesai
+        auditTrailBuffer = await auditGenerator.generateSeparate(auditData);
       }
-
-      // TABEL LOG SIGNATURE
-      auditPage.drawText("RIWAYAT PENANDATANGANAN", { x: 50, y: yPos, size: 14, font: fontBold });
-      yPos -= 20;
-
-      // Garis Header
-      auditPage.drawLine({ start: { x: 50, y: yPos }, end: { x: width - 50, y: yPos }, thickness: 1, color: rgb(0, 0, 0) });
-      yPos -= 20;
-
-      // Helper: Draw footer pada halaman audit
-      const drawAuditFooter = (page) => {
-        const footerY = 30;
-        const docIdText = `Document ID: ${version.document.id}  •  Generated by WeSign System`;
-        page.drawText(docIdText, { x: 50, y: footerY, size: 8, font: fontRegular, color: rgb(0.6, 0.6, 0.6) });
-      };
-
-      // Loop Data Signature (Audit Log)
-      let currentAuditPage = auditPage;
-      for (const sig of signaturesToEmbed) {
-        const name = sig.signerName || "Unknown Signer";
-        const email = sig.signerEmail || "-";
-        const ip = sig.ipAddress || "IP tidak tercatat";
-        const dateStr = sig.signedAt ? new Date(sig.signedAt).toLocaleString("id-ID") : "Waktu tidak tercatat";
-        const sigId = sig.id ? `ID: ${sig.id.substring(0, 8)}...` : "";
-
-        // ✅ Cek overflow halaman — buat halaman baru jika penuh
-        if (yPos < 80) {
-          drawAuditFooter(currentAuditPage);
-          currentAuditPage = pdfDoc.addPage();
-          yPos = currentAuditPage.getSize().height - 50;
-          currentAuditPage.drawText("RIWAYAT PENANDATANGANAN (Lanjutan)", { x: 50, y: yPos, size: 14, font: fontBold });
-          yPos -= 20;
-          currentAuditPage.drawLine({ start: { x: 50, y: yPos }, end: { x: width - 50, y: yPos }, thickness: 1, color: rgb(0, 0, 0) });
-          yPos -= 20;
-        }
-
-        currentAuditPage.drawText(name, { x: 50, y: yPos, size: 12, font: fontBold });
-        currentAuditPage.drawText(dateStr, { x: width - 200, y: yPos, size: 10, font: fontRegular, color: rgb(0.3, 0.3, 0.3) });
-
-        yPos -= 15;
-        currentAuditPage.drawText(`${email}  •  ${ip}  •  ${sigId}`, { x: 50, y: yPos, size: 10, font: fontRegular, color: rgb(0.4, 0.4, 0.4) });
-
-        yPos -= 25; // Spasi antar item
-      }
-
-      // Footer Dokumen ID pada halaman terakhir
-      drawAuditFooter(currentAuditPage);
     }
 
     // 5. Digital Signing (Crypto)
@@ -237,23 +328,35 @@ export class PDFService {
       signatureLength: 32768,
     });
 
-    const envCertPath = process.env.CERT_FILE_PATH || "./config/certificates/signer_cert.p12";
-    const p12Path = path.resolve(process.cwd(), envCertPath);
-    let p12Buffer;
-
-    if (fs.existsSync(p12Path)) {
-      p12Buffer = fs.readFileSync(p12Path);
-    } else if (process.env.CERT_BASE64) {
-      p12Buffer = Buffer.from(process.env.CERT_BASE64, "base64");
-    } else {
-      throw CommonError.InternalServerError("Sertifikat Digital (P12) tidak ditemukan.");
-    }
+    // [BE-1] Pakai cached P12 buffer (lihat helper getP12Buffer di top file).
+    // Sebelumnya inline fs.readFileSync setiap call → block event loop di
+    // batch signing.
+    const p12Buffer = getP12Buffer();
 
     let signedPdfBuffer;
     try {
-      signedPdfBuffer = signer.sign(pdfWithPlaceholder, p12Buffer, { passphrase: certPassword });
+      const p12Signer = new P12Signer(p12Buffer, { passphrase: certPassword });
+      const signPdf = new SignPdf();
+      signedPdfBuffer = await signPdf.sign(pdfWithPlaceholder, p12Signer);
     } catch (err) {
       throw CommonError.InternalServerError(`Gagal signing: ${err.message}`);
+    }
+
+    // AUDIT-14/20: Untuk mode separate, generate audit trail SETELAH signing
+    // sehingga signedHash bisa diisi.
+    if (auditMode === "separate" && accessCode) {
+      const { Hasher } = await import("../infrastructure/hashing/Hasher.js");
+      const hasher = new Hasher();
+      const signedHash = hasher.sha256Hex(Buffer.from(signedPdfBuffer));
+
+      // [BUG-AUDIT-IMG] Reuse buildAuditData (yang pakai dataUriById lookup)
+      // supaya foto signature tetap muncul di audit trail terpisah meski
+      // source URL https Backblaze. Sebelumnya inline rebuild di sini
+      // duplicate logic dan tidak kebagian fix.
+      const auditDataWithHash = buildAuditData({ signedHash });
+
+      const auditGenerator = new AuditTrailGenerator();
+      auditTrailBuffer = await auditGenerator.generateSeparate(auditDataWithHash);
     }
 
     const documentOwnerId = version.userId;
@@ -267,6 +370,7 @@ export class PDFService {
       signedFileBuffer: Buffer.from(signedPdfBuffer),
       publicUrl: finalUrl,
       accessCode: accessCode,
+      auditTrailBuffer: auditTrailBuffer,
     };
   }
 }
