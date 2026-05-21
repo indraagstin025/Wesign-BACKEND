@@ -168,22 +168,34 @@ export class PDFService {
       // Embed berdasarkan format (PNG atau JPEG)
       try {
         let embeddedImage;
+        let imageMime = "png";
         // Check PNG magic bytes
         if (imageBytes[0] === 0x89 && imageBytes[1] === 0x50 && imageBytes[2] === 0x4E && imageBytes[3] === 0x47) {
           embeddedImage = await pdfDoc.embedPng(imageBytes);
+          imageMime = "png";
         } 
         // Check JPEG magic bytes (FF D8 FF)
         else if (imageBytes[0] === 0xFF && imageBytes[1] === 0xD8 && imageBytes[2] === 0xFF) {
           embeddedImage = await pdfDoc.embedJpg(imageBytes);
+          imageMime = "jpeg";
         } else {
           // Coba PNG dulu, fallback ke JPG
           try {
             embeddedImage = await pdfDoc.embedPng(imageBytes);
+            imageMime = "png";
           } catch {
             embeddedImage = await pdfDoc.embedJpg(imageBytes);
+            imageMime = "jpeg";
           }
         }
-        return { ...sig, embeddedImage };
+        // [BUG-AUDIT-IMG] Attach _resolvedDataUri supaya audit trail tidak
+        // perlu re-fetch URL https. AuditTrailGenerator hardcode parse
+        // data URI base64 (tidak support https), jadi kalau personal /
+        // package signing pakai saved asset dari Backblaze, audit trail
+        // tidak akan punya foto signature. Pre-resolve di sini biar single
+        // fetch dipakai untuk visual embed + audit preview.
+        const dataUri = `data:image/${imageMime};base64,${imageBytes.toString("base64")}`;
+        return { ...sig, embeddedImage, _resolvedDataUri: dataUri };
       } catch (err) {
         console.warn(`[PDFService] Gagal embed signature image: ${err.message}. Skipped.`);
         return null;
@@ -235,38 +247,62 @@ export class PDFService {
     let auditTrailBuffer = null;
     const auditMode = options.auditTrailMode || "embedded"; // "embedded" | "separate" | "none"
 
+    // [BUG-AUDIT-IMG] Build lookup map id -> resolved data URI dari hasil
+    // visual embed di step 3. AuditTrailGenerator butuh data URI base64
+    // (tidak support https), jadi kalau signatureImageUrl berupa URL
+    // Backblaze (saved asset di personal/package), kita pakai data URI
+    // yang sudah di-fetch + decode di step 3 supaya:
+    //   - Tidak duplicate fetch + SSRF guard.
+    //   - Audit trail dapat foto signature meski source URL https.
+    // Hoisted ke scope outer karena dipakai 2x: untuk audit embedded di
+    // step 4 dan untuk audit separate (re-build dengan signedHash) di
+    // step setelah signing.
+    const dataUriById = new Map();
+    for (const item of signaturesToEmbedWithImages) {
+      if (item && item.id && item._resolvedDataUri) {
+        dataUriById.set(item.id, item._resolvedDataUri);
+      }
+    }
+
+    const buildAuditSigner = (sig) => ({
+      name: sig.signerName || "Unknown Signer",
+      email: sig.signerEmail || "-",
+      phoneNumber: sig.signerPhone || null,
+      ipAddress: sig.ipAddress || "-",
+      signedAt: sig.signedAt || sig.createdAt || new Date(),
+      signerId: sig.id || null,
+      method: sig.method || "canvas",
+      verificationMethod: sig.verificationMethod || "Email, Account Authentication",
+      // Prefer resolved data URI dari step 3 (jamin format data URI base64
+      // yang AuditTrailGenerator support). Fallback ke raw signatureImageUrl
+      // — kalau itu data URI juga akan diterima generator, kalau https
+      // generator akan skip preview (bug lama, sekarang minim terjadi).
+      signatureImageUrl: dataUriById.get(sig.id) || sig.signatureImageUrl || null,
+    });
+
+    const buildAuditData = ({ signedHash = null } = {}) => ({
+      documentTitle: version.document?.title || "Untitled Document",
+      documentId: version.document?.id || version.documentId,
+      originalHash: version.hash || "-",
+      signedHash,
+      pageCount: pdfDoc.getPageCount(),
+      proposerName: signaturesToEmbed[0]?.signerName || "Unknown",
+      proposerEmail: signaturesToEmbed[0]?.signerEmail || "-",
+      requestId: signaturesToEmbed[0]?.id || "-",
+      verificationUrl: options.verificationUrl,
+      accessCode,
+      createdAt: options.createdAt || new Date(),
+      completedAt: new Date(),
+      ipAddress: signaturesToEmbed[0]?.ipAddress || "-",
+      signers: signaturesToEmbed
+        .filter((sig) => (sig.category || 'signing') === 'signing')
+        .map(buildAuditSigner),
+    });
+
     if (options.displayQrCode && options.verificationUrl && auditMode !== "none") {
       accessCode = crypto.randomBytes(3).toString("hex").toUpperCase();
 
-      const auditData = {
-        documentTitle: version.document?.title || "Untitled Document",
-        documentId: version.document?.id || version.documentId,
-        originalHash: version.hash || "-",
-        signedHash: null, // Diisi setelah signing untuk mode separate
-        pageCount: pdfDoc.getPageCount(),
-        proposerName: signaturesToEmbed[0]?.signerName || "Unknown",
-        proposerEmail: signaturesToEmbed[0]?.signerEmail || "-",
-        requestId: signaturesToEmbed[0]?.id || "-",
-        verificationUrl: options.verificationUrl,
-        accessCode,
-        createdAt: options.createdAt || new Date(),
-        completedAt: new Date(),
-        ipAddress: signaturesToEmbed[0]?.ipAddress || "-",
-        signers: signaturesToEmbed.filter((sig) => {
-          const cat = sig.category || 'signing';
-          return cat === 'signing';
-        }).map((sig) => ({
-          name: sig.signerName || "Unknown Signer",
-          email: sig.signerEmail || "-",
-          phoneNumber: sig.signerPhone || null,
-          ipAddress: sig.ipAddress || "-",
-          signedAt: sig.signedAt || sig.createdAt || new Date(),
-          signerId: sig.id || null,
-          method: sig.method || "canvas",
-          verificationMethod: sig.verificationMethod || "Email, Account Authentication",
-          signatureImageUrl: sig.signatureImageUrl || null,
-        })),
-      };
+      const auditData = buildAuditData(); // signedHash null untuk embedded mode
 
       const auditGenerator = new AuditTrailGenerator();
 
@@ -313,33 +349,11 @@ export class PDFService {
       const hasher = new Hasher();
       const signedHash = hasher.sha256Hex(Buffer.from(signedPdfBuffer));
 
-      // Re-build auditData with signedHash
-      const auditDataWithHash = {
-        documentTitle: version.document?.title || "Untitled Document",
-        documentId: version.document?.id || version.documentId,
-        originalHash: version.hash || "-",
-        signedHash,
-        pageCount: pdfDoc.getPageCount(),
-        proposerName: signaturesToEmbed[0]?.signerName || "Unknown",
-        proposerEmail: signaturesToEmbed[0]?.signerEmail || "-",
-        requestId: signaturesToEmbed[0]?.id || "-",
-        verificationUrl: options.verificationUrl,
-        accessCode,
-        createdAt: options.createdAt || new Date(),
-        completedAt: new Date(),
-        ipAddress: signaturesToEmbed[0]?.ipAddress || "-",
-        signers: signaturesToEmbed.filter((sig) => (sig.category || 'signing') === 'signing').map((sig) => ({
-          name: sig.signerName || "Unknown Signer",
-          email: sig.signerEmail || "-",
-          phoneNumber: sig.signerPhone || null,
-          ipAddress: sig.ipAddress || "-",
-          signedAt: sig.signedAt || sig.createdAt || new Date(),
-          signerId: sig.id || null,
-          method: sig.method || "canvas",
-          verificationMethod: sig.verificationMethod || "Email, Account Authentication",
-          signatureImageUrl: sig.signatureImageUrl || null,
-        })),
-      };
+      // [BUG-AUDIT-IMG] Reuse buildAuditData (yang pakai dataUriById lookup)
+      // supaya foto signature tetap muncul di audit trail terpisah meski
+      // source URL https Backblaze. Sebelumnya inline rebuild di sini
+      // duplicate logic dan tidak kebagian fix.
+      const auditDataWithHash = buildAuditData({ signedHash });
 
       const auditGenerator = new AuditTrailGenerator();
       auditTrailBuffer = await auditGenerator.generateSeparate(auditDataWithHash);
