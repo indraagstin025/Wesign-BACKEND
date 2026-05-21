@@ -20,15 +20,19 @@ const dnsLookup = promisify(dns.lookup);
  *
  * Dibangun dari env var:
  * - `SUPABASE_URL` (untuk avatar storage)
- * - `BACKBLAZE_PUBLIC_HOST` (default: `f000.backblazeb2.com`, `f001.backblazeb2.com`,
- *    `f002.backblazeb2.com`, `f003.backblazeb2.com`, `f004.backblazeb2.com`)
+ * - `B2_ENDPOINT` (Backblaze S3 endpoint, fallback ke `BACKBLAZE_S3_ENDPOINT` legacy)
+ * - Plus root domain `backblazeb2.com` di-whitelist via suffix match
+ *   supaya region apapun (S3-compatible: `s3.us-west-XXX.backblazeb2.com`,
+ *   atau native API: `fXXX.backblazeb2.com`) bisa di-fetch.
  *
  * Tambahkan host lain via env `OUTBOUND_HOST_ALLOWLIST` (comma-separated).
  */
 const buildAllowedHosts = () => {
   const hosts = new Set();
 
-  // Backblaze: domain bisa berbeda-beda tergantung region (f000..f004).
+  // Backblaze native API: fXXX.backblazeb2.com
+  // (di-cover juga oleh suffix match `backblazeb2.com` di bawah, tapi tetap
+  // explicit list-kan supaya exact match jalan untuk URL yang bare)
   const defaultBackblaze = [
     "f000.backblazeb2.com",
     "f001.backblazeb2.com",
@@ -36,13 +40,20 @@ const buildAllowedHosts = () => {
     "f003.backblazeb2.com",
     "f004.backblazeb2.com",
     "f005.backblazeb2.com",
+    // Root domain — di-pakai suffix-match untuk semua subdomain B2
+    // (S3 endpoint: s3.us-west-XXX.backblazeb2.com, native fXXX.backblazeb2.com,
+    // bucket-as-subdomain: <bucket>.s3.us-west-XXX.backblazeb2.com)
+    "backblazeb2.com",
   ];
   defaultBackblaze.forEach((h) => hosts.add(h));
 
-  // Backblaze custom S3 endpoint dari env (mis. s3.us-west-002.backblazeb2.com)
-  if (process.env.BACKBLAZE_S3_ENDPOINT) {
+  // Backblaze custom S3 endpoint dari env (mis. https://s3.us-west-004.backblazeb2.com).
+  // Project pakai `B2_ENDPOINT` (lihat config/backblazeClient.js).
+  // Plus check `BACKBLAZE_S3_ENDPOINT` untuk back-compat.
+  const b2Endpoint = process.env.B2_ENDPOINT || process.env.BACKBLAZE_S3_ENDPOINT;
+  if (b2Endpoint) {
     try {
-      hosts.add(new URL(process.env.BACKBLAZE_S3_ENDPOINT).host);
+      hosts.add(new URL(b2Endpoint).host);
     } catch {
       /* ignore malformed env */
     }
@@ -72,12 +83,20 @@ const ALLOWED_HOSTS = buildAllowedHosts();
 
 /**
  * Cek apakah host termasuk dalam allowlist.
- * Mendukung exact match dan suffix-match untuk subdomain Backblaze
- * (mis. `<bucket>.s3.us-west-002.backblazeb2.com`).
+ *
+ * Mendukung:
+ * - Exact match (mis. `f001.backblazeb2.com`)
+ * - Suffix match untuk subdomain (mis. `s3.us-west-004.backblazeb2.com` match
+ *   karena `backblazeb2.com` di allowlist; `<bucket>.s3.us-west-004.backblazeb2.com`
+ *   juga match)
+ *
+ * Suffix match aman karena Backblaze adalah trusted provider — siapa pun
+ * yang punya akses ke domain *.backblazeb2.com sudah lewat infra Backblaze
+ * sendiri.
  */
 const isAllowedHost = (host) => {
   if (ALLOWED_HOSTS.has(host)) return true;
-  // Suffix match untuk subdomain Backblaze
+  // Suffix match untuk subdomain (Backblaze region/bucket variants)
   for (const allowed of ALLOWED_HOSTS) {
     if (host.endsWith("." + allowed)) return true;
   }
