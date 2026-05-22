@@ -9,6 +9,7 @@ import { supabaseBucket } from '../config/supabaseAdmin.js';
 
 // Ambil URL Project dari Env (Masih diperlukan untuk merakit URL string)
 const REDIS_URL = process.env.REDIS_URL;
+const SOCKET_REDIS_ENABLED = process.env.SOCKET_REDIS_ENABLED === 'true';
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_BUCKET = "avatar";
 
@@ -50,10 +51,11 @@ export const initSocket = (io) => {
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     console.log('🔧 [REDIS DEBUG] REDIS_URL exists:', !!REDIS_URL);
     console.log('🔧 [REDIS DEBUG] REDIS_URL value:', REDIS_URL ? REDIS_URL.replace(/:[^:@]+@/, ':****@') : 'NOT SET');
+    console.log('🔧 [REDIS DEBUG] SOCKET_REDIS_ENABLED:', SOCKET_REDIS_ENABLED);
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
     // --- 1. SETUP REDIS ADAPTER ---
-    if (REDIS_URL) {
+    if (SOCKET_REDIS_ENABLED && REDIS_URL) {
         console.log('🚀 Mendeteksi REDIS_URL, mencoba koneksi Redis...');
         const pubClient = createClient({
             url: REDIS_URL,
@@ -85,7 +87,7 @@ export const initSocket = (io) => {
                 console.error('⚠️ Gagal connect Redis, fallback ke Memory:', error);
             });
     } else {
-        console.log('☕ Mode Development: Menggunakan RAM Laptop (Tanpa Redis)');
+        console.log('☕ Socket.IO Redis Adapter disabled: menggunakan memory adapter lokal');
     }
 
     // --- 2. MIDDLEWARE AUTH (LocalStorage / Bearer Token) ---

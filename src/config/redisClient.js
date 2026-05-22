@@ -25,10 +25,11 @@ import { createClient } from 'redis';
 
 const _state = { client: null, ready: false };
 
-const REDIS_URL = process.env.REDIS_URL;
+const REDIS_URL = process.env.REDIS_URL_UPSTASH || process.env.REDIS_URL;
+const REDIS_SOURCE = process.env.REDIS_URL_UPSTASH ? 'REDIS_URL_UPSTASH' : 'REDIS_URL';
 
 if (REDIS_URL) {
-  console.log('🚀 Mendeteksi REDIS_URL, menghubungkan auth Redis client...');
+  console.log(`🚀 Mendeteksi ${REDIS_SOURCE}, menghubungkan auth Redis client...`);
 
   const client = createClient({
     url: REDIS_URL,
