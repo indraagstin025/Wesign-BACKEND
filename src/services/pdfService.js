@@ -19,6 +19,24 @@ import { logMemoryUsage } from "../utils/memoryLogger.js";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js";
 
 /**
+ * @file pdfService.js
+ *
+ * @description Implementasi sync PDF signing yang masih dipakai personal
+ * signing, group finalize, dan package signing di flow lama (return
+ * `signedFileBuffer` + `auditTrailBuffer`).
+ *
+ * Phase 2 catatan:
+ * - Worker thread + queue memakai `pdfSigningCore.signPdfDocument` yang
+ *   return metadata kecil (`publicUrl`, `accessCode`, `signedFileHash`,
+ *   `auditTrailUrl`). Lihat `services/pdfSigningCore.js` dan
+ *   `workers/pdfSigningThread.js`.
+ * - File ini sengaja TIDAK direfaktor untuk pakai core, karena caller
+ *   personal/group/package masih bergantung ke buffer return shape.
+ *   Migrasi ke flow async dilakukan di Phase 4 (lihat
+ *   docs/pdf-signing-worker-queue-implementation.md).
+ */
+
+/**
  * [BE-1] Cache P12 certificate buffer di module-level singleton.
  *
  * Sebelumnya: setiap kali `generateSignedPdf` di-call, kita lakukan
