@@ -1,6 +1,13 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import CommonError from "../errors/CommonError.js";
 import { sendSuccess } from "../utils/responseHelper.js";
+import {
+  getIdempotencyKey,
+  hashBuffer,
+  hashIdempotencyPayload,
+  runIdempotentRequest,
+  withReplayMarker,
+} from "../lib/idempotency.js";
 
 /**
  * Helper IP Address secara akurat (mendukung proxy/load balancer)
@@ -55,21 +62,44 @@ export const createPackageController = (packageService) => {
         throw CommonError.BadRequest("Tidak ada file yang diunggah.");
       }
 
-      const result = await packageService.createPackageMultiUpload(userId, title, label, files);
+      const idempotencyKey = getIdempotencyKey(req);
+      const fingerprint = hashIdempotencyPayload({
+        userId,
+        title: title || null,
+        label: label || null,
+        files: files.map((file, index) => ({
+          index,
+          name: file.originalname,
+          size: file.size,
+          mimeType: file.mimetype,
+          hash: hashBuffer(file.buffer),
+        })),
+      });
+
+      const { data: result, replayed } = await runIdempotentRequest({
+        key: idempotencyKey,
+        scope: `packages:upload:${userId}`,
+        fingerprint,
+        handler: () => packageService.createPackageMultiUpload(userId, title, label, files),
+      });
 
       if (result.status === "partial_success") {
         return res.status(207).json({
           status: "partial_success",
-          message: `${result.summary.success} dari ${result.summary.total} dokumen berhasil diunggah. ${result.summary.failed} file gagal.`,
-          data: result,
+          message: replayed
+            ? "Hasil upload paket sebelumnya dikembalikan."
+            : `${result.summary.success} dari ${result.summary.total} dokumen berhasil diunggah. ${result.summary.failed} file gagal.`,
+          data: withReplayMarker(result, replayed),
         });
       }
 
       return sendSuccess(
         res,
-        `${result.summary.total} dokumen berhasil diunggah dalam paket baru.`,
-        result,
-        201
+        replayed
+          ? "Paket sudah diproses sebelumnya."
+          : `${result.summary.total} dokumen berhasil diunggah dalam paket baru.`,
+        withReplayMarker(result, replayed),
+        replayed ? 200 : 201
       );
     }),
 

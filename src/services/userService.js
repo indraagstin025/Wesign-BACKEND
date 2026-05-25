@@ -147,7 +147,18 @@ export class UserService {
     const existingPicture = await this.userRepository.findProfilePictureByHash(userId, hash);
 
     if (existingPicture) {
-      throw UserError.DuplicateProfilePicture();
+      await this.userRepository.deactivateOtherProfilePictures(userId, existingPicture.id);
+      await this.userRepository.setProfilePictureActive(existingPicture.id);
+      allowedUpdates.profilePictureUrl = existingPicture.url;
+      await this.userRepository.update(userId, allowedUpdates);
+
+      await Promise.all([
+        invalidateAuthUserCache(userId),
+        invalidate(profileCacheKey(userId)),
+        invalidate(`user:pictures:${userId}`),
+      ]);
+
+      return this.getFullUserProfileData(userId);
     }
 
     const filePath = await this.fileStorage.uploadProfilePicture(file, userId);
@@ -155,17 +166,24 @@ export class UserService {
       throw CommonError.ServiceUnavailable("Layanan penyimpanan file gagal.");
     }
 
-    const newPicture = await this.userRepository.createProfilePicture(userId, {
-      url: filePath,
-      hash,
-      isActive: true,
-    });
+    try {
+      const newPicture = await this.userRepository.createProfilePicture(userId, {
+        url: filePath,
+        hash,
+        isActive: true,
+      });
 
-    await this.userRepository.deactivateOtherProfilePictures(userId, newPicture.id);
+      await this.userRepository.deactivateOtherProfilePictures(userId, newPicture.id);
 
-    allowedUpdates.profilePictureUrl = newPicture.url;
+      allowedUpdates.profilePictureUrl = newPicture.url;
 
-    await this.userRepository.update(userId, allowedUpdates);
+      await this.userRepository.update(userId, allowedUpdates);
+    } catch (err) {
+      await this.fileStorage.deleteFile(filePath).catch((cleanupErr) => {
+        console.warn(`[UserService] Gagal cleanup orphan profile picture ${filePath}: ${cleanupErr.message}`);
+      });
+      throw err;
+    }
 
     // [BE-15] Invalidate auth cache (`name`/`email` mungkin ikut berubah).
     // [Redis P1-4] + profile cache (URL picture berubah).

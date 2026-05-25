@@ -559,15 +559,22 @@ describe("PackageService", () => {
       mockVersionRepository.create.mockResolvedValue({ id: "v-2" });
     });
 
-    it("Harus throw BadRequest jika paket sudah completed", async () => {
+    it("Harus return alreadySigned (tanpa throw) bila paket sudah completed (idempotent guard)", async () => {
       mockPackageRepository.findPackageById.mockResolvedValue({
         ...basePackage(),
         status: "completed",
       });
 
-      await expect(
-        service.signPackage(packageId, userId, signaturesPayload, userIpAddress)
-      ).rejects.toThrow(/sudah difinalisasi/);
+      const result = await service.signPackage(
+        packageId,
+        userId,
+        signaturesPayload,
+        userIpAddress
+      );
+
+      expect(result.alreadySigned).toBe(true);
+      expect(result.status).toBe("completed");
+      expect(mockPdfService.generateSignedPdf).not.toHaveBeenCalled();
     });
 
     it("Harus throw NotFound jika user tidak ditemukan", async () => {

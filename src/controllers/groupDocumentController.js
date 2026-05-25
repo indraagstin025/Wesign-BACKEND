@@ -2,6 +2,13 @@ import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import { parseGroupId, safeJsonParse } from "../utils/validationUtils.js";
 import GroupError from "../errors/GroupError.js";
+import {
+  getIdempotencyKey,
+  hashBuffer,
+  hashIdempotencyPayload,
+  runIdempotentRequest,
+  withReplayMarker,
+} from "../lib/idempotency.js";
 
 const MAX_TITLE_LENGTH = 200;
 
@@ -47,9 +54,33 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
         throw GroupError.BadRequest("signerUserIds harus berupa array.");
       }
 
-      const newDoc = await groupDocumentService.createGroupDocument(userId, groupId, file, trimmedTitle, parsedSigners);
+      const idempotencyKey = getIdempotencyKey(req);
+      const fingerprint = hashIdempotencyPayload({
+        userId,
+        groupId,
+        title: trimmedTitle,
+        signerUserIds: parsedSigners,
+        file: {
+          name: file.originalname,
+          size: file.size,
+          mimeType: file.mimetype,
+          hash: hashBuffer(file.buffer),
+        },
+      });
 
-      return sendSuccess(res, "Dokumen grup berhasil diunggah.", newDoc, 201);
+      const { data: newDoc, replayed } = await runIdempotentRequest({
+        key: idempotencyKey,
+        scope: `groups:${groupId}:documents:upload:${userId}`,
+        fingerprint,
+        handler: () => groupDocumentService.createGroupDocument(userId, groupId, file, trimmedTitle, parsedSigners),
+      });
+
+      return sendSuccess(
+        res,
+        replayed ? "Dokumen grup sudah diproses sebelumnya." : "Dokumen grup berhasil diunggah.",
+        withReplayMarker(newDoc, replayed),
+        replayed ? 200 : 201
+      );
     }),
 
     /**
@@ -127,6 +158,7 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       return sendSuccess(res, "Dokumen berhasil difinalisasi.", {
         url: result.url,
         accessCode: result.accessCode,
+        alreadyFinalized: !!result.alreadyFinalized,
         document: result.document,
       });
     }),

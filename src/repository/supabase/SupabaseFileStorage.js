@@ -121,9 +121,26 @@ class SupabaseFileStorage {
       return;
     }
 
-    const { error } = await supabaseAdmin.storage.from(supabaseBucket).remove(filePath);
-    if (error) {
-      throw CommonError.SupabaseError(`Supabase gagal menghapus file: ${error.message}`);
+    try {
+      await withNetworkRetry(
+        async () => {
+          const { error } = await supabaseAdmin.storage.from(supabaseBucket).remove(filePath);
+          if (error) throw error;
+        },
+        { label: "Supabase delete", maxRetries: 3 }
+      );
+    } catch (error) {
+      const status = error?.status || error?.statusCode;
+      const message = error?.message || "";
+      if (
+        status === 404 ||
+        message.toLowerCase().includes("not found") ||
+        message.toLowerCase().includes("does not exist")
+      ) {
+        console.warn(`[Supabase] deleteFile no-op (key sudah tidak ada): ${filePath}`);
+        return;
+      }
+      throw CommonError.SupabaseError(`Supabase gagal menghapus file: ${message}`);
     }
   }
 }

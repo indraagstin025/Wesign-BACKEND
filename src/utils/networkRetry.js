@@ -38,6 +38,7 @@ export function isTransientNetworkError(err) {
   const name = err.name || "";
   if (
     name === "TimeoutError" ||
+    name === "AbortError" ||
     name === "NetworkingError" ||
     name === "RequestTimeout"
   ) {

@@ -9,6 +9,7 @@ import { Hasher } from "../../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
 import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
+import { metrics } from "../../lib/networkReliabilityMetrics.js";
 
 /**
  * Service khusus untuk menangani operasional dokumen di dalam grup.
@@ -303,6 +304,21 @@ export class GroupDocumentUseCases {
     if (!document || !document.currentVersion) throw DocumentError.NotFound();
 
     await this._verifyAccess(document, userId);
+
+    if (document.status === DOCUMENT_STATUS.COMPLETED) {
+      const accessCode = await this.groupSignatureRepository.findFinalAccessCodeByDocumentId?.(documentId);
+      const finalUrl = document.signedFileUrl || document.currentVersion?.url || null;
+
+      console.info(`[GroupDocumentUseCases] Group finalize retry resolved as already completed: document=${documentId}`);
+      metrics.incr("group_finalize.already_completed", { documentId, groupId: String(groupId) });
+
+      return {
+        document,
+        url: finalUrl,
+        accessCode: accessCode || null,
+        alreadyFinalized: true,
+      };
+    }
 
     const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
     if (pendingCount > 0) throw CommonError.BadRequest(`Masih ada ${pendingCount} orang yang belum tanda tangan.`);

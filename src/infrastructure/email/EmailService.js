@@ -12,7 +12,11 @@
  * - RESEND_FROM_EMAIL: Alamat pengirim (harus verified domain atau onboarding@resend.dev)
  */
 
+import { withNetworkRetry } from "../../utils/networkRetry.js";
+
 const RESEND_API_URL = "https://api.resend.com/emails";
+const EMAIL_TIMEOUT_MS = Number.parseInt(process.env.EMAIL_TIMEOUT_MS || "10000", 10);
+const EMAIL_MAX_ATTEMPTS = Number.parseInt(process.env.EMAIL_MAX_ATTEMPTS || "3", 10);
 
 export class EmailService {
   constructor() {
@@ -40,31 +44,45 @@ export class EmailService {
     }
 
     try {
-      const response = await fetch(RESEND_API_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          "Content-Type": "application/json",
+      const data = await withNetworkRetry(
+        async () => {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), EMAIL_TIMEOUT_MS);
+          try {
+            const response = await fetch(RESEND_API_URL, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: this.fromEmail,
+                to,
+                subject,
+                html,
+                ...(text ? { text } : {}),
+              }),
+              signal: controller.signal,
+            });
+
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              const err = new Error(body?.message || `Resend error ${response.status}`);
+              err.status = response.status;
+              err.response = { status: response.status, data: body };
+              throw err;
+            }
+            return body;
+          } finally {
+            clearTimeout(timeout);
+          }
         },
-        body: JSON.stringify({
-          from: this.fromEmail,
-          to,
-          subject,
-          html,
-          ...(text ? { text } : {}),
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        console.error(`[EmailService] Gagal kirim email ke ${to}:`, data);
-        return null;
-      }
+        { label: "Resend email", maxRetries: EMAIL_MAX_ATTEMPTS }
+      );
 
       return { id: data.id };
     } catch (err) {
-      console.error(`[EmailService] Network error saat kirim ke ${to}:`, err.message);
+      console.error(`[EmailService] Gagal kirim email ke ${to}:`, err.message);
       return null;
     }
   }

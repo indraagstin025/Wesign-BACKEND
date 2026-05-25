@@ -23,6 +23,10 @@ class CommonError extends BaseError {
     return new CommonError("BAD_REQUEST", 400, message);
   }
 
+  static Conflict(message = "Terjadi konflik dengan status data saat ini.") {
+    return new CommonError("CONFLICT", 409, message);
+  }
+
   static SupabaseError(message = "Terjadi kesalahan pada layanan Supabase.") {
     return new CommonError("SUPABASE_ERROR", 502, message);
   }

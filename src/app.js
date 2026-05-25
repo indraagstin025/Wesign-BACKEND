@@ -141,7 +141,7 @@ app.use((req, res, next) => {
       if (origin && allowedOrigins.includes(origin)) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Access-Control-Allow-Credentials", "true");
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-CSRF-Token, Set-Cookie");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-CSRF-Token, Idempotency-Key, X-Idempotency-Key, Set-Cookie");
         // Stop here for PNA OPTIONS to prevent double-handling
         return res.status(204).end();
       }
@@ -169,6 +169,8 @@ const corsOptions = {
     "Authorization",
     "X-Requested-With",
     "X-CSRF-Token", // ✅ PENTING: Allow CSRF token header dari frontend
+    "Idempotency-Key",
+    "X-Idempotency-Key",
     "Accept",
     "Cache-Control",
   ],

@@ -10,6 +10,7 @@ import { Hasher } from "../../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
 import { cacheAside, invalidatePattern } from "../../lib/cache.js";
+import { metrics } from "../../lib/networkReliabilityMetrics.js";
 
 /**
  * [Redis P2-2] Cache key + TTL untuk paginated package list.
@@ -371,7 +372,17 @@ export class PackageUseCases {
    */
   async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded") {
     const pkg = await this.getPackageDetails(packageId, userId);
-    if (pkg.status === "completed") throw CommonError.BadRequest("Paket ini sudah difinalisasi.");
+    if (pkg.status === "completed") {
+      console.info(`[PackageService] Package signing retry resolved as already completed: package=${packageId}`);
+      metrics.incr("package_sign.already_completed", { packageId });
+      return {
+        packageId,
+        status: "completed",
+        success: pkg.documents.map((packageDoc) => packageDoc.docVersion.document.id),
+        failed: [],
+        alreadySigned: true,
+      };
+    }
 
     // Izinkan retry jika status partial_failure — cleanup signatures lama dulu
     if (pkg.status === "partial_failure") {
@@ -402,6 +413,11 @@ export class PackageUseCases {
       const docTitle = packageDoc.docVersion.document.title;
 
       try {
+        if (packageDoc.docVersion.document.status === "completed") {
+          results.success.push(originalDocId);
+          return;
+        }
+
         const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
         if (currentVersionCount >= versionLimit) {
           throw DocumentError.RevisionLimitReached(`Batas revisi "${docTitle}" tercapai.`);

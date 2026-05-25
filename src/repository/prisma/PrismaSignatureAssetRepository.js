@@ -18,6 +18,22 @@ export class PrismaSignatureAssetRepository {
     }
   }
 
+  async createWithDefault(data, shouldBeDefault = false) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        if (shouldBeDefault) {
+          await tx.signatureAsset.updateMany({
+            where: { userId: data.userId, type: data.type, isDefault: true },
+            data: { isDefault: false },
+          });
+        }
+        return tx.signatureAsset.create({ data });
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal membuat signature asset: ${err.message}`);
+    }
+  }
+
   async findByUser(userId, type = null) {
     try {
       const where = { userId };
@@ -36,6 +52,16 @@ export class PrismaSignatureAssetRepository {
       return await this.prisma.signatureAsset.findUnique({ where: { id } });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil signature asset: ${err.message}`);
+    }
+  }
+
+  async findByStorageKey(userId, storageKey) {
+    try {
+      return await this.prisma.signatureAsset.findFirst({
+        where: { userId, storageKey },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil signature asset by storage key: ${err.message}`);
     }
   }
 
