@@ -207,6 +207,28 @@ export class PrismaGroupSignatureRepository {
     }
 
     /**
+     * [NETWORK-IDEMPOTENCY] Ambil access code final untuk dokumen group yang
+     * sudah completed. Setelah finalisasi, Document.currentVersionId menunjuk
+     * ke PDF final baru, sedangkan SignatureGroup tetap terhubung ke version
+     * sebelum burn PDF melalui GroupDocumentSigner.signatureGroupId.
+     */
+    async findFinalAccessCodeByDocumentId(documentId) {
+        const signature = await this.prisma.signatureGroup.findFirst({
+            where: {
+                status: "final",
+                accessCode: { not: null },
+                requestData: {
+                    is: { documentId },
+                },
+            },
+            select: { accessCode: true },
+            orderBy: { signedAt: "asc" },
+        });
+
+        return signature?.accessCode || null;
+    }
+
+    /**
      * [UPDATE]
      * [FIX #15] Logika `signedAt` dibuat eksplisit:
      *   - Jika caller memberikan `signedAt`, pakai itu.

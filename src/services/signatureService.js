@@ -6,6 +6,7 @@ import { Hasher } from "../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../utils/urlHelper.js";
 import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
 import { AuditTrailUploader } from "../infrastructure/pdf/AuditTrailUploader.js";
+import { metrics } from "../lib/networkReliabilityMetrics.js";
 
 /**
  * @file signatureService.js
@@ -68,6 +69,25 @@ export class SignatureService {
     const document = documentVersion.document;
     if (!document || String(document.userId) !== String(userId)) {
       throw CommonError.Forbidden("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
+    }
+
+    if (document.status === "completed") {
+      const finalVersion = document.currentVersionId
+        ? await this.versionRepository.findMetadataById(document.currentVersionId)
+        : null;
+      const finalUrl = document.signedFileUrl || finalVersion?.url || null;
+      const accessCode = await this.signatureRepository.findFinalAccessCodeByDocumentId?.(document.id);
+
+      console.info(`[signatureService] Personal signing retry resolved as already completed: document=${document.id}`);
+      metrics.incr("personal_sign.already_completed", { documentId: document.id });
+
+      return {
+        versionId: finalVersion?.id || document.currentVersionId || documentVersion.id,
+        url: finalUrl,
+        accessCode: accessCode || null,
+        auditTrailUrl: finalVersion?.auditTrailUrl || null,
+        alreadySigned: true,
+      };
     }
 
     const currentVersionCount = await this.versionRepository.countByDocumentId(documentVersion.documentId);

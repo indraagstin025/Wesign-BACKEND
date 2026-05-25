@@ -183,7 +183,7 @@ export class PrismaPackageRepository extends PackageRepository {
               },
               docVersion: {
                 include: {
-                  document: { select: { id: true, title: true } },
+                  document: { select: { id: true, title: true, status: true, signedFileUrl: true } },
                 },
               },
             },
@@ -615,4 +615,3 @@ export class PrismaPackageRepository extends PackageRepository {
     }
   }
 }
-

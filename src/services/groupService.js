@@ -239,7 +239,7 @@ export class GroupService {
 
     if (this.io) {
       const fullMemberData = await this.groupMemberRepository.findByGroupAndUser(invitation.groupId, userId);
-      this.io.to(`group_${invitation.groupId}`).emit("group_member_update", {
+      this._emitToGroup(invitation.groupId, "group_member_update", {
         action: "new_member",
         member: fullMemberData || newMember,
         message: `${fullMemberData?.user?.name || "Member baru"} bergabung!`,
@@ -278,14 +278,12 @@ export class GroupService {
       }
     }
 
-    if (this.io) {
-      this.io.to(`group_${groupId}`).emit("group_member_update", {
-        action: "kicked",
-        userId: userIdToRemove,
-        memberName: target.user?.name || "Anggota",
-        message: `${target.user?.name || "Anggota"} dikeluarkan.`,
-      });
-    }
+    this._emitToGroup(groupId, "group_member_update", {
+      action: "kicked",
+      userId: userIdToRemove,
+      memberName: target.user?.name || "Anggota",
+      message: `${target.user?.name || "Anggota"} dikeluarkan.`,
+    });
 
     // [Redis P3-1] Member kick → group cache + user list stale.
     await Promise.all([
@@ -303,13 +301,11 @@ export class GroupService {
 
     const updatedGroup = await this.groupRepository.update(groupId, { name });
 
-    if (this.io) {
-      this.io.to(`group_${groupId}`).emit("group_info_update", {
-        action: "update_info",
-        group: updatedGroup,
-        message: `Nama grup diubah menjadi "${name}".`,
-      });
-    }
+    this._emitToGroup(groupId, "group_info_update", {
+      action: "update_info",
+      group: updatedGroup,
+      message: `Nama grup diubah menjadi "${name}".`,
+    });
 
     // [Redis P3-1] Nama berubah → summary stale + user list (nama group ada di list).
     await Promise.all([
@@ -391,5 +387,14 @@ export class GroupService {
     }
 
     return result;
+  }
+
+  _emitToGroup(groupId, event, data) {
+    if (!this.io || !groupId) return;
+    try {
+      this.io.to(`group_${groupId}`).emit(event, data);
+    } catch (err) {
+      console.warn(`[groupService] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
+    }
   }
 }

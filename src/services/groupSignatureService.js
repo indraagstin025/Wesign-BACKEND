@@ -1,5 +1,6 @@
 import CommonError from "../errors/CommonError.js";
 import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
+import { metrics } from "../lib/networkReliabilityMetrics.js";
 
 /**
  * @file groupSignatureService.js
@@ -192,7 +193,29 @@ export class GroupSignatureService {
 
         // 1. Cek Hak Akses (signer eligible & belum SIGNED).
         const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
-        if (!signerRequest) throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
+        if (!signerRequest) {
+            const existingRequest = await this.groupDocumentSignerRepository.findByUserAndDoc(safeUserId, documentId);
+            const existingSignature = existingRequest?.signatureGroup;
+
+            if (existingRequest?.status === "SIGNED" && existingSignature?.status === "final") {
+                const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
+                const isReadyToFinalize = pendingCount === 0;
+
+                console.info(`[groupSignatureService] Group signer retry resolved as already signed: document=${documentId} user=${safeUserId}`);
+                metrics.incr("group_sign.already_signed", { documentId, userId: safeUserId });
+
+                return {
+                    ...existingSignature,
+                    isComplete: false,
+                    readyToFinalize: isReadyToFinalize,
+                    remainingSigners: pendingCount,
+                    alreadySigned: true,
+                    message: isReadyToFinalize ? "Tanda tangan sudah tersimpan. Menunggu finalisasi Admin." : "Tanda tangan sudah tersimpan.",
+                };
+            }
+
+            throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
+        }
 
         const document = await this.documentRepository.findByIdSimple(documentId);
         if (!document) throw CommonError.NotFound();
@@ -301,8 +324,11 @@ export class GroupSignatureService {
      * @private
      */
     _emitToGroup(groupId, event, data) {
-        if (this.io && groupId) {
+        if (!this.io || !groupId) return;
+        try {
             this.io.to(`group_${groupId}`).emit(event, data);
+        } catch (err) {
+            console.warn(`[groupSignatureService] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
         }
     }
 

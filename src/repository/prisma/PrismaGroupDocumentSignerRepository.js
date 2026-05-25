@@ -69,6 +69,26 @@ export class PrismaGroupDocumentSignerRepository {
     }
   }
 
+  async findByUserAndDoc(userId, documentId) {
+    try {
+      return await this.prisma.groupDocumentSigner.findFirst({
+        where: {
+          userId,
+          documentId,
+        },
+        include: {
+          signatureGroup: {
+            include: {
+              signer: { select: { id: true, name: true, email: true } },
+            },
+          },
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil status tanda tangan user: ${err.message}`);
+    }
+  }
+
   /**
    * Mencari dokumen yang PERLU ditandatangani oleh User tertentu (Untuk Dashboard).
    * [GP-2] Optimized: hanya select field yang dibutuhkan untuk list view.

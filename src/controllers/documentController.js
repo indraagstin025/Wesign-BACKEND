@@ -6,6 +6,13 @@ import {
   USER_ALLOWED_DOCUMENT_TYPES,
 } from "../config/constants.js";
 import { assertUuid, parsePagination } from "../utils/validationUtils.js";
+import {
+  getIdempotencyKey,
+  hashBuffer,
+  hashIdempotencyPayload,
+  runIdempotentRequest,
+  withReplayMarker,
+} from "../lib/idempotency.js";
 
 /**
  * [FIX #56] Whitelist field yang boleh diubah lewat endpoint update.
@@ -53,9 +60,33 @@ export const createDocumentController = (documentService) => {
         throw CommonError.BadRequest("Judul dokumen wajib diisi.");
       }
 
-      const document = await documentService.createDocument(userId, file, title.trim(), type);
+      const trimmedTitle = title.trim();
+      const idempotencyKey = getIdempotencyKey(req);
+      const fingerprint = hashIdempotencyPayload({
+        userId,
+        title: trimmedTitle,
+        type: type || null,
+        file: {
+          name: file.originalname,
+          size: file.size,
+          mimeType: file.mimetype,
+          hash: hashBuffer(file.buffer),
+        },
+      });
 
-      return sendSuccess(res, "Dokumen berhasil diunggah.", document, 201);
+      const { data: document, replayed } = await runIdempotentRequest({
+        key: idempotencyKey,
+        scope: `documents:create:${userId}`,
+        fingerprint,
+        handler: () => documentService.createDocument(userId, file, trimmedTitle, type),
+      });
+
+      return sendSuccess(
+        res,
+        replayed ? "Dokumen sudah diproses sebelumnya." : "Dokumen berhasil diunggah.",
+        withReplayMarker(document, replayed),
+        replayed ? 200 : 201
+      );
     }),
 
     /**

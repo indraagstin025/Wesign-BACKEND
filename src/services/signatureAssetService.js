@@ -115,39 +115,50 @@ export class SignatureAssetService {
       }
     }
 
-    // Upload ke Backblaze
-    const uniqueName = `${type}_${crypto.randomBytes(8).toString('hex')}.${ext}`;
+    const uploadExt = uploadMime.includes('jpeg') ? 'jpg' : uploadMime.includes('png') ? 'png' : ext;
+    const contentHash = crypto.createHash('sha256').update(buffer).digest('hex');
+    // Deterministic key: retry payload yang sama tidak membuat file storage baru.
+    const uniqueName = `${type}_${contentHash.slice(0, 24)}.${uploadExt}`;
     const storageKey = `signatures/${userId}/${uniqueName}`;
 
-    await this.fileStorage.uploadFile(storageKey, buffer, uploadMime);
-    
-    // Generate signed URL (long expiry: 7 days)
-    const imageUrl = await this.fileStorage.getSignedUrl(storageKey, 7 * 24 * 60 * 60);
-
-    // Jika isDefault atau pertama kali, set sebagai default
+    // Jika response upload sebelumnya hilang, retry akan menemukan row DB
+    // berdasarkan storageKey deterministic dan return existing asset.
     const shouldBeDefault = isDefault !== false || count === 0;
-
-    // [H-8] Un-set semua default lama untuk type ini sebelum create yang baru.
-    // Sebelumnya pakai `setDefault(null, userId, type)` yang throw error karena
-    // method butuh `id` non-null — error di-swallow dengan `.catch(() => {})`,
-    // sehingga aksi un-set TIDAK terjadi → bisa muncul 2+ row dengan
-    // `isDefault: true` per type.
-    if (shouldBeDefault) {
-      await this.repo.unsetDefaults(userId, type);
+    const existingAsset = await this.repo.findByStorageKey?.(userId, storageKey);
+    if (existingAsset) {
+      if (shouldBeDefault && !existingAsset.isDefault) {
+        return this.repo.setDefault(existingAsset.id, userId, type);
+      }
+      return existingAsset;
     }
 
-    // Simpan ke DB
-    const asset = await this.repo.create({
-      userId,
-      type,
-      imageUrl,
-      storageKey,
-      label: label || null,
-      isDefault: shouldBeDefault,
-      metadata: metadata || undefined,
-    });
+    await this.fileStorage.uploadFile(storageKey, buffer, uploadMime);
+    try {
+      // Generate signed URL (long expiry: 7 days)
+      const imageUrl = await this.fileStorage.getSignedUrl(storageKey, 7 * 24 * 60 * 60);
 
-    return asset;
+    // method butuh `id` non-null — error di-swallow dengan `.catch(() => {})`,
+    // sehingga aksi un-set TIDAK terjadi → bisa muncul 2+ row dengan
+      // Simpan ke DB. Default switching dibungkus transaction agar tidak ada
+      // state "semua default false" bila create gagal setelah unset.
+
+      const asset = await this.repo.createWithDefault({
+        userId,
+        type,
+        imageUrl,
+        storageKey,
+        label: label || null,
+        isDefault: shouldBeDefault,
+        metadata: metadata || undefined,
+      }, shouldBeDefault);
+
+      return asset;
+    } catch (err) {
+      await this.fileStorage.deleteFile(storageKey).catch((cleanupErr) => {
+        console.warn(`[signatureAsset] Gagal cleanup orphan storage ${storageKey}: ${cleanupErr.message}`);
+      });
+      throw err;
+    }
   }
 
   /**

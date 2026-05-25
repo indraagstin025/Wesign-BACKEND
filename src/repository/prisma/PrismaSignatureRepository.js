@@ -169,6 +169,26 @@ export class PrismaSignatureRepository extends SignatureRepository {
     }
   }
 
+  async findFinalAccessCodeByDocumentId(documentId) {
+    try {
+      const signature = await this.prisma.signaturePersonal.findFirst({
+        where: {
+          status: "final",
+          accessCode: { not: null },
+          documentVersion: {
+            documentId,
+          },
+        },
+        select: { accessCode: true },
+        orderBy: { signedAt: "asc" },
+      });
+
+      return signature?.accessCode || null;
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil access code tanda tangan personal: ${err.message}`);
+    }
+  }
+
   async update(id, data) {
     try {
       return await this.prisma.signaturePersonal.update({
