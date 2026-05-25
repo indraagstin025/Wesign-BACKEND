@@ -52,6 +52,7 @@ import { PrismaPackageRepository } from "./repository/prisma/PrismaPackageReposi
 import { PrismaHistoryRepository } from "./repository/prisma/PrismaHistoryRepository.js";
 import { PrismaAuditLogRepository } from "./repository/prisma/PrismaAuditLogRepository.js";
 import { PrismaGroupSignatureRepository } from "./repository/prisma/PrismaGroupSignatureRepository.js";
+import { PrismaSigningJobRepository } from "./repository/prisma/PrismaSigningJobRepository.js";
 
 import { AuthService } from "./services/authService.js";
 import { UserService } from "./services/userService.js";
@@ -68,6 +69,7 @@ import { AuditService } from "./services/auditService.js";
 import { GroupSignatureService } from "./services/groupSignatureService.js";
 import { GroupDocumentUseCases } from "./application/group-documents/GroupDocumentUseCases.js";
 import { NotificationService } from "./services/notificationService.js";
+import { SigningJobService } from "./services/signingJobService.js";
 
 import { VerificationService } from "./services/verificationService.js";
 
@@ -83,6 +85,7 @@ import { createDashboardController } from "./controllers/dashboardController.js"
 import { createHistoryController } from "./controllers/historyController.js";
 import { createGroupDocumentController } from "./controllers/groupDocumentController.js";
 import { createGroupSignatureController } from "./controllers/groupSignatureController.js";
+import { createSigningJobController } from "./controllers/signingJobController.js";
 
 
 import createAuthRoutes from "./routes/authRoutes.js";
@@ -96,6 +99,7 @@ import createGroupRoutes from "./routes/groupRoutes.js";
 import { createPackageRoutes } from "./routes/packageRoutes.js";
 import createDashboardRoutes from "./routes/dashboardRoutes.js";
 import { createHistoryRoutes } from "./routes/historyRoutes.js";
+import { createSigningJobRoutes } from "./routes/signingJobRoutes.js";
 
 
 // Cron Jobs
@@ -275,6 +279,7 @@ const dashboardRepository = new PrismaDashboardRepository(prisma);
 const historyRepository = new PrismaHistoryRepository(prisma);
 const auditRepository = new PrismaAuditLogRepository(prisma);
 const prismaGroupSignatureRepository = new PrismaGroupSignatureRepository(prisma);
+const signingJobRepository = new PrismaSigningJobRepository(prisma);
 
 const dashboardService = new DashboardService(dashboardRepository, groupDocumentSignerRepository);
 const authService = new AuthService(authRepository);
@@ -354,6 +359,11 @@ const verificationService = new VerificationService({
   PACKAGE: packageRepository,
 });
 
+const signingJobService = new SigningJobService({
+  signingJobRepository,
+  groupMemberRepository,
+});
+
 
 
 /**
@@ -374,6 +384,7 @@ const groupController = createGroupController(groupService);
 const packageController = createPackageController(packageUseCases);
 const dashboardController = createDashboardController(dashboardService);
 const historyController = createHistoryController(historyService);
+const signingJobController = createSigningJobController(signingJobService);
 
 
 /**
@@ -410,6 +421,7 @@ app.use("/api/packages", createPackageRoutes(packageController));
 app.use("/api/dashboard", createDashboardRoutes(dashboardController));
 app.use("/api/history", createHistoryRoutes(historyController));
 app.use("/api/group-signatures", createGroupSignatureRoutes(groupSignatureController));
+app.use("/api/signing-jobs", createSigningJobRoutes(signingJobController));
 
 app.use("/api/health", (req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date() });
