@@ -168,23 +168,35 @@ export class SigningJobProcessor {
 
         if (mapped.transient && !reachedMax) {
           // Transient → balik ke queued; job akan diclaim ulang.
-          await this.repo.requeueTransient({
+          const requeued = await this.repo.requeueTransient({
             jobId: job.id,
             workerId: this.workerId,
             errorCode: mapped.errorCode,
             errorMessage: mapped.errorMessage,
           });
+          if (!requeued) {
+            logger.warn(
+              `[SigningJobProcessor] requeueTransient lost lock jobId=${job.id} workerId=${this.workerId}`,
+            );
+            return { outcome: "lost_lock", errorCode: mapped.errorCode };
+          }
           return { outcome: "requeued", errorCode: mapped.errorCode };
         }
 
         // Permanent atau attempt habis → mark failed.
-        await this.repo.markFailed({
+        const failed = await this.repo.markFailed({
           jobId: job.id,
           workerId: this.workerId,
           errorCode: mapped.errorCode,
           errorMessage: mapped.errorMessage,
           resultJson: this._buildFailureSummary(payload, mapped),
         });
+        if (!failed) {
+          logger.warn(
+            `[SigningJobProcessor] markFailed lost lock jobId=${job.id} workerId=${this.workerId}`,
+          );
+          return { outcome: "lost_lock", errorCode: mapped.errorCode };
+        }
         return { outcome: "failed", errorCode: mapped.errorCode };
       }
 
@@ -195,11 +207,20 @@ export class SigningJobProcessor {
       const resultJson = this._buildSuccessResult(job, workerResult, storageKeys);
 
       try {
-        await this.repo.markCompleted({
+        const completed = await this.repo.markCompleted({
           jobId: job.id,
           workerId: this.workerId,
           resultJson,
         });
+        if (!completed) {
+          // Lock hilang sebelum kita sempat menyatakan sukses. PDF sudah
+          // di-upload ke deterministic key — kalau worker lain melanjutkan,
+          // mereka akan overwrite file yang sama, tetap idempotent.
+          logger.warn(
+            `[SigningJobProcessor] markCompleted lost lock jobId=${job.id} workerId=${this.workerId} (PDF tetap ter-upload ke ${storageKeys.signedPdfKey})`,
+          );
+          return { outcome: "lost_lock" };
+        }
       } catch (err) {
         const attempt = (job.attemptCount || 0);
         const reachedMax = attempt >= (job.maxAttempts || 3);
@@ -213,12 +234,18 @@ export class SigningJobProcessor {
         // retry pakai key yang sama dan idempotent (Phase 4 hash check).
         if (!reachedMax) {
           try {
-            await this.repo.requeueTransient({
+            const requeued = await this.repo.requeueTransient({
               jobId: job.id,
               workerId: this.workerId,
               errorCode: "DATABASE_TIMEOUT",
               errorMessage: `markCompleted error: ${err.message}`,
             });
+            if (!requeued) {
+              logger.warn(
+                `[SigningJobProcessor] requeueTransient lost lock setelah markCompleted error jobId=${job.id}`,
+              );
+              return { outcome: "lost_lock", errorCode: "DATABASE_TIMEOUT" };
+            }
             return { outcome: "requeued", errorCode: "DATABASE_TIMEOUT" };
           } catch (requeueErr) {
             logger.error(
@@ -231,7 +258,7 @@ export class SigningJobProcessor {
         // dengan summary yang menyertakan storage keys supaya cleanup
         // cron post-rollout bisa mengambilnya.
         try {
-          await this.repo.markFailed({
+          const markedFailed = await this.repo.markFailed({
             jobId: job.id,
             workerId: this.workerId,
             errorCode: "DATABASE_TIMEOUT",
@@ -241,6 +268,12 @@ export class SigningJobProcessor {
               postRunPersistenceError: err.message,
             },
           });
+          if (!markedFailed) {
+            logger.warn(
+              `[SigningJobProcessor] markFailed lost lock jobId=${job.id} workerId=${this.workerId}`,
+            );
+            return { outcome: "lost_lock", errorCode: "DATABASE_TIMEOUT" };
+          }
         } catch (markErr) {
           logger.error(
             `[SigningJobProcessor] markFailed terakhir juga gagal jobId=${job.id}: ${markErr.message}`,
