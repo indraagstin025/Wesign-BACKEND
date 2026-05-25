@@ -11,6 +11,7 @@ import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
 import { cacheAside, invalidatePattern } from "../../lib/cache.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
+import { logMemoryUsage } from "../../utils/memoryLogger.js";
 
 /**
  * [Redis P2-2] Cache key + TTL untuk paginated package list.
@@ -188,6 +189,15 @@ export class PackageUseCases {
    *   { package, uploaded: [...], failed: [...], status: "success"|"partial_success" }
    */
   async createPackageMultiUpload(userId, title, label, files) {
+    const uploadStartMemory = logMemoryUsage("package.upload.start", {
+      userId,
+      fileCount: files?.length || 0,
+      totalUploadBytes: (files || []).reduce(
+        (sum, file) => sum + (file.size || file.buffer?.length || 0),
+        0
+      ),
+    });
+
     const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS;
     if (files.length > limit) {
       throw CommonError.BadRequest(`Terlalu banyak dokumen dalam satu paket. Maksimal ${limit} file.`);
@@ -214,6 +224,11 @@ export class PackageUseCases {
 
     const processFile = async (file) => {
       const fileName = file.originalname;
+      const fileStartMemory = logMemoryUsage("package.upload.file.start", {
+        userId,
+        fileName,
+        fileBytes: file.size || file.buffer?.length || 0,
+      });
 
       let hash, filePath;
       try {
@@ -225,6 +240,11 @@ export class PackageUseCases {
           reason: err.message,
           code: err.errorCode || err.code || "VALIDATION_ERROR",
         });
+        logMemoryUsage("package.upload.file.failed-validation", {
+          userId,
+          fileName,
+          reason: err.message,
+        }, fileStartMemory);
         return;
       }
 
@@ -250,6 +270,12 @@ export class PackageUseCases {
           reason: err.message,
           code: err.errorCode || err.code || "DB_ERROR",
         });
+      } finally {
+        logMemoryUsage("package.upload.file.end", {
+          userId,
+          fileName,
+          uploaded: uploaded.some((item) => item.fileName === fileName),
+        }, fileStartMemory);
       }
     };
 
@@ -295,7 +321,7 @@ export class PackageUseCases {
     // [Redis P2-2] Paket multi-upload baru → list cache stale.
     await this._invalidatePkgsListCache(userId);
 
-    return {
+    const response = {
       package: pkg,
       uploaded,
       failed,
@@ -306,6 +332,16 @@ export class PackageUseCases {
         failed: failed.length,
       },
     };
+
+    logMemoryUsage("package.upload.end", {
+      userId,
+      packageId: pkg?.id,
+      fileCount: files.length,
+      uploadedCount: uploaded.length,
+      failedCount: failed.length,
+    }, uploadStartMemory);
+
+    return response;
   }
 
   /**
@@ -371,6 +407,13 @@ export class PackageUseCases {
    * Menandatangani seluruh dokumen dalam sebuah paket (Bulk Signing).
    */
   async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded") {
+    const signStartMemory = logMemoryUsage("package.sign.start", {
+      packageId,
+      userId,
+      signatureCount: signaturesPayload?.length || 0,
+      auditTrailMode,
+    });
+
     const pkg = await this.getPackageDetails(packageId, userId);
     if (pkg.status === "completed") {
       console.info(`[PackageService] Package signing retry resolved as already completed: package=${packageId}`);
@@ -417,6 +460,11 @@ export class PackageUseCases {
       try {
         if (packageDoc.docVersion.document.status === "completed") {
           results.success.push(originalDocId);
+          logMemoryUsage("package.sign.item.skip-completed", {
+            packageId,
+            documentId: originalDocId,
+            docTitle,
+          }, signStartMemory);
           continue;
         }
 
@@ -455,7 +503,16 @@ export class PackageUseCases {
     // [Redis P2-2] Status paket berubah → list cache stale (filter `status` affected).
     await this._invalidatePkgsListCache(userId);
 
-    return { packageId, status, ...results };
+    const response = { packageId, status, ...results };
+    logMemoryUsage("package.sign.end", {
+      packageId,
+      userId,
+      status,
+      successCount: results.success.length,
+      failedCount: results.failed.length,
+    }, signStartMemory);
+
+    return response;
   }
 
   /**
@@ -466,6 +523,15 @@ export class PackageUseCases {
     const originalDocId = packageDoc.docVersion.document.id;
     const originalVersionId = packageDoc.docVersion.id;
     const packageId = packageDoc.packageId;
+    const docTitle = packageDoc.docVersion.document.title;
+    const itemStartMemory = logMemoryUsage("package.sign.item.start", {
+      packageId,
+      documentId: originalDocId,
+      versionId: originalVersionId,
+      docTitle,
+      signatureCount: signaturesForThisDoc.length,
+      auditTrailMode,
+    });
 
     const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
       packageDocumentId: packageDoc.id,
@@ -497,45 +563,80 @@ export class PackageUseCases {
         signedAt: signedAt,
       }));
 
-      const { signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
-        originalVersionId,
-        signaturesForPdf,
-        { displayQrCode, verificationUrl, auditTrailMode: auditTrailMode || "embedded" }
-      );
+      let signedFileBuffer = null;
+      let publicUrl = null;
+      let accessCode = null;
+      let auditTrailBuffer = null;
 
-      if (accessCode) {
-        await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+      try {
+        const generatedPdf = await this.pdfService.generateSignedPdf(
+          originalVersionId,
+          signaturesForPdf,
+          { displayQrCode, verificationUrl, auditTrailMode: auditTrailMode || "embedded" }
+        );
+        signedFileBuffer = generatedPdf.signedFileBuffer;
+        publicUrl = generatedPdf.publicUrl;
+        accessCode = generatedPdf.accessCode;
+        auditTrailBuffer = generatedPdf.auditTrailBuffer;
+
+        logMemoryUsage("package.sign.item.after-pdf", {
+          packageId,
+          documentId: originalDocId,
+          signedBytes: signedFileBuffer?.length || 0,
+          auditTrailBytes: auditTrailBuffer?.length || 0,
+        }, itemStartMemory);
+
+        if (accessCode) {
+          await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+        }
+
+        const hash = this.hasher.sha256Hex(signedFileBuffer);
+
+        // [L-2] Upload audit trail terpisah via helper terpusat.
+        const auditUploader = new AuditTrailUploader(this.fileStorage);
+        const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
+
+        // [H-4] Atomic: create version + updatePackageDocumentVersion + updateDocument
+        // dalam 1 transaksi. Bila gagal di tengah, rollback semua agar tidak ada
+        // version baru tanpa link ke PackageDocument atau document yang completed
+        // tapi currentVersionId-nya stale.
+        await this.packageRepository.finalizePackageItemDb({
+          packageId,
+          documentId: originalDocId,
+          oldVersionId: originalVersionId,
+          newVersionData: {
+            userId,
+            url: publicUrl,
+            hash,
+            signedFileHash: hash,
+            auditTrailUrl,
+          },
+          signedFileUrl: publicUrl,
+        });
+
+        const result = { publicUrl, accessCode };
+        logMemoryUsage("package.sign.item.end", {
+          packageId,
+          documentId: originalDocId,
+          signedBytes: signedFileBuffer?.length || 0,
+          auditTrailBytes: auditTrailBuffer?.length || 0,
+        }, itemStartMemory);
+
+        return result;
+      } finally {
+        signedFileBuffer = null;
+        auditTrailBuffer = null;
+        signaturesForPdf.length = 0;
       }
-
-      const hash = this.hasher.sha256Hex(signedFileBuffer);
-
-      // [L-2] Upload audit trail terpisah via helper terpusat.
-      const auditUploader = new AuditTrailUploader(this.fileStorage);
-      const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
-
-      // [H-4] Atomic: create version + updatePackageDocumentVersion + updateDocument
-      // dalam 1 transaksi. Bila gagal di tengah, rollback semua agar tidak ada
-      // version baru tanpa link ke PackageDocument atau document yang completed
-      // tapi currentVersionId-nya stale.
-      await this.packageRepository.finalizePackageItemDb({
-        packageId,
-        documentId: originalDocId,
-        oldVersionId: originalVersionId,
-        newVersionData: {
-          userId,
-          url: publicUrl,
-          hash,
-          signedFileHash: hash,
-          auditTrailUrl,
-        },
-        signedFileUrl: publicUrl,
-      });
-
-      return { publicUrl, accessCode };
     } catch (err) {
       // Rollback: hapus signatures yang sudah dibuat jika proses gagal
       console.warn(`[PackageService] Rollback signatures for doc ${originalDocId}:`, err.message);
       await this.packageRepository.deleteSignaturesByIds(createdSignatureIds).catch(() => {});
+      logMemoryUsage("package.sign.item.failed", {
+        packageId,
+        documentId: originalDocId,
+        reason: err.message,
+      }, itemStartMemory);
       throw err;
     }
   }
