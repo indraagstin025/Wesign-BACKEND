@@ -407,7 +407,9 @@ export class PackageUseCases {
     const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
     const signedAt = new Date(); // Satu timestamp konsisten untuk seluruh paket
 
-    const processPromises = pkg.documents.map(async (packageDoc) => {
+    // PDF signing is memory-heavy. Process package documents one by one so
+    // memory peak stays around one active PDF instead of N parallel PDFs.
+    for (const packageDoc of pkg.documents) {
       const originalDocId = packageDoc.docVersion.document.id;
       const originalVersionId = packageDoc.docVersion.id;
       const docTitle = packageDoc.docVersion.document.title;
@@ -415,7 +417,7 @@ export class PackageUseCases {
       try {
         if (packageDoc.docVersion.document.status === "completed") {
           results.success.push(originalDocId);
-          return;
+          continue;
         }
 
         const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
@@ -441,9 +443,7 @@ export class PackageUseCases {
         console.error(`[PackageService] ❌ Failed signing: ${docTitle}:`, error.message);
         results.failed.push({ documentId: originalDocId, error: error.message });
       }
-    });
-
-    await Promise.all(processPromises);
+    }
 
     const status = results.failed.length === 0 ? "completed" : "partial_failure";
     await this.packageRepository.updatePackageStatus(packageId, status);

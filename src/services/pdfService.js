@@ -14,6 +14,7 @@ import DocumentError from "../errors/DocumentError.js";
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
 import { AuditTrailGenerator } from "../infrastructure/pdf/AuditTrailGenerator.js";
+import { createAsyncLimiter } from "../utils/asyncLimiter.js";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js";
 
 /**
@@ -33,6 +34,8 @@ import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js
  * tidak perlu pakai ini.
  */
 let cachedP12Buffer = null;
+const PDF_SIGNING_CONCURRENCY = Number(process.env.PDF_SIGNING_CONCURRENCY || 1);
+const limitPdfSigning = createAsyncLimiter(PDF_SIGNING_CONCURRENCY);
 
 function getP12Buffer() {
   if (cachedP12Buffer) return cachedP12Buffer;
@@ -94,6 +97,10 @@ export class PDFService {
   }
 
   async generateSignedPdf(documentVersionId, signaturesToEmbed, options = {}) {
+    return limitPdfSigning(() => this._generateSignedPdf(documentVersionId, signaturesToEmbed, options));
+  }
+
+  async _generateSignedPdf(documentVersionId, signaturesToEmbed, options = {}) {
     const certPassword = process.env.CERT_PASSWORD;
     if (!certPassword) throw CommonError.InternalServerError("Konfigurasi Error: CERT_PASSWORD belum diset.");
 
@@ -347,7 +354,7 @@ export class PDFService {
     if (auditMode === "separate" && accessCode) {
       const { Hasher } = await import("../infrastructure/hashing/Hasher.js");
       const hasher = new Hasher();
-      const signedHash = hasher.sha256Hex(Buffer.from(signedPdfBuffer));
+      const signedHash = hasher.sha256Hex(signedPdfBuffer);
 
       // [BUG-AUDIT-IMG] Reuse buildAuditData (yang pakai dataUriById lookup)
       // supaya foto signature tetap muncul di audit trail terpisah meski
@@ -367,7 +374,7 @@ export class PDFService {
     const finalUrl = await this.fileStorage.uploadFile(signedPath, signedPdfBuffer, "application/pdf");
 
     return {
-      signedFileBuffer: Buffer.from(signedPdfBuffer),
+      signedFileBuffer: signedPdfBuffer,
       publicUrl: finalUrl,
       accessCode: accessCode,
       auditTrailBuffer: auditTrailBuffer,
