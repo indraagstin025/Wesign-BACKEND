@@ -52,6 +52,13 @@ const PROGRESS_BEFORE_RUN = 30;
  *
  * Untuk job package (multi-dokumen), Phase 4 akan mengganti
  * `documentId` jadi per-item id saat looping di processor.
+ *
+ * NOTE Phase 4 (enqueue): caller WAJIB mengisi `job.documentId` untuk
+ * personal/group_finalize, dan menyertakan documentId per item saat
+ * looping package. Saat ini fallback ke `payload.documentVersionId`
+ * tetap retry-safe (key konsisten antar retry job yang sama), tetapi
+ * tidak persis sesuai format design `{documentId}.pdf` dan menyulitkan
+ * cleanup cron yang nanti hendak mencocokkan jobs <-> documents.
  */
 function buildStorageKeys({ job, payload }) {
   const userId = job.userId;

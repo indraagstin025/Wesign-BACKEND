@@ -95,6 +95,23 @@ export function mapWorkerError(err) {
     };
   }
 
+  // 4b. Project-wrapped DB error: CommonError.DatabaseError yields
+  //     `code = "DATABASE_ERROR"` after wrapping the original Prisma
+  //     error. The original code (P1001/P1008/P1017) and connection
+  //     hints survive in the message — match them to detect transient.
+  if (
+    code === "DATABASE_ERROR" &&
+    /(P1001|P1008|P1017|connection|timeout|can't reach|database server|connection pool)/i.test(
+      err.message || "",
+    )
+  ) {
+    return {
+      errorCode: "DATABASE_TIMEOUT",
+      errorMessage: err.message,
+      transient: true,
+    };
+  }
+
   // 5. Encrypted PDF heuristic for non-BaseError thrown strings.
   if (/encrypted/.test(message)) {
     return {
