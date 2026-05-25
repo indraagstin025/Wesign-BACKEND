@@ -17,7 +17,9 @@
 //   - update Document/Package status,
 //   - dst.
 //
-// Phase 3 ini cukup memvalidasi pipeline claim → run → finalize-job-row.
+// Phase 3 ini menyediakan pipeline claim → run → finalize-job-row.
+// Worker mengisi storage signed PDF + audit trail dengan deterministic
+// key per job (lihat `buildStorageKeys`) sehingga retry idempotent.
 // DB side-effects domain (Document/Package) akan dikerjakan oleh service
 // bisnis di Phase 4 saat enqueue dan finalize job.
 
@@ -39,6 +41,32 @@ const PROGRESS_CLAIMED = 5;
  * mem-broadcast event progress yang processor relay ke DB.
  */
 const PROGRESS_BEFORE_RUN = 30;
+
+/**
+ * Deterministic storage keys supaya retry overwrite file yang sama dan
+ * tidak membuat orphan saat DB commit gagal di akhir flow.
+ *
+ * Format:
+ *   signed-documents/{userId}/jobs/{jobId}/{documentId}.pdf
+ *   audit-trails/{userId}/jobs/{jobId}/{documentId}.pdf
+ *
+ * Untuk job package (multi-dokumen), Phase 4 akan mengganti
+ * `documentId` jadi per-item id saat looping di processor.
+ */
+function buildStorageKeys({ job, payload }) {
+  const userId = job.userId;
+  const jobId = job.id;
+
+  const documentId =
+    job.documentId ||
+    payload?.documentVersionId ||
+    "doc";
+
+  return {
+    signedPdfKey: `signed-documents/${userId}/jobs/${jobId}/${documentId}.pdf`,
+    auditTrailKey: `audit-trails/${userId}/jobs/${jobId}/${documentId}.pdf`,
+  };
+}
 
 export class SigningJobProcessor {
   /**
@@ -112,10 +140,10 @@ export class SigningJobProcessor {
       await this._safeUpdateProgress(job.id, PROGRESS_CLAIMED);
       await this._safeUpdateProgress(job.id, PROGRESS_BEFORE_RUN);
 
-      // 3. Validasi payload — Phase 3 hanya support type "personal" untuk
-      //    end-to-end PDF signing. Type lain akan diisi handler-nya di
-      //    Phase 4 saat use case bisnis di-rewire ke job.
+      // 3. Jalankan worker thread dengan deterministic storage keys
+      //    supaya retry overwrite file yang sama (lihat buildStorageKeys).
       const payload = job.payloadJson || {};
+      const storageKeys = buildStorageKeys({ job, payload });
       let workerResult;
 
       try {
@@ -124,6 +152,7 @@ export class SigningJobProcessor {
             documentVersionId: payload.documentVersionId,
             signaturesToEmbed: payload.signatures || payload.signaturesToEmbed || [],
             options: payload.options || {},
+            storageKeys,
           },
           { jobId: job.id },
         );
@@ -159,16 +188,66 @@ export class SigningJobProcessor {
         return { outcome: "failed", errorCode: mapped.errorCode };
       }
 
-      // 4. Sukses. Tulis resultJson sesuai tipe job (Phase 3 baru menyimpan
-      //    output worker apa adanya; Phase 4 akan memperluas dengan
-      //    versionId baru, packageId update, dll setelah DB transaction).
-      const resultJson = this._buildSuccessResult(job, workerResult);
+      // 4. Sukses signing. Tulis resultJson dan tandai completed.
+      //    Worker sudah upload signed PDF + audit trail dengan deterministic
+      //    storage key, jadi kalau markCompleted gagal (DB transient), kita
+      //    aman untuk requeue: retry akan overwrite file yang sama.
+      const resultJson = this._buildSuccessResult(job, workerResult, storageKeys);
 
-      await this.repo.markCompleted({
-        jobId: job.id,
-        workerId: this.workerId,
-        resultJson,
-      });
+      try {
+        await this.repo.markCompleted({
+          jobId: job.id,
+          workerId: this.workerId,
+          resultJson,
+        });
+      } catch (err) {
+        const attempt = (job.attemptCount || 0);
+        const reachedMax = attempt >= (job.maxAttempts || 3);
+
+        logger.error(
+          `[SigningJobProcessor] markCompleted gagal setelah signing sukses jobId=${job.id}: ${err.message} (attempt=${attempt}/${job.maxAttempts})`,
+        );
+
+        // PDF sudah ter-upload ke deterministic key. Jangan markFailed
+        // permanen kalau ini cuma DB transient; lebih baik requeue agar
+        // retry pakai key yang sama dan idempotent (Phase 4 hash check).
+        if (!reachedMax) {
+          try {
+            await this.repo.requeueTransient({
+              jobId: job.id,
+              workerId: this.workerId,
+              errorCode: "DATABASE_TIMEOUT",
+              errorMessage: `markCompleted error: ${err.message}`,
+            });
+            return { outcome: "requeued", errorCode: "DATABASE_TIMEOUT" };
+          } catch (requeueErr) {
+            logger.error(
+              `[SigningJobProcessor] requeueTransient juga gagal jobId=${job.id}: ${requeueErr.message}`,
+            );
+          }
+        }
+
+        // Sudah di max attempt atau requeue juga gagal — tandai failed
+        // dengan summary yang menyertakan storage keys supaya cleanup
+        // cron post-rollout bisa mengambilnya.
+        try {
+          await this.repo.markFailed({
+            jobId: job.id,
+            workerId: this.workerId,
+            errorCode: "DATABASE_TIMEOUT",
+            errorMessage: `markCompleted error: ${err.message}`,
+            resultJson: {
+              ...resultJson,
+              postRunPersistenceError: err.message,
+            },
+          });
+        } catch (markErr) {
+          logger.error(
+            `[SigningJobProcessor] markFailed terakhir juga gagal jobId=${job.id}: ${markErr.message}`,
+          );
+        }
+        return { outcome: "failed", errorCode: "DATABASE_TIMEOUT" };
+      }
 
       logger.info(
         `[SigningJobProcessor] job completed jobId=${job.id} type=${job.type} durationMs=${Date.now() - startedAt}`,
@@ -195,13 +274,15 @@ export class SigningJobProcessor {
     }
   }
 
-  _buildSuccessResult(job, workerResult) {
+  _buildSuccessResult(job, workerResult, storageKeys = {}) {
     const payload = job.payloadJson || {};
     const base = {
       publicUrl: workerResult.publicUrl,
       accessCode: workerResult.accessCode || null,
       signedFileHash: workerResult.signedFileHash,
       auditTrailUrl: workerResult.auditTrailUrl || null,
+      signedPdfKey: storageKeys.signedPdfKey || null,
+      auditTrailKey: storageKeys.auditTrailKey || null,
     };
 
     if (job.type === "personal" || job.type === "group_finalize") {

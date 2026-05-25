@@ -172,23 +172,13 @@ class SigningJobRunner {
     try {
       await this.processor.process(job);
     } catch (err) {
-      // Last-resort safety: kalau processor.process throw (seharusnya
-      // sudah ditangani internal), markFailed agar job tidak nyangkut.
+      // Processor sudah klasifikasi outcome (completed/requeued/failed)
+      // termasuk untuk error post-run-persistence. Sampai sini berarti
+      // ada bug atau error tak terduga di luar happy-path. Log agar
+      // terlihat; lock akan timeout dan worker lain akan reclaim.
       logger.error(
         `[signingJobRunner] processor.process unexpected throw jobId=${job.id}: ${err.message}`,
       );
-      try {
-        await this.repo.markFailed({
-          jobId: job.id,
-          workerId: this.workerId,
-          errorCode: "UNKNOWN_ERROR",
-          errorMessage: err.message || String(err),
-        });
-      } catch (innerErr) {
-        logger.error(
-          `[signingJobRunner] markFailed gagal jobId=${job.id}: ${innerErr.message}`,
-        );
-      }
     }
   }
 }

@@ -121,6 +121,12 @@ function createLockedStampAnnotation(pdfDoc, page, embeddedImage, x, y, width, h
  * @param {string} [params.options.verificationUrl]
  * @param {"embedded"|"separate"|"none"} [params.options.auditTrailMode]
  * @param {Date} [params.options.createdAt]
+ * @param {object} [params.storageKeys]
+ * @param {string} [params.storageKeys.signedPdfKey] - Key deterministic untuk signed PDF.
+ *   Wajib diisi oleh worker job (`signed-documents/{userId}/jobs/{jobId}/{documentId}.pdf`)
+ *   supaya retry job yang sama overwrite file yang sama, bukan membuat orphan baru.
+ *   Bila kosong, fallback ke key acak lama (kompatibilitas flow non-job).
+ * @param {string} [params.storageKeys.auditTrailKey] - Key deterministic untuk audit trail.
  *
  * @returns {Promise<{ publicUrl: string, accessCode: string|null, signedFileHash: string, auditTrailUrl: string|null }>}
  */
@@ -130,7 +136,7 @@ export async function signPdfDocument({
   hasher = new Hasher(),
   auditTrailUploader,
   logContext = {},
-}, { documentVersionId, signaturesToEmbed, options = {} } = {}) {
+}, { documentVersionId, signaturesToEmbed, options = {}, storageKeys = {} } = {}) {
   if (!versionRepository) {
     throw CommonError.InternalServerError("pdfSigningCore: versionRepository wajib disediakan.");
   }
@@ -461,8 +467,12 @@ export async function signPdfDocument({
   const documentOwnerId = version.userId;
   const docTitle = version.document?.title || "document.pdf";
   const ext = path.extname(docTitle) || ".pdf";
-  const uniqueName = `${crypto.randomBytes(16).toString("hex")}${ext}`;
-  const signedPath = `signed-documents/${documentOwnerId}/${uniqueName}`;
+
+  // Deterministic key (preferred) atau fallback acak. Worker job WAJIB
+  // mengisi `storageKeys.signedPdfKey` agar retry bisa overwrite file
+  // yang sama dan tidak membuat orphan baru saat DB commit gagal.
+  const signedPath = storageKeys.signedPdfKey
+    || `signed-documents/${documentOwnerId}/${crypto.randomBytes(16).toString("hex")}${ext}`;
 
   const finalUrl = await fileStorage.uploadFile(
     signedPath,
@@ -473,7 +483,9 @@ export async function signPdfDocument({
   // 8. Upload audit trail terpisah (best-effort).
   let auditTrailUrl = null;
   if (auditTrailBuffer) {
-    auditTrailUrl = await uploader.upload(documentOwnerId, auditTrailBuffer);
+    auditTrailUrl = await uploader.upload(documentOwnerId, auditTrailBuffer, {
+      storageKey: storageKeys.auditTrailKey,
+    });
     auditTrailBuffer = null;
   }
 

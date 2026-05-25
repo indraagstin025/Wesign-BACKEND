@@ -313,6 +313,25 @@ export class PdfSigningThreadPool extends EventEmitter {
         reject(err);
       }
 
+      // Coba shutdown rapi dulu (worker disconnect Prisma client). Beri
+      // timeout pendek; bila worker tidak exit, fallback ke terminate().
+      const gracefulExit = new Promise((resolve) => {
+        const onExit = () => {
+          handle.worker.off("exit", onExit);
+          resolve();
+        };
+        handle.worker.on("exit", onExit);
+        try {
+          handle.worker.postMessage({ type: "shutdown" });
+        } catch {
+          handle.worker.off("exit", onExit);
+          resolve();
+        }
+      });
+      const timeout = new Promise((resolve) => setTimeout(resolve, 1500));
+      await Promise.race([gracefulExit, timeout]);
+
+      // Force terminate kalau belum exit (Promise.race sudah resolve).
       await handle.worker.terminate().catch(() => {});
     } finally {
       this._removeHandle(handle);

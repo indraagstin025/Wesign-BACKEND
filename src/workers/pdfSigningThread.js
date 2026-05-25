@@ -78,7 +78,7 @@ parentPort.on("message", async (msg) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("payload tidak valid (harus objek).");
     }
-    const { documentVersionId, signaturesToEmbed, options } = payload;
+    const { documentVersionId, signaturesToEmbed, options, storageKeys } = payload;
 
     const result = await signPdfDocument(
       {
@@ -88,7 +88,12 @@ parentPort.on("message", async (msg) => {
         auditTrailUploader,
         logContext: { threadId, jobId },
       },
-      { documentVersionId, signaturesToEmbed, options: options || {} },
+      {
+        documentVersionId,
+        signaturesToEmbed,
+        options: options || {},
+        storageKeys: storageKeys || {},
+      },
     );
 
     parentPort.postMessage({

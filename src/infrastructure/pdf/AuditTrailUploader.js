@@ -33,12 +33,20 @@ export class AuditTrailUploader {
    *
    * @param {string} userId - ID user (untuk grouping path di storage).
    * @param {Buffer|null|undefined} buffer - Audit trail PDF buffer.
+   * @param {object} [options]
+   * @param {string} [options.storageKey] - Key deterministic untuk upload.
+   *   Bila disediakan (misalnya dari signing job worker dengan
+   *   `audit-trails/{userId}/jobs/{jobId}/{documentId}.pdf`), key ini
+   *   dipakai apa adanya supaya retry safe (overwrite file yang sama,
+   *   bukan membuat orphan baru). Bila tidak diisi, fallback ke key acak
+   *   lama.
    * @returns {Promise<string|null>} Storage path bila sukses, null bila gagal/buffer kosong.
    */
-  async upload(userId, buffer) {
+  async upload(userId, buffer, { storageKey } = {}) {
     if (!buffer) return null;
 
-    const auditPath = `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
+    const auditPath = storageKey
+      || `audit-trails/${userId}/${crypto.randomBytes(16).toString("hex")}.pdf`;
     try {
       await this.fileStorage.uploadFile(auditPath, buffer, "application/pdf");
       return auditPath;
