@@ -348,6 +348,7 @@ const groupDocumentUseCases = new GroupDocumentUseCases({
   pdfService,
   notificationService,
   io,
+  signingJobService,
 });
 
 const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, groupDocumentSignerRepository);

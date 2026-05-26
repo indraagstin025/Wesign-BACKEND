@@ -27,15 +27,23 @@ import logger from "../utils/logger.js";
  * @param {object} deps.versionRepository
  * @param {object} deps.documentRepository
  * @param {object} deps.signatureRepository - PrismaSignatureRepository (untuk personal accessCode update).
- * @param {object} [deps.auditService]      - Optional; bila ada, log SIGN_DOCUMENT_PERSONAL.
+ * @param {object} [deps.groupSignatureRepository] - Untuk attach accessCode di group_finalize outcome.
+ * @param {object} [deps.auditService]      - Optional; bila ada, log SIGN_DOCUMENT_PERSONAL/GROUP.
  */
 export class SigningOutcomeHandlers {
-  constructor({ versionRepository, documentRepository, signatureRepository, auditService = null }) {
+  constructor({
+    versionRepository,
+    documentRepository,
+    signatureRepository,
+    groupSignatureRepository = null,
+    auditService = null,
+  }) {
     if (!versionRepository) throw CommonError.InternalServerError("versionRepository wajib.");
     if (!documentRepository) throw CommonError.InternalServerError("documentRepository wajib.");
     this.versionRepository = versionRepository;
     this.documentRepository = documentRepository;
     this.signatureRepository = signatureRepository || null;
+    this.groupSignatureRepository = groupSignatureRepository || null;
     this.auditService = auditService;
   }
 
@@ -176,14 +184,109 @@ export class SigningOutcomeHandlers {
 
   // ─── Group finalize / Package ────────────────────────────────────────
 
-  async _handleGroupFinalize(_job, _workerResult) {
-    // Phase 4c akan implementasi. Saat ini error eksplisit supaya saat
-    // SIGNING_JOB_ENABLED diaktifkan untuk group_finalize tanpa migrasi
-    // outcome handler, processor mark failed dengan code jelas.
-    throw CommonError.BadRequest(
-      "Outcome handler untuk group_finalize belum diimplementasi (Phase 4c).",
+  async _handleGroupFinalize(job, workerResult) {
+    const payload = job.payloadJson || {};
+    const previousResult = job.resultJson || {};
+    const documentVersionId = payload.documentVersionId;
+    const firstSignatureId = payload.firstSignatureId || null;
+
+    if (!job.documentId) {
+      throw CommonError.BadRequest("job.documentId wajib untuk group_finalize.");
+    }
+    if (!documentVersionId) {
+      throw CommonError.BadRequest("payload.documentVersionId wajib untuk group_finalize.");
+    }
+    if (!workerResult?.signedFileHash) {
+      throw CommonError.InternalServerError("workerResult.signedFileHash wajib.");
+    }
+
+    // 1. Idempotent guard via resultJson.versionId.
+    if (previousResult.versionId) {
+      const existing = await this.versionRepository.findMetadataById(previousResult.versionId);
+      if (existing) {
+        return this._buildGroupFinalizeResult({ workerResult, payload, version: existing, job });
+      }
+    }
+
+    // 2. Idempotent guard via signedFileHash.
+    const existingVersion = await this.versionRepository.findBySignedFileHash?.(
+      workerResult.signedFileHash,
     );
+    if (existingVersion) {
+      logger.info(
+        `[outcome.group_finalize] reuse existing version by signedFileHash jobId=${job.id} versionId=${existingVersion.id}`,
+      );
+      return this._buildGroupFinalizeResult({
+        workerResult,
+        payload,
+        version: existingVersion,
+        job,
+      });
+    }
+
+    // 3. Buat DocumentVersion baru.
+    const newVersion = await this.versionRepository.create({
+      documentId: job.documentId,
+      userId: job.userId,
+      url: workerResult.publicUrl,
+      hash: workerResult.signedFileHash,
+      signedFileHash: workerResult.signedFileHash,
+      auditTrailUrl: workerResult.auditTrailUrl || null,
+    });
+
+    // 4. Pasang accessCode ke first group signature (bila ada).
+    if (workerResult.accessCode && firstSignatureId && this.groupSignatureRepository?.update) {
+      try {
+        await this.groupSignatureRepository.update(firstSignatureId, {
+          accessCode: workerResult.accessCode,
+        });
+      } catch (err) {
+        logger.warn(
+          `[outcome.group_finalize] gagal update accessCode signature ${firstSignatureId}: ${err.message}`,
+        );
+      }
+    }
+
+    // 5. Update Document → status COMPLETED.
+    await this.documentRepository.update(job.documentId, {
+      currentVersionId: newVersion.id,
+      status: "completed",
+      signedFileUrl: workerResult.publicUrl,
+    });
+
+    // 6. Audit log (best-effort).
+    if (this.auditService?.log) {
+      try {
+        await this.auditService.log(
+          "SIGN_DOCUMENT_GROUP",
+          job.userId,
+          job.documentId,
+          "Finalisasi dokumen grup (via SigningJob).",
+        );
+      } catch (err) {
+        logger.warn(`[outcome.group_finalize] audit log gagal: ${err.message}`);
+      }
+    }
+
+    return this._buildGroupFinalizeResult({ workerResult, payload, version: newVersion, job });
   }
+
+  _buildGroupFinalizeResult({ workerResult, payload, version, job }) {
+    return {
+      publicUrl: workerResult.publicUrl,
+      accessCode: workerResult.accessCode || null,
+      signedFileHash: workerResult.signedFileHash,
+      auditTrailUrl: workerResult.auditTrailUrl || null,
+      signedPdfKey: workerResult.signedPdfKey || null,
+      auditTrailKey: workerResult.auditTrailKey || null,
+      documentId: job.documentId,
+      groupId: job.groupId,
+      versionId: version.id,
+      documentVersionId: payload.documentVersionId || null,
+    };
+  }
+
+  // ─── Package ─────────────────────────────────────────────────────────
 
   async _handlePackage(_job, _workerResult) {
     throw CommonError.BadRequest(

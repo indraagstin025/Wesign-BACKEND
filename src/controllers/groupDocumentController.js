@@ -153,7 +153,24 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
       const requestorId = req.user?.id;
       const auditTrailMode = req.body?.auditTrailMode || "embedded";
 
-      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, requestorId, { auditTrailMode });
+      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, requestorId, {
+        auditTrailMode,
+        idempotencyKey: req.idempotencyKey || null,
+      });
+
+      // Phase 4: kalau service return job mode, status 202 Accepted.
+      if (result?.mode === "job") {
+        return res.status(202).json({
+          status: "success",
+          message: "Permintaan finalisasi dokumen grup diterima dan sedang diproses.",
+          data: {
+            jobId: result.jobId,
+            status: result.status,
+            reused: !!result.reused,
+            mode: "job",
+          },
+        });
+      }
 
       return sendSuccess(res, "Dokumen berhasil difinalisasi.", {
         url: result.url,
