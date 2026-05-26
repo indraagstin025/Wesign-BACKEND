@@ -6,8 +6,18 @@ import { dirname, resolve } from "path";
 import { EventEmitter } from "events";
 import logger from "../utils/logger.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+// Resolve module directory dengan kompatibilitas ganda:
+// - Production: file dijalankan sebagai ESM (`"type": "module"`).
+//   `import.meta.url` tersedia, ambil via `eval` supaya Babel tidak
+//   mencoba parse di build CJS untuk Jest.
+// - Test (Jest + babel-preset-env target current node): file di-compile
+//   ke CJS, `__dirname` sudah disediakan Node sebagai variabel global.
+//   Cabang `eval` tidak akan tereksekusi karena `__dirname !== undefined`.
+const __moduleDirname = (() => {
+  if (typeof __dirname !== "undefined") return __dirname;
+  // eslint-disable-next-line no-eval
+  return dirname(fileURLToPath(eval("import.meta.url")));
+})();
 
 const DEFAULT_POOL_SIZE = Number(process.env.PDF_SIGNING_THREAD_POOL_SIZE || 1);
 const DEFAULT_IDLE_TIMEOUT_MS = Number(process.env.PDF_SIGNING_THREAD_IDLE_TIMEOUT_MS || 10_000);
@@ -86,7 +96,7 @@ export class PdfSigningThreadPool extends EventEmitter {
     poolSize = DEFAULT_POOL_SIZE,
     idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
     jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS,
-    workerScript = resolve(__dirname, "pdfSigningThread.js"),
+    workerScript = resolve(__moduleDirname, "pdfSigningThread.js"),
   } = {}) {
     super();
     this.poolSize = Math.max(1, Number(poolSize) || 1);
