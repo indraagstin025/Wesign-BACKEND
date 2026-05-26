@@ -147,9 +147,22 @@ export class SignatureService {
           extras.idempotencyKey,
         );
         if (existing) {
+          // Strict scope check: type WAJIB "personal" dan documentId
+          // WAJIB cocok. Kalau existing job ternyata bertipe
+          // package/group_finalize atau merujuk dokumen lain, key
+          // sudah dipakai untuk request berbeda — throw 409.
+          if (
+            existing.type !== "personal" ||
+            String(existing.documentId || "") !== String(document.id || "")
+          ) {
+            throw CommonError.Conflict(
+              "Idempotency-Key sudah pernah dipakai untuk request yang berbeda. " +
+                "Gunakan key baru untuk submit ulang.",
+            );
+          }
           // Validasi fingerprint untuk mencegah key reuse silent untuk
-          // payload berbeda. enqueueJob (pada flow new) sudah punya
-          // validasi serupa, tapi shortcut path melewatinya.
+          // payload berbeda dengan target dokumen yang sama
+          // (mis. signature count berubah).
           const incomingFingerprint = this._buildPersonalFingerprintForRequest({
             document,
             documentVersionId,

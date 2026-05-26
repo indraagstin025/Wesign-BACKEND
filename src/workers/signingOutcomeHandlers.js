@@ -246,8 +246,12 @@ export class SigningOutcomeHandlers {
     // memunculkan accessCode baru di workerResult padahal DB sudah
     // menyimpan accessCode lama, frontend yang verify dari DB akan
     // menerima code yang tidak match dengan response submit.
+    //
+    // Reused path: gunakan stored accessCode (override) saja. Jangan
+    // fallback ke workerResult.accessCode — itu code retry baru yang
+    // belum pernah commit ke DB, sehingga akan menyesatkan frontend.
     const accessCode = reused
-      ? (accessCodeOverride || workerResult.accessCode || null)
+      ? (accessCodeOverride || null)
       : (workerResult.accessCode || null);
     return {
       publicUrl: version.url || workerResult.publicUrl,
@@ -417,10 +421,12 @@ export class SigningOutcomeHandlers {
 
   _buildGroupFinalizeResult({ workerResult, payload, version, job, accessCodeOverride = null }) {
     // Sama dengan personal: hash/url dari version row yang dipakai,
-    // bukan dari workerResult attempt sekarang.
+    // bukan dari workerResult attempt sekarang. accessCode di reuse
+    // path memakai stored value saja — tidak fallback ke workerResult
+    // agar frontend tidak menerima code retry yang tidak commit DB.
     const reused = workerResult.signedFileHash !== version.signedFileHash;
     const accessCode = reused
-      ? (accessCodeOverride || workerResult.accessCode || null)
+      ? (accessCodeOverride || null)
       : (workerResult.accessCode || null);
     return {
       publicUrl: version.url || workerResult.publicUrl,
@@ -585,6 +591,13 @@ export class SigningOutcomeHandlers {
                 `[outcome.package] gagal update package status pre-throw ${packageId}: ${psErr.message}`,
               );
             }
+            // Cache invalidation pre-throw juga: tail-of-loop tidak akan
+            // tercapai karena throw, jadi list cache harus dibersihkan
+            // di sini supaya UI lihat partial_failure tanpa nunggu TTL.
+            await invalidateAffectedCaches({
+              userId: job.userId,
+              isPackage: true,
+            });
           }
 
           const transientErr = new Error(

@@ -462,18 +462,24 @@ export class PackageUseCases {
         extras.idempotencyKey,
       );
       if (existing) {
-        // Shortcut hanya valid kalau target package sama. Fingerprint
-        // sengaja TIDAK dihitung ulang dari `pkg.documents` saat ini —
-        // kalau sebagian item sudah completed dari attempt sebelumnya,
-        // fingerprint baru akan filter mereka dan tidak match dengan
-        // fingerprint awal yang disimpan di job. Validasi target via
-        // packageId scope sudah cukup; key reuse silent untuk paket
-        // berbeda akan dideteksi via _assertSameFingerprint di
-        // repository (createOrReuseJob path).
-        if (existing.packageId && existing.packageId !== packageId) {
+        // Shortcut hanya valid kalau target benar-benar sama: type
+        // WAJIB "package" dan packageId WAJIB cocok. Kalau existing
+        // ternyata bertipe personal/group_finalize (yang packageId=null)
+        // atau packageId-nya berbeda, key sudah dipakai untuk request
+        // yang berbeda — throw 409 Conflict alih-alih return job salah.
+        //
+        // Fingerprint sengaja TIDAK dihitung ulang dari `pkg.documents`
+        // saat ini karena state package bisa berubah antar attempt
+        // (sebagian item sudah completed). Strict scope check di sini
+        // sudah cukup; cross-payload conflict untuk new job tetap
+        // di-catch via _assertSameFingerprint di createOrReuseJob.
+        if (
+          existing.type !== "package" ||
+          String(existing.packageId || "") !== String(packageId || "")
+        ) {
           throw CommonError.Conflict(
-            "Idempotency-Key sudah pernah dipakai untuk paket lain. " +
-              "Gunakan key baru untuk submit ulang.",
+            "Idempotency-Key sudah pernah dipakai untuk request yang berbeda. " +
+            "Gunakan key baru untuk submit ulang.",
           );
         }
 
