@@ -216,6 +216,40 @@ export class PrismaVersionRepository extends VersionRepository {
   }
 
   /**
+   * @description [Phase 4] Cari DocumentVersion berdasarkan `signedFileHash`.
+   *   Dipakai oleh `signingOutcomeHandlers` untuk idempotent guard saat
+   *   retry job: jika hash sudah pernah jadi version (DB commit sukses,
+   *   tapi `markCompleted` job-row gagal di run sebelumnya), reuse alih-alih
+   *   create baru (yang akan kena unique violation `signedFileHash`).
+   *
+   *   `signedFileHash` di schema sudah `@unique`, jadi findFirst aman.
+   *
+   * @param {string|null|undefined} signedFileHash
+   * @returns {Promise<{id: string, documentId: string, url: string, signedFileHash: string|null}|null>}
+   */
+  async findBySignedFileHash(signedFileHash) {
+    if (!signedFileHash) return null;
+    try {
+      return await this.prisma.documentVersion.findFirst({
+        where: { signedFileHash },
+        select: {
+          id: true,
+          documentId: true,
+          userId: true,
+          url: true,
+          signedFileHash: true,
+          auditTrailUrl: true,
+          createdAt: true,
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(
+        `Gagal mengambil versi by signedFileHash: ${err.message}`,
+      );
+    }
+  }
+
+  /**
    * [QP-6] Light variant untuk history view — hanya metadata per versi.
    * Dipakai oleh `getDocumentHistory`. User hanya butuh list versi (tanggal,
    * nomor, siapa upload). Tidak perlu fetch signatures/packages per versi.

@@ -708,6 +708,7 @@ Catatan:
 - Untuk group finalize, payload signing sudah berasal dari final signatures di backend, jadi key cukup berbasis group/document/mode.
 - Backend tetap harus menerima header `Idempotency-Key` atau `X-Idempotency-Key`.
 - Backend harus return job existing bila key sama dan user sama.
+- Backend Phase 4 wajib menolak submit final signing tanpa idempotency key. Repository tetap boleh menerima `null` untuk pemakaian internal/generic, tetapi endpoint bisnis final signing (`personal`, `package`, `group_finalize`) harus return `400 Bad Request` bila header key tidak ada.
 
 ---
 
@@ -1470,6 +1471,7 @@ Untuk package, tampilkan progress bila backend mengisi `progress`.
 | Todo | Personal signing enqueue job |
 | Todo | Group finalization enqueue job |
 | Todo | Package signing enqueue job |
+| Todo | Reject submit final signing tanpa `Idempotency-Key` / `X-Idempotency-Key` |
 | Todo | Pastikan idempotency key mencegah duplicate job |
 | Todo | Pastikan result job berisi metadata final |
 | Todo | Pasang feature flag `SIGNING_JOB_ENABLED` dan dual-path rollout |

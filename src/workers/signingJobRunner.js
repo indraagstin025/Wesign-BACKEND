@@ -22,8 +22,14 @@ import logger from "../utils/logger.js";
 import { initCache, closeCache } from "../lib/cache.js";
 import { applySoftDeleteExtension } from "../infrastructure/prisma/softDeleteMiddleware.js";
 import { PrismaSigningJobRepository } from "../repository/prisma/PrismaSigningJobRepository.js";
+import { PrismaVersionRepository } from "../repository/prisma/PrismaVersionRepository.js";
+import { PrismaDocumentRepository } from "../repository/prisma/PrismaDocumentRepository.js";
+import { PrismaSignatureRepository } from "../repository/prisma/PrismaSignatureRepository.js";
 import { PdfSigningThreadPool } from "./pdfSigningThreadPool.js";
 import { SigningJobProcessor } from "./signingJobProcessor.js";
+import { SigningOutcomeHandlers } from "./signingOutcomeHandlers.js";
+import { AuditService } from "../services/auditService.js";
+import { PrismaAuditLogRepository } from "../repository/prisma/PrismaAuditLogRepository.js";
 
 function resolveWorkerId() {
   const fromEnv = process.env.SIGNING_WORKER_ID && process.env.SIGNING_WORKER_ID.trim();
@@ -53,11 +59,28 @@ class SigningJobRunner {
     this.basePrisma = new PrismaClient();
     this.prisma = applySoftDeleteExtension(this.basePrisma);
     this.repo = new PrismaSigningJobRepository(this.prisma);
+
+    // Repository tambahan untuk outcome handlers (DB side-effect setelah
+    // PDF signing sukses): create DocumentVersion baru, update Document, dll.
+    this.versionRepository = new PrismaVersionRepository(this.prisma);
+    this.documentRepository = new PrismaDocumentRepository(this.prisma);
+    this.signatureRepository = new PrismaSignatureRepository(this.prisma);
+    this.auditRepository = new PrismaAuditLogRepository(this.prisma);
+    this.auditService = new AuditService(this.auditRepository);
+
+    this.outcomeHandlers = new SigningOutcomeHandlers({
+      versionRepository: this.versionRepository,
+      documentRepository: this.documentRepository,
+      signatureRepository: this.signatureRepository,
+      auditService: this.auditService,
+    });
+
     this.pool = new PdfSigningThreadPool({ poolSize: POOL_SIZE });
     this.processor = new SigningJobProcessor({
       signingJobRepository: this.repo,
       pdfSigningThreadPool: this.pool,
       workerId: this.workerId,
+      outcomeHandlers: this.outcomeHandlers,
     });
 
     this.activeCount = 0;

@@ -291,6 +291,14 @@ const notificationService = new NotificationService(userRepository);
 
 const pdfService = new PDFService(versionRepository, signatureRepository, fileStorage);
 
+// SigningJobService di-construct di awal supaya dapat di-inject ke service
+// bisnis (signatureService dll) untuk dual-path Phase 4. groupMemberRepository
+// dipakai untuk authorization (admin_group baca status job group_finalize).
+const signingJobService = new SigningJobService({
+  signingJobRepository,
+  groupMemberRepository,
+});
+
 const signatureService = new SignatureService({
   signatureRepository,
   documentRepository,
@@ -299,6 +307,7 @@ const signatureService = new SignatureService({
   auditService,
   userService,
   fileStorage,
+  signingJobService,
 });
 
 const signatureAssetService = new SignatureAssetService(signatureAssetRepository, fileStorage);
@@ -357,11 +366,6 @@ const verificationService = new VerificationService({
   PERSONAL: signatureRepository,
   GROUP: prismaGroupSignatureRepository,
   PACKAGE: packageRepository,
-});
-
-const signingJobService = new SigningJobService({
-  signingJobRepository,
-  groupMemberRepository,
 });
 
 

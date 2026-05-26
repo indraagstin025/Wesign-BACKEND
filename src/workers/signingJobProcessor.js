@@ -81,10 +81,13 @@ export class SigningJobProcessor {
    * @param {object} deps.signingJobRepository
    * @param {object} deps.pdfSigningThreadPool
    * @param {string} deps.workerId
+   * @param {object} [deps.outcomeHandlers] - SigningOutcomeHandlers instance.
+   *   Bila tidak disediakan, processor akan menyimpan workerResult apa adanya
+   *   (back-compat dengan Phase 3 yang belum punya domain outcome).
    * @param {object} [deps.config]
    * @param {number} [deps.config.heartbeatIntervalMs]
    */
-  constructor({ signingJobRepository, pdfSigningThreadPool, workerId, config = {} }) {
+  constructor({ signingJobRepository, pdfSigningThreadPool, workerId, outcomeHandlers = null, config = {} }) {
     if (!signingJobRepository) {
       throw new Error("SigningJobProcessor: signingJobRepository wajib disediakan.");
     }
@@ -97,6 +100,7 @@ export class SigningJobProcessor {
     this.repo = signingJobRepository;
     this.pool = pdfSigningThreadPool;
     this.workerId = workerId;
+    this.outcomeHandlers = outcomeHandlers;
     this.heartbeatIntervalMs = Math.max(
       5_000,
       Number(config.heartbeatIntervalMs) ||
@@ -207,11 +211,71 @@ export class SigningJobProcessor {
         return { outcome: "failed", errorCode: mapped.errorCode };
       }
 
-      // 4. Sukses signing. Tulis resultJson dan tandai completed.
+      // 4. Sukses signing. Jalankan outcome handler (DB side-effect:
+      //    DocumentVersion baru, update Document/Package, dll) lalu
+      //    tandai completed.
+      //
       //    Worker sudah upload signed PDF + audit trail dengan deterministic
-      //    storage key, jadi kalau markCompleted gagal (DB transient), kita
-      //    aman untuk requeue: retry akan overwrite file yang sama.
-      const resultJson = this._buildSuccessResult(job, workerResult, storageKeys);
+      //    storage key, jadi kalau outcome/markCompleted gagal (DB transient),
+      //    kita aman untuk requeue: retry akan overwrite file yang sama dan
+      //    outcome handler punya idempotent guard via signedFileHash.
+      let resultJson;
+      try {
+        if (this.outcomeHandlers) {
+          resultJson = await this.outcomeHandlers.handle(job, {
+            ...workerResult,
+            signedPdfKey: storageKeys.signedPdfKey,
+            auditTrailKey: storageKeys.auditTrailKey,
+          });
+        } else {
+          // Back-compat: kalau tidak ada outcome handler (Phase 3 path),
+          // simpan workerResult apa adanya seperti sebelumnya.
+          resultJson = this._buildSuccessResult(job, workerResult, storageKeys);
+        }
+      } catch (err) {
+        const mapped = mapWorkerError(err);
+        const attempt = (job.attemptCount || 0);
+        const reachedMax = attempt >= (job.maxAttempts || 3);
+
+        logger.error(
+          `[SigningJobProcessor] outcome handler gagal jobId=${job.id} type=${job.type} code=${mapped.errorCode} transient=${mapped.transient} attempt=${attempt}/${job.maxAttempts}`,
+        );
+
+        if (mapped.transient && !reachedMax) {
+          const requeued = await this.repo.requeueTransient({
+            jobId: job.id,
+            workerId: this.workerId,
+            errorCode: mapped.errorCode,
+            errorMessage: `outcome: ${mapped.errorMessage}`,
+          });
+          if (!requeued) {
+            logger.warn(
+              `[SigningJobProcessor] requeueTransient lost lock setelah outcome error jobId=${job.id}`,
+            );
+            return { outcome: "lost_lock", errorCode: mapped.errorCode };
+          }
+          return { outcome: "requeued", errorCode: mapped.errorCode };
+        }
+
+        const baseFailureResult = this._buildSuccessResult(job, workerResult, storageKeys);
+        const failed = await this.repo.markFailed({
+          jobId: job.id,
+          workerId: this.workerId,
+          errorCode: mapped.errorCode,
+          errorMessage: `outcome: ${mapped.errorMessage}`,
+          resultJson: {
+            ...baseFailureResult,
+            outcomeError: mapped.errorMessage,
+          },
+        });
+        if (!failed) {
+          logger.warn(
+            `[SigningJobProcessor] markFailed lost lock setelah outcome error jobId=${job.id}`,
+          );
+          return { outcome: "lost_lock", errorCode: mapped.errorCode };
+        }
+        return { outcome: "failed", errorCode: mapped.errorCode };
+      }
 
       try {
         const completed = await this.repo.markCompleted({
