@@ -121,7 +121,13 @@ export class SigningOutcomeHandlers {
     if (previousResult.versionId) {
       const existing = await this.versionRepository.findMetadataById(previousResult.versionId);
       if (existing) {
-        return this._buildPersonalResult({ workerResult, payload, version: existing });
+        const accessCode = await this._loadPersonalAccessCode(existing.documentId);
+        return this._buildPersonalResult({
+          workerResult,
+          payload,
+          version: existing,
+          accessCodeOverride: accessCode,
+        });
       }
     }
 
@@ -149,10 +155,12 @@ export class SigningOutcomeHandlers {
         logger.info(
           `[outcome.personal] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
         );
+        const accessCode = await this._loadPersonalAccessCode(finalVersion.documentId);
         return this._buildPersonalResult({
           workerResult,
           payload,
           version: finalVersion,
+          accessCodeOverride: accessCode,
         });
       }
     }
@@ -167,10 +175,12 @@ export class SigningOutcomeHandlers {
       logger.info(
         `[outcome.personal] reuse existing version by signedFileHash jobId=${job.id} versionId=${existingVersion.id}`,
       );
+      const accessCode = await this._loadPersonalAccessCode(existingVersion.documentId);
       return this._buildPersonalResult({
         workerResult,
         payload,
         version: existingVersion,
+        accessCodeOverride: accessCode,
       });
     }
 
@@ -224,7 +234,7 @@ export class SigningOutcomeHandlers {
     return this._buildPersonalResult({ workerResult, payload, version: newVersion });
   }
 
-  _buildPersonalResult({ workerResult, payload, version }) {
+  _buildPersonalResult({ workerResult, payload, version, accessCodeOverride = null }) {
     // Saat reuse versi existing (idempotent guard), hash/url di
     // result HARUS mengikuti versi tersimpan di DB — bukan dari
     // workerResult attempt sekarang. P12 timestamp membuat hash
@@ -232,9 +242,16 @@ export class SigningOutcomeHandlers {
     // versionId lama akan terlihat kontradiktif untuk frontend
     // yang download lalu verify.
     const reused = workerResult.signedFileHash !== version.signedFileHash;
+    // accessCode juga harus stabil per dokumen final: kalau retry
+    // memunculkan accessCode baru di workerResult padahal DB sudah
+    // menyimpan accessCode lama, frontend yang verify dari DB akan
+    // menerima code yang tidak match dengan response submit.
+    const accessCode = reused
+      ? (accessCodeOverride || workerResult.accessCode || null)
+      : (workerResult.accessCode || null);
     return {
       publicUrl: version.url || workerResult.publicUrl,
-      accessCode: workerResult.accessCode || null,
+      accessCode,
       signedFileHash: version.signedFileHash || workerResult.signedFileHash,
       auditTrailUrl: version.auditTrailUrl || workerResult.auditTrailUrl || null,
       signedPdfKey: workerResult.signedPdfKey || null,
@@ -244,6 +261,22 @@ export class SigningOutcomeHandlers {
       documentVersionId: payload.documentVersionId || null,
       reusedExistingVersion: reused,
     };
+  }
+
+  /**
+   * @private
+   * Best-effort lookup accessCode final dari signature DB.
+   * Dipakai saat reuse path untuk konsistensi dengan response submit
+   * sebelumnya. Kalau gagal, return null.
+   */
+  async _loadPersonalAccessCode(documentId) {
+    if (!this.signatureRepository?.findFinalAccessCodeByDocumentId) return null;
+    try {
+      return await this.signatureRepository.findFinalAccessCodeByDocumentId(documentId);
+    } catch (err) {
+      logger.warn(`[outcome.personal] gagal load accessCode untuk doc ${documentId}: ${err.message}`);
+      return null;
+    }
   }
 
   // ─── Group finalize / Package ────────────────────────────────────────
@@ -276,7 +309,14 @@ export class SigningOutcomeHandlers {
     if (previousResult.versionId) {
       const existing = await this.versionRepository.findMetadataById(previousResult.versionId);
       if (existing) {
-        return this._buildGroupFinalizeResult({ workerResult, payload, version: existing, job });
+        const accessCode = await this._loadGroupAccessCode(job.documentId);
+        return this._buildGroupFinalizeResult({
+          workerResult,
+          payload,
+          version: existing,
+          job,
+          accessCodeOverride: accessCode,
+        });
       }
     }
 
@@ -296,11 +336,13 @@ export class SigningOutcomeHandlers {
         logger.info(
           `[outcome.group_finalize] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
         );
+        const accessCode = await this._loadGroupAccessCode(job.documentId);
         return this._buildGroupFinalizeResult({
           workerResult,
           payload,
           version: finalVersion,
           job,
+          accessCodeOverride: accessCode,
         });
       }
     }
@@ -313,11 +355,13 @@ export class SigningOutcomeHandlers {
       logger.info(
         `[outcome.group_finalize] reuse existing version by signedFileHash jobId=${job.id} versionId=${existingVersion.id}`,
       );
+      const accessCode = await this._loadGroupAccessCode(job.documentId);
       return this._buildGroupFinalizeResult({
         workerResult,
         payload,
         version: existingVersion,
         job,
+        accessCodeOverride: accessCode,
       });
     }
 
@@ -371,13 +415,16 @@ export class SigningOutcomeHandlers {
     return this._buildGroupFinalizeResult({ workerResult, payload, version: newVersion, job });
   }
 
-  _buildGroupFinalizeResult({ workerResult, payload, version, job }) {
+  _buildGroupFinalizeResult({ workerResult, payload, version, job, accessCodeOverride = null }) {
     // Sama dengan personal: hash/url dari version row yang dipakai,
     // bukan dari workerResult attempt sekarang.
     const reused = workerResult.signedFileHash !== version.signedFileHash;
+    const accessCode = reused
+      ? (accessCodeOverride || workerResult.accessCode || null)
+      : (workerResult.accessCode || null);
     return {
       publicUrl: version.url || workerResult.publicUrl,
-      accessCode: workerResult.accessCode || null,
+      accessCode,
       signedFileHash: version.signedFileHash || workerResult.signedFileHash,
       auditTrailUrl: version.auditTrailUrl || workerResult.auditTrailUrl || null,
       signedPdfKey: workerResult.signedPdfKey || null,
@@ -388,6 +435,19 @@ export class SigningOutcomeHandlers {
       documentVersionId: payload.documentVersionId || null,
       reusedExistingVersion: reused,
     };
+  }
+
+  /**
+   * @private
+   */
+  async _loadGroupAccessCode(documentId) {
+    if (!this.groupSignatureRepository?.findFinalAccessCodeByDocumentId) return null;
+    try {
+      return await this.groupSignatureRepository.findFinalAccessCodeByDocumentId(documentId);
+    } catch (err) {
+      logger.warn(`[outcome.group_finalize] gagal load accessCode untuk doc ${documentId}: ${err.message}`);
+      return null;
+    }
   }
 
   // ─── Package ─────────────────────────────────────────────────────────
@@ -508,6 +568,25 @@ export class SigningOutcomeHandlers {
         // Sukses sebelumnya tetap tersimpan (Document.status=completed)
         // dan di retry akan di-skip via idempotent guard di awal loop.
         if (mapped.transient) {
+          // Update package status SEBELUM throw supaya UI tidak melihat
+          // package stuck di `draft`/`processing` ketika sebagian
+          // dokumen sudah completed. Status awal kita pasang
+          // `partial_failure` untuk merepresentasikan fakta sekarang;
+          // saat retry job sukses memproses sisa item, status akan
+          // di-update lagi ke `completed` di akhir loop.
+          if (success.length > 0 && this.packageRepository?.updatePackageStatus) {
+            try {
+              await this.packageRepository.updatePackageStatus(
+                packageId,
+                "partial_failure",
+              );
+            } catch (psErr) {
+              logger.warn(
+                `[outcome.package] gagal update package status pre-throw ${packageId}: ${psErr.message}`,
+              );
+            }
+          }
+
           const transientErr = new Error(
             `Item paket gagal transient: ${documentId} (${mapped.errorCode}): ${err.message}`,
           );

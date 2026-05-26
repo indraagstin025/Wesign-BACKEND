@@ -13,7 +13,6 @@ import { cacheAside, invalidatePattern } from "../../lib/cache.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
 import { logMemoryUsage } from "../../utils/memoryLogger.js";
 import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
-import { buildPayloadFingerprint } from "../../utils/idempotencyFingerprint.js";
 
 /**
  * [Redis P2-2] Cache key + TTL untuk paginated package list.
@@ -463,17 +462,20 @@ export class PackageUseCases {
         extras.idempotencyKey,
       );
       if (existing) {
-        // Validasi fingerprint untuk mencegah key reuse silent untuk
-        // payload berbeda. enqueueJob (yang akan dipanggil di flow
-        // baru) sudah punya validasi serupa, tapi shortcut ini
-        // melewatinya, jadi kita lakukan di sini juga.
-        const incomingFingerprint = this._buildPackageFingerprintForRequest({
-          pkg,
-          packageId,
-          signaturesPayload,
-          auditTrailMode,
-        });
-        this._assertFingerprintMatch(existing, incomingFingerprint);
+        // Shortcut hanya valid kalau target package sama. Fingerprint
+        // sengaja TIDAK dihitung ulang dari `pkg.documents` saat ini —
+        // kalau sebagian item sudah completed dari attempt sebelumnya,
+        // fingerprint baru akan filter mereka dan tidak match dengan
+        // fingerprint awal yang disimpan di job. Validasi target via
+        // packageId scope sudah cukup; key reuse silent untuk paket
+        // berbeda akan dideteksi via _assertSameFingerprint di
+        // repository (createOrReuseJob path).
+        if (existing.packageId && existing.packageId !== packageId) {
+          throw CommonError.Conflict(
+            "Idempotency-Key sudah pernah dipakai untuk paket lain. " +
+              "Gunakan key baru untuk submit ulang.",
+          );
+        }
 
         logMemoryUsage("package.sign.end.reused", {
           packageId,
@@ -547,45 +549,6 @@ export class PackageUseCases {
    */
   _shouldEnqueueJob() {
     return Boolean(this.signingJobService) && isSigningJobEnabled();
-  }
-
-  /**
-   * @private
-   * Build fingerprint untuk request package signing — disamakan dengan
-   * yang ada di service signing job supaya shortcut path konsisten.
-   */
-  _buildPackageFingerprintForRequest({ pkg, packageId, signaturesPayload, auditTrailMode }) {
-    const items = pkg.documents
-      .filter((packageDoc) => packageDoc.docVersion.document.status !== "completed")
-      .map((packageDoc) => {
-        const sigs = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
-        return {
-          packageDocumentId: packageDoc.id,
-          documentId: packageDoc.docVersion.document.id,
-          documentVersionId: packageDoc.docVersion.id,
-          signatures: sigs,
-        };
-      });
-    return buildPayloadFingerprint({
-      type: "package",
-      payload: { items, options: { auditTrailMode: auditTrailMode || "embedded" } },
-      scope: { packageId },
-    });
-  }
-
-  /**
-   * @private
-   * Konsisten dengan repository: kalau existing job punya fingerprint
-   * yang berbeda dari incoming, throw 409 Conflict alih-alih reuse.
-   */
-  _assertFingerprintMatch(existing, incomingFingerprint) {
-    if (!existing.payloadFingerprint || !incomingFingerprint) return;
-    if (existing.payloadFingerprint !== incomingFingerprint) {
-      throw CommonError.Conflict(
-        "Idempotency-Key sudah pernah dipakai untuk payload paket yang berbeda. " +
-          "Gunakan key baru untuk submit ulang.",
-      );
-    }
   }
 
   /**
@@ -698,8 +661,20 @@ export class PackageUseCases {
     }
 
     if (items.length === 0) {
-      // Semua dokumen sudah completed — sebelumnya sync path return sukses,
-      // di sini kita konsisten: return alreadySigned.
+      // Semua dokumen sudah completed (retry skenario). Pastikan
+      // package status di DB juga reflect "completed" — sebelumnya
+      // kita hanya return objek tetapi tidak menulis ke DB, sehingga
+      // package bisa stuck di `partial_failure` / `draft`.
+      try {
+        await this.packageRepository.updatePackageStatus(pkg.id, "completed");
+      } catch (psErr) {
+        console.warn(
+          `[PackageService] gagal update package status saat semua item sudah completed: ${psErr.message}`,
+        );
+      }
+      // Cache invalidation list paket karena status berubah.
+      await this._invalidatePkgsListCache(userId);
+
       return {
         packageId: pkg.id,
         status: "completed",
