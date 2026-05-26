@@ -12,6 +12,7 @@ import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.
 import { cacheAside, invalidatePattern } from "../../lib/cache.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
 import { logMemoryUsage } from "../../utils/memoryLogger.js";
+import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
 
 /**
  * [Redis P2-2] Cache key + TTL untuk paginated package list.
@@ -97,6 +98,7 @@ export class PackageUseCases {
     accessGuard = null,
     hasher = null,
     uploadConcurrency = null,
+    signingJobService = null,
   } = {}) {
     if (!packageRepository || !documentRepository || !versionRepository || !pdfService || !auditService) {
       throw CommonError.InternalServerError("PackageService: Semua Repository dan Service pendukung wajib diberikan.");
@@ -114,6 +116,7 @@ export class PackageUseCases {
     this.accessGuard = accessGuard || new DocumentAccessGuard();
     this.hasher = hasher || new Hasher();
     this.uploadConcurrency = resolveUploadConcurrency(uploadConcurrency);
+    this.signingJobService = signingJobService;
   }
 
   async _processDocumentUpload(userId, file) {
@@ -405,8 +408,24 @@ export class PackageUseCases {
 
   /**
    * Menandatangani seluruh dokumen dalam sebuah paket (Bulk Signing).
+   *
+   * Phase 4 dual-path:
+   *   - SIGNING_JOB_ENABLED=false: flow lama sync — burn PDF langsung di
+   *     request path.
+   *   - SIGNING_JOB_ENABLED=true: pre-create signature row per item lalu
+   *     enqueue SigningJob package; worker yang melakukan signing per item.
+   *
+   * @param {string} packageId
+   * @param {string} userId
+   * @param {Array<object>} signaturesPayload - Array { packageDocId, signatureImageUrl, ... }.
+   * @param {string} userIpAddress
+   * @param {object|null} [req]
+   * @param {string} [auditTrailMode]
+   * @param {object} [extras]
+   * @param {string|null} [extras.idempotencyKey]
+   * @param {string} [extras.signingMode] - "sync" | "job".
    */
-  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded") {
+  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded", extras = {}) {
     const signStartMemory = logMemoryUsage("package.sign.start", {
       packageId,
       userId,
@@ -446,6 +465,199 @@ export class PackageUseCases {
     const user = await this.userService.findById(userId);
     if (!user) throw CommonError.NotFound("User tidak ditemukan.");
 
+    // ── Phase 4 dual-path branching ───────────────────────────────────
+    const mode = extras.signingMode || (this._shouldEnqueueJob() ? "job" : "sync");
+    if (mode === "job") {
+      const jobResp = await this._enqueuePackageSigningJob({
+        pkg,
+        userId,
+        user,
+        signaturesPayload,
+        userIpAddress,
+        auditTrailMode,
+        idempotencyKey: extras.idempotencyKey || null,
+      });
+      logMemoryUsage("package.sign.end.enqueue", {
+        packageId,
+        userId,
+        jobId: jobResp.jobId,
+        itemCount: pkg.documents.length,
+      }, signStartMemory);
+      return jobResp;
+    }
+
+    // ── Sync legacy path ──────────────────────────────────────────────
+    return this._executePackageSigningSync({
+      pkg,
+      packageId,
+      userId,
+      user,
+      signaturesPayload,
+      userIpAddress,
+      auditTrailMode,
+      req,
+      signStartMemory,
+    });
+  }
+
+  /**
+   * @private
+   */
+  _shouldEnqueueJob() {
+    return Boolean(this.signingJobService) && isSigningJobEnabled();
+  }
+
+  /**
+   * @private
+   * Pre-create signature row per item lalu enqueue job.
+   *
+   * Pre-creation tetap sync (sama pola dengan sync path) supaya worker
+   * tidak perlu PackageRepository hanya untuk createPackageSignatures, dan
+   * idempotent retry (Idempotency-Key sama) tetap dapat job + signature
+   * row yang sama.
+   */
+  async _enqueuePackageSigningJob({
+    pkg,
+    userId,
+    user,
+    signaturesPayload,
+    userIpAddress,
+    auditTrailMode,
+    idempotencyKey,
+  }) {
+    if (!this.signingJobService) {
+      throw CommonError.InternalServerError(
+        "signingJobService tidak di-inject; tidak bisa enqueue package signing job.",
+      );
+    }
+    if (!idempotencyKey) {
+      throw CommonError.BadRequest(
+        "Header 'Idempotency-Key' wajib diisi untuk submit package signing.",
+      );
+    }
+
+    const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
+    const signedAt = new Date();
+    const items = [];
+
+    for (const packageDoc of pkg.documents) {
+      const originalDocId = packageDoc.docVersion.document.id;
+      const originalVersionId = packageDoc.docVersion.id;
+      const docTitle = packageDoc.docVersion.document.title;
+
+      // Skip dokumen yang sudah completed (retry case).
+      if (packageDoc.docVersion.document.status === "completed") {
+        continue;
+      }
+
+      const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
+      if (currentVersionCount >= versionLimit) {
+        throw DocumentError.RevisionLimitReached(`Batas revisi "${docTitle}" tercapai.`);
+      }
+
+      const signaturesForThisDoc = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
+      if (signaturesForThisDoc.length === 0) {
+        throw CommonError.BadRequest(`Konfigurasi tanda tangan tidak ditemukan untuk "${docTitle}".`);
+      }
+
+      const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
+        packageDocumentId: packageDoc.id,
+        signerId: userId,
+        signatureImageUrl: sig.signatureImageUrl,
+        pageNumber: sig.pageNumber,
+        positionX: sig.positionX,
+        positionY: sig.positionY,
+        width: sig.width,
+        height: sig.height,
+        method: sig.method || "canvas",
+        category: sig.category || "signing",
+        metadata: sig.metadata || undefined,
+        ipAddress: userIpAddress,
+      }));
+
+      const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
+      const firstSignatureId = createdSignatures[0].id;
+      const verificationUrl = buildVerificationUrl(firstSignatureId);
+      const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
+
+      const slimSignatures = signaturesForThisDoc.map((sig, index) => ({
+        id: createdSignatures[index].id,
+        signatureImageUrl: sig.signatureImageUrl,
+        pageNumber: sig.pageNumber,
+        positionX: sig.positionX,
+        positionY: sig.positionY,
+        width: sig.width,
+        height: sig.height,
+        method: sig.method || "canvas",
+        category: sig.category || "signing",
+        signerName: user.name,
+        signerEmail: user.email,
+        ipAddress: userIpAddress,
+        signedAt,
+        metadata: sig.metadata || null,
+      }));
+
+      items.push({
+        packageDocumentId: packageDoc.id,
+        documentId: originalDocId,
+        documentVersionId: originalVersionId,
+        firstSignatureId,
+        signatures: slimSignatures,
+        options: {
+          displayQrCode,
+          verificationUrl,
+          auditTrailMode: auditTrailMode || "embedded",
+        },
+      });
+    }
+
+    if (items.length === 0) {
+      // Semua dokumen sudah completed — sebelumnya sync path return sukses,
+      // di sini kita konsisten: return alreadySigned.
+      return {
+        packageId: pkg.id,
+        status: "completed",
+        success: pkg.documents.map((p) => p.docVersion.document.id),
+        failed: [],
+        alreadySigned: true,
+        mode: "sync",
+      };
+    }
+
+    const enqueueResult = await this.signingJobService.enqueueJob({
+      type: "package",
+      userId,
+      packageId: pkg.id,
+      idempotencyKey,
+      payloadJson: {
+        packageId: pkg.id,
+        items,
+      },
+    });
+
+    return {
+      jobId: enqueueResult.jobId,
+      status: enqueueResult.status,
+      reused: enqueueResult.reused,
+      mode: "job",
+    };
+  }
+
+  /**
+   * @private
+   * Sync legacy path (flow lama). Tidak diubah behaviour-nya.
+   */
+  async _executePackageSigningSync({
+    pkg,
+    packageId,
+    userId,
+    user,
+    signaturesPayload,
+    userIpAddress,
+    auditTrailMode,
+    req,
+    signStartMemory,
+  }) {
     const results = { success: [], failed: [] };
     const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
     const signedAt = new Date(); // Satu timestamp konsisten untuk seluruh paket
@@ -454,7 +666,6 @@ export class PackageUseCases {
     // memory peak stays around one active PDF instead of N parallel PDFs.
     for (const packageDoc of pkg.documents) {
       const originalDocId = packageDoc.docVersion.document.id;
-      const originalVersionId = packageDoc.docVersion.id;
       const docTitle = packageDoc.docVersion.document.title;
 
       try {
@@ -503,7 +714,7 @@ export class PackageUseCases {
     // [Redis P2-2] Status paket berubah → list cache stale (filter `status` affected).
     await this._invalidatePkgsListCache(userId);
 
-    const response = { packageId, status, ...results };
+    const response = { packageId, status, ...results, mode: "sync" };
     logMemoryUsage("package.sign.end", {
       packageId,
       userId,

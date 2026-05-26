@@ -361,6 +361,7 @@ const packageUseCases = new PackageUseCases({
   auditService,
   userService,
   fileStorage,
+  signingJobService,
 });
 
 const verificationService = new VerificationService({

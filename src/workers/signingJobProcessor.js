@@ -151,64 +151,70 @@ export class SigningJobProcessor {
       await this._safeUpdateProgress(job.id, PROGRESS_CLAIMED);
       await this._safeUpdateProgress(job.id, PROGRESS_BEFORE_RUN);
 
-      // 3. Jalankan worker thread dengan deterministic storage keys
-      //    supaya retry overwrite file yang sama (lihat buildStorageKeys).
+      // 3. Eksekusi PDF signing.
+      //    - Untuk personal / group_finalize: 1 panggilan pool.run, lalu
+      //      outcome handler mencatat side-effect DB.
+      //    - Untuk package: outcome handler yang mengatur loop per dokumen
+      //      memakai callback runWorker → pool.run sekali per item supaya
+      //      thread idle terminate antar dokumen dan memory tidak akumulasi.
       const payload = job.payloadJson || {};
-      const storageKeys = buildStorageKeys({ job, payload });
-      let workerResult;
+      const isPackage = job.type === "package";
+      const storageKeys = isPackage ? null : buildStorageKeys({ job, payload });
 
-      try {
-        workerResult = await this.pool.run(
-          {
-            documentVersionId: payload.documentVersionId,
-            signaturesToEmbed: payload.signatures || payload.signaturesToEmbed || [],
-            options: payload.options || {},
-            storageKeys,
-          },
-          { jobId: job.id },
-        );
-      } catch (err) {
-        // Job-level error: classify, decide transient vs permanent.
-        const mapped = mapWorkerError(err);
-        const attempt = (job.attemptCount || 0); // attemptCount sudah di-increment saat claim
-        const reachedMax = attempt >= (job.maxAttempts || 3);
+      let workerResult = null;
+      if (!isPackage) {
+        try {
+          workerResult = await this.pool.run(
+            {
+              documentVersionId: payload.documentVersionId,
+              signaturesToEmbed: payload.signatures || payload.signaturesToEmbed || [],
+              options: payload.options || {},
+              storageKeys,
+            },
+            { jobId: job.id },
+          );
+        } catch (err) {
+          // Job-level error: classify, decide transient vs permanent.
+          const mapped = mapWorkerError(err);
+          const attempt = (job.attemptCount || 0); // attemptCount sudah di-increment saat claim
+          const reachedMax = attempt >= (job.maxAttempts || 3);
 
-        logger.error(
-          `[SigningJobProcessor] job error jobId=${job.id} type=${job.type} code=${mapped.errorCode} transient=${mapped.transient} attempt=${attempt}/${job.maxAttempts}`,
-        );
+          logger.error(
+            `[SigningJobProcessor] job error jobId=${job.id} type=${job.type} code=${mapped.errorCode} transient=${mapped.transient} attempt=${attempt}/${job.maxAttempts}`,
+          );
 
-        if (mapped.transient && !reachedMax) {
-          // Transient → balik ke queued; job akan diclaim ulang.
-          const requeued = await this.repo.requeueTransient({
+          if (mapped.transient && !reachedMax) {
+            const requeued = await this.repo.requeueTransient({
+              jobId: job.id,
+              workerId: this.workerId,
+              errorCode: mapped.errorCode,
+              errorMessage: mapped.errorMessage,
+            });
+            if (!requeued) {
+              logger.warn(
+                `[SigningJobProcessor] requeueTransient lost lock jobId=${job.id} workerId=${this.workerId}`,
+              );
+              return { outcome: "lost_lock", errorCode: mapped.errorCode };
+            }
+            return { outcome: "requeued", errorCode: mapped.errorCode };
+          }
+
+          // Permanent atau attempt habis → mark failed.
+          const failed = await this.repo.markFailed({
             jobId: job.id,
             workerId: this.workerId,
             errorCode: mapped.errorCode,
             errorMessage: mapped.errorMessage,
+            resultJson: this._buildFailureSummary(payload, mapped),
           });
-          if (!requeued) {
+          if (!failed) {
             logger.warn(
-              `[SigningJobProcessor] requeueTransient lost lock jobId=${job.id} workerId=${this.workerId}`,
+              `[SigningJobProcessor] markFailed lost lock jobId=${job.id} workerId=${this.workerId}`,
             );
             return { outcome: "lost_lock", errorCode: mapped.errorCode };
           }
-          return { outcome: "requeued", errorCode: mapped.errorCode };
+          return { outcome: "failed", errorCode: mapped.errorCode };
         }
-
-        // Permanent atau attempt habis → mark failed.
-        const failed = await this.repo.markFailed({
-          jobId: job.id,
-          workerId: this.workerId,
-          errorCode: mapped.errorCode,
-          errorMessage: mapped.errorMessage,
-          resultJson: this._buildFailureSummary(payload, mapped),
-        });
-        if (!failed) {
-          logger.warn(
-            `[SigningJobProcessor] markFailed lost lock jobId=${job.id} workerId=${this.workerId}`,
-          );
-          return { outcome: "lost_lock", errorCode: mapped.errorCode };
-        }
-        return { outcome: "failed", errorCode: mapped.errorCode };
       }
 
       // 4. Sukses signing. Jalankan outcome handler (DB side-effect:
@@ -222,11 +228,21 @@ export class SigningJobProcessor {
       let resultJson;
       try {
         if (this.outcomeHandlers) {
-          resultJson = await this.outcomeHandlers.handle(job, {
-            ...workerResult,
-            signedPdfKey: storageKeys.signedPdfKey,
-            auditTrailKey: storageKeys.auditTrailKey,
-          });
+          // Untuk package, biarkan handler memanggil pool.run per item.
+          // Untuk personal/group, kita inject workerResult tunggal yang
+          // sudah jalan di atas.
+          const handlerWorkerResult = isPackage
+            ? null
+            : { ...workerResult, signedPdfKey: storageKeys.signedPdfKey, auditTrailKey: storageKeys.auditTrailKey };
+
+          const handlerExtras = isPackage
+            ? {
+                runWorker: (innerPayload, innerMeta) =>
+                  this.pool.run(innerPayload, innerMeta || { jobId: job.id }),
+              }
+            : undefined;
+
+          resultJson = await this.outcomeHandlers.handle(job, handlerWorkerResult, handlerExtras);
         } else {
           // Back-compat: kalau tidak ada outcome handler (Phase 3 path),
           // simpan workerResult apa adanya seperti sebelumnya.
@@ -257,7 +273,9 @@ export class SigningJobProcessor {
           return { outcome: "requeued", errorCode: mapped.errorCode };
         }
 
-        const baseFailureResult = this._buildSuccessResult(job, workerResult, storageKeys);
+        const baseFailureResult = isPackage
+          ? this._buildPackageFailureBase(job)
+          : this._buildSuccessResult(job, workerResult, storageKeys);
         const failed = await this.repo.markFailed({
           jobId: job.id,
           workerId: this.workerId,
@@ -266,6 +284,9 @@ export class SigningJobProcessor {
           resultJson: {
             ...baseFailureResult,
             outcomeError: mapped.errorMessage,
+            // Untuk package, simpan partial result kalau handler men-throw
+            // dengan packageResult attribute (PACKAGE_ALL_ITEMS_FAILED).
+            ...(err.packageResult ? { packageResult: err.packageResult } : {}),
           },
         });
         if (!failed) {
@@ -287,8 +308,9 @@ export class SigningJobProcessor {
           // Lock hilang sebelum kita sempat menyatakan sukses. PDF sudah
           // di-upload ke deterministic key — kalau worker lain melanjutkan,
           // mereka akan overwrite file yang sama, tetap idempotent.
+          const lockHint = storageKeys?.signedPdfKey || `package job ${job.id}`;
           logger.warn(
-            `[SigningJobProcessor] markCompleted lost lock jobId=${job.id} workerId=${this.workerId} (PDF tetap ter-upload ke ${storageKeys.signedPdfKey})`,
+            `[SigningJobProcessor] markCompleted lost lock jobId=${job.id} workerId=${this.workerId} (PDF tetap ter-upload ke ${lockHint})`,
           );
           return { outcome: "lost_lock" };
         }
@@ -405,6 +427,17 @@ export class SigningJobProcessor {
     }
 
     return base;
+  }
+
+  _buildPackageFailureBase(job) {
+    const payload = job.payloadJson || {};
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    return {
+      packageId: job.packageId || payload.packageId || null,
+      status: "failed",
+      success: [],
+      failed: items.map((it) => ({ documentId: it.documentId, error: "outcome handler error" })),
+    };
   }
 
   _buildFailureSummary(payload, mapped) {

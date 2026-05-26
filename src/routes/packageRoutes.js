@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
+import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
 import { uploadDocumentsArray } from "../middleware/uploadMiddleware.js";
 import { packageUploadRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
@@ -60,8 +61,10 @@ export const createPackageRoutes = (packageController) => {
    * @route   POST /api/packages/:packageId/sign
    * @desc    Menyelesaikan & menandatangani semua dokumen dalam paket.
    * @access  Private
+   *
+   * Phase 4: header `Idempotency-Key` (atau `X-Idempotency-Key`) wajib diisi.
    */
-  router.post("/:packageId/sign", authMiddleware, packageController.signPackage);
+  router.post("/:packageId/sign", authMiddleware, requireIdempotencyKey, packageController.signPackage);
 
   /**
    * @route   PUT /api/packages/:packageId

@@ -28,7 +28,8 @@ import logger from "../utils/logger.js";
  * @param {object} deps.documentRepository
  * @param {object} deps.signatureRepository - PrismaSignatureRepository (untuk personal accessCode update).
  * @param {object} [deps.groupSignatureRepository] - Untuk attach accessCode di group_finalize outcome.
- * @param {object} [deps.auditService]      - Optional; bila ada, log SIGN_DOCUMENT_PERSONAL/GROUP.
+ * @param {object} [deps.packageRepository]   - Untuk finalize package per item (Phase 4d).
+ * @param {object} [deps.auditService]      - Optional; bila ada, log SIGN_DOCUMENT_PERSONAL/GROUP/PACKAGE.
  */
 export class SigningOutcomeHandlers {
   constructor({
@@ -36,6 +37,7 @@ export class SigningOutcomeHandlers {
     documentRepository,
     signatureRepository,
     groupSignatureRepository = null,
+    packageRepository = null,
     auditService = null,
   }) {
     if (!versionRepository) throw CommonError.InternalServerError("versionRepository wajib.");
@@ -44,6 +46,7 @@ export class SigningOutcomeHandlers {
     this.documentRepository = documentRepository;
     this.signatureRepository = signatureRepository || null;
     this.groupSignatureRepository = groupSignatureRepository || null;
+    this.packageRepository = packageRepository || null;
     this.auditService = auditService;
   }
 
@@ -52,16 +55,20 @@ export class SigningOutcomeHandlers {
    *
    * @param {object} job - Job row hasil claim.
    * @param {object} workerResult - { publicUrl, accessCode, signedFileHash, auditTrailUrl }.
+   * @param {object} [extras]
+   * @param {(payload: object, meta: object) => Promise<object>} [extras.runWorker]
+   *   Diperlukan oleh handler `package` yang memanggil pool.run per dokumen.
+   *   Personal/group_finalize tidak memakainya.
    * @returns {Promise<object>} resultJson final yang akan disimpan job-row.
    */
-  async handle(job, workerResult) {
+  async handle(job, workerResult, extras = {}) {
     switch (job.type) {
       case "personal":
         return this._handlePersonal(job, workerResult);
       case "group_finalize":
         return this._handleGroupFinalize(job, workerResult);
       case "package":
-        return this._handlePackage(job, workerResult);
+        return this._handlePackage(job, extras);
       default:
         throw CommonError.BadRequest(`Tipe job tidak dikenal: ${job.type}`);
     }
@@ -288,10 +295,164 @@ export class SigningOutcomeHandlers {
 
   // ─── Package ─────────────────────────────────────────────────────────
 
-  async _handlePackage(_job, _workerResult) {
-    throw CommonError.BadRequest(
-      "Outcome handler untuk package belum diimplementasi (Phase 4d).",
-    );
+  /**
+   * Package signing outcome:
+   *   - Loop dokumen di payload.items secara sequential (memory-friendly).
+   *   - Per item:
+   *     * Idempotent skip kalau Document.status === "completed" (retry job).
+   *     * Build deterministic storage keys per item.
+   *     * Panggil runWorker(payload) → pool.run di processor.
+   *     * Sukses: finalizePackageItemDb (atomic create version + update package
+   *       doc + update document) + update accessCode signature.
+   *     * Gagal: append ke `failed` array, lanjut item berikutnya.
+   *   - Setelah loop: updatePackageStatus(packageId, "completed" | "partial_failure").
+   *   - Result shape sesuai design:
+   *       { packageId, status, success: [docIds], failed: [{ documentId, error }] }
+   */
+  async _handlePackage(job, extras = {}) {
+    if (!this.packageRepository) {
+      throw CommonError.InternalServerError(
+        "packageRepository belum di-inject di SigningOutcomeHandlers; package handler tidak bisa jalan.",
+      );
+    }
+    if (typeof extras.runWorker !== "function") {
+      throw CommonError.InternalServerError(
+        "extras.runWorker wajib disediakan untuk package outcome handler.",
+      );
+    }
+    const payload = job.payloadJson || {};
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    const packageId = job.packageId || payload.packageId;
+    if (!packageId) {
+      throw CommonError.BadRequest("job.packageId / payload.packageId wajib untuk package signing.");
+    }
+    if (items.length === 0) {
+      throw CommonError.BadRequest("payload.items kosong; tidak ada dokumen untuk diproses.");
+    }
+
+    const success = [];
+    const failed = [];
+    const itemResults = [];
+
+    for (const item of items) {
+      const documentId = item.documentId;
+      const documentVersionId = item.documentVersionId;
+      try {
+        // Idempotent skip: dokumen mungkin sudah completed dari run sebelumnya.
+        const docNow = await this.documentRepository.findByIdSimple(documentId);
+        if (docNow && docNow.status === "completed") {
+          success.push(documentId);
+          itemResults.push({ documentId, alreadySigned: true });
+          continue;
+        }
+
+        const storageKeys = {
+          signedPdfKey: `signed-documents/${job.userId}/jobs/${job.id}/${documentId}.pdf`,
+          auditTrailKey: `audit-trails/${job.userId}/jobs/${job.id}/${documentId}.pdf`,
+        };
+
+        // Run worker thread untuk satu item.
+        const itemResult = await extras.runWorker(
+          {
+            documentVersionId,
+            signaturesToEmbed: item.signatures || [],
+            options: item.options || {},
+            storageKeys,
+          },
+          { jobId: `${job.id}:${documentId}` },
+        );
+
+        // Atomic finalize per item (DocumentVersion + PackageDocument + Document).
+        await this.packageRepository.finalizePackageItemDb({
+          packageId,
+          documentId,
+          oldVersionId: documentVersionId,
+          newVersionData: {
+            userId: job.userId,
+            url: itemResult.publicUrl,
+            hash: itemResult.signedFileHash,
+            signedFileHash: itemResult.signedFileHash,
+            auditTrailUrl: itemResult.auditTrailUrl || null,
+          },
+          signedFileUrl: itemResult.publicUrl,
+        });
+
+        // Pasang accessCode ke first signature item (best-effort).
+        if (itemResult.accessCode && item.firstSignatureId && this.packageRepository.updateSignature) {
+          try {
+            await this.packageRepository.updateSignature(item.firstSignatureId, {
+              accessCode: itemResult.accessCode,
+            });
+          } catch (err) {
+            logger.warn(
+              `[outcome.package] gagal update accessCode signature ${item.firstSignatureId}: ${err.message}`,
+            );
+          }
+        }
+
+        success.push(documentId);
+        itemResults.push({
+          documentId,
+          publicUrl: itemResult.publicUrl,
+          signedFileHash: itemResult.signedFileHash,
+          accessCode: itemResult.accessCode || null,
+          auditTrailUrl: itemResult.auditTrailUrl || null,
+          signedPdfKey: storageKeys.signedPdfKey,
+          auditTrailKey: storageKeys.auditTrailKey,
+        });
+      } catch (err) {
+        logger.warn(
+          `[outcome.package] item gagal jobId=${job.id} documentId=${documentId}: ${err.message}`,
+        );
+        failed.push({ documentId, error: err.message });
+        itemResults.push({ documentId, error: err.message });
+        // Lanjut ke item berikutnya — partial failure semantics.
+      }
+    }
+
+    // Update status package.
+    const packageStatus = failed.length === 0 ? "completed" : "partial_failure";
+    try {
+      await this.packageRepository.updatePackageStatus(packageId, packageStatus);
+    } catch (err) {
+      logger.warn(
+        `[outcome.package] gagal update package status ${packageId}: ${err.message}`,
+      );
+    }
+
+    // Audit log (best-effort).
+    if (this.auditService?.log) {
+      try {
+        await this.auditService.log(
+          "SIGN_PACKAGE",
+          job.userId,
+          packageId,
+          `Bulk signing paket via SigningJob: ${success.length} sukses, ${failed.length} gagal.`,
+        );
+      } catch (err) {
+        logger.warn(`[outcome.package] audit log gagal: ${err.message}`);
+      }
+    }
+
+    // Hard fail kalau SEMUA item gagal — jangan tandai job completed.
+    // Processor akan classify error ini transient/permanent (umumnya
+    // permanent karena ini bisnis error, bukan transient infra).
+    if (success.length === 0 && failed.length > 0) {
+      const err = new Error(
+        `Semua item paket gagal di-sign: ${failed.map((f) => f.documentId).join(", ")}`,
+      );
+      err.code = "PACKAGE_ALL_ITEMS_FAILED";
+      err.packageResult = { packageId, status: packageStatus, success, failed };
+      throw err;
+    }
+
+    return {
+      packageId,
+      status: packageStatus,
+      success,
+      failed,
+      items: itemResults,
+    };
   }
 }
 

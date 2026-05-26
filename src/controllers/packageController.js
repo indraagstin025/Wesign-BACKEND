@@ -150,8 +150,23 @@ export const createPackageController = (packageService) => {
         signatures,
         userIpAddress,
         req,
-        auditTrailMode || "embedded"
+        auditTrailMode || "embedded",
+        { idempotencyKey: req.idempotencyKey || null },
       );
+
+      // Phase 4: kalau service return job mode, status 202 Accepted.
+      if (result?.mode === "job") {
+        return res.status(202).json({
+          status: "success",
+          message: "Permintaan tanda tangan paket diterima dan sedang diproses.",
+          data: {
+            jobId: result.jobId,
+            status: result.status,
+            reused: !!result.reused,
+            mode: "job",
+          },
+        });
+      }
 
       return sendSuccess(res, "Paket berhasil ditandatangani.", result);
     }),

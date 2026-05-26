@@ -26,6 +26,7 @@ import { PrismaVersionRepository } from "../repository/prisma/PrismaVersionRepos
 import { PrismaDocumentRepository } from "../repository/prisma/PrismaDocumentRepository.js";
 import { PrismaSignatureRepository } from "../repository/prisma/PrismaSignatureRepository.js";
 import { PrismaGroupSignatureRepository } from "../repository/prisma/PrismaGroupSignatureRepository.js";
+import { PrismaPackageRepository } from "../repository/prisma/PrismaPackageRepository.js";
 import { PdfSigningThreadPool } from "./pdfSigningThreadPool.js";
 import { SigningJobProcessor } from "./signingJobProcessor.js";
 import { SigningOutcomeHandlers } from "./signingOutcomeHandlers.js";
@@ -67,6 +68,7 @@ class SigningJobRunner {
     this.documentRepository = new PrismaDocumentRepository(this.prisma);
     this.signatureRepository = new PrismaSignatureRepository(this.prisma);
     this.groupSignatureRepository = new PrismaGroupSignatureRepository(this.prisma);
+    this.packageRepository = new PrismaPackageRepository(this.prisma);
     this.auditRepository = new PrismaAuditLogRepository(this.prisma);
     this.auditService = new AuditService(this.auditRepository);
 
@@ -75,6 +77,7 @@ class SigningJobRunner {
       documentRepository: this.documentRepository,
       signatureRepository: this.signatureRepository,
       groupSignatureRepository: this.groupSignatureRepository,
+      packageRepository: this.packageRepository,
       auditService: this.auditService,
     });
 
