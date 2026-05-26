@@ -225,16 +225,24 @@ export class SigningOutcomeHandlers {
   }
 
   _buildPersonalResult({ workerResult, payload, version }) {
+    // Saat reuse versi existing (idempotent guard), hash/url di
+    // result HARUS mengikuti versi tersimpan di DB — bukan dari
+    // workerResult attempt sekarang. P12 timestamp membuat hash
+    // berbeda antar attempt; result yang menyajikan hash baru +
+    // versionId lama akan terlihat kontradiktif untuk frontend
+    // yang download lalu verify.
+    const reused = workerResult.signedFileHash !== version.signedFileHash;
     return {
-      publicUrl: workerResult.publicUrl,
+      publicUrl: version.url || workerResult.publicUrl,
       accessCode: workerResult.accessCode || null,
-      signedFileHash: workerResult.signedFileHash,
-      auditTrailUrl: workerResult.auditTrailUrl || null,
+      signedFileHash: version.signedFileHash || workerResult.signedFileHash,
+      auditTrailUrl: version.auditTrailUrl || workerResult.auditTrailUrl || null,
       signedPdfKey: workerResult.signedPdfKey || null,
       auditTrailKey: workerResult.auditTrailKey || null,
       documentId: version.documentId,
       versionId: version.id,
       documentVersionId: payload.documentVersionId || null,
+      reusedExistingVersion: reused,
     };
   }
 
@@ -364,17 +372,21 @@ export class SigningOutcomeHandlers {
   }
 
   _buildGroupFinalizeResult({ workerResult, payload, version, job }) {
+    // Sama dengan personal: hash/url dari version row yang dipakai,
+    // bukan dari workerResult attempt sekarang.
+    const reused = workerResult.signedFileHash !== version.signedFileHash;
     return {
-      publicUrl: workerResult.publicUrl,
+      publicUrl: version.url || workerResult.publicUrl,
       accessCode: workerResult.accessCode || null,
-      signedFileHash: workerResult.signedFileHash,
-      auditTrailUrl: workerResult.auditTrailUrl || null,
+      signedFileHash: version.signedFileHash || workerResult.signedFileHash,
+      auditTrailUrl: version.auditTrailUrl || workerResult.auditTrailUrl || null,
       signedPdfKey: workerResult.signedPdfKey || null,
       auditTrailKey: workerResult.auditTrailKey || null,
       documentId: job.documentId,
       groupId: job.groupId,
       versionId: version.id,
       documentVersionId: payload.documentVersionId || null,
+      reusedExistingVersion: reused,
     };
   }
 

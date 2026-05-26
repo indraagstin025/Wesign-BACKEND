@@ -1,46 +1,42 @@
 // File: middleware/requireIdempotencyKey.js
 //
 // Per Phase 4 design doc: endpoint bisnis final signing
-// (personal/package/group_finalize) WAJIB menyertakan header Idempotency-Key
-// (atau X-Idempotency-Key). Repository tetap menerima `null` untuk pemakaian
-// internal/generic, tetapi controller harus return 400 bila header tidak
-// hadir.
+// (personal/package/group_finalize) WAJIB menyertakan header
+// Idempotency-Key (atau X-Idempotency-Key) ketika job mode aktif.
 //
-// Pemakaian:
+// Middleware ini mendukung dua mode:
+//   - Strict (default export): selalu wajibkan header. Cocok untuk
+//     endpoint baru yang memang job-only.
+//   - Conditional (factory `requireIdempotencyKeyWhen(predicate)`):
+//     header hanya diwajibkan saat predicate(req) === true. Saat
+//     SIGNING_JOB_ENABLED=false, predicate balik false sehingga client
+//     lama yang belum kirim header tetap bisa pakai sync flow tanpa
+//     400. Header tetap di-parse jika ada.
 //
-//   import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
-//
-//   router.post(
-//     "/personal",
-//     authMiddleware,
-//     requireIdempotencyKey,
-//     signatureController.addPersonalSignature
-//   );
-//
-// Format yang diterima:
-//   - Idempotency-Key: <key>
-//   - X-Idempotency-Key: <key>
-// Validasi ringan: panjang max 200 char, hanya ASCII printable (cegah header
-// rusak / injection ke storage backend).
+// Validasi ringan: panjang max 200 char, hanya ASCII printable (cegah
+// header rusak / injection ke storage backend). Hasil simpan ke
+// `req.idempotencyKey` agar controller tidak perlu re-parse.
 
 import CommonError from "../errors/CommonError.js";
+import { isSigningJobEnabled } from "../config/signingJobConfig.js";
 
 const MAX_KEY_LENGTH = 200;
 const PRINTABLE_ASCII_RE = /^[\x21-\x7e]+$/;
 
 /**
- * Express middleware. Throws 400 ketika header idempotency tidak ada atau
- * formatnya tidak valid; lolos jika ada.
+ * Parse header tanpa melempar error. Return string atau null.
  */
-const requireIdempotencyKey = (req, _res, next) => {
+function readKey(req) {
   const raw = req.get?.("Idempotency-Key") || req.get?.("X-Idempotency-Key");
-  const key = typeof raw === "string" ? raw.trim() : "";
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed || null;
+}
 
-  if (!key) {
-    throw CommonError.BadRequest(
-      "Header 'Idempotency-Key' wajib diisi untuk submit final signing.",
-    );
-  }
+/**
+ * Validasi format key dan throw 400 kalau tidak valid.
+ */
+function assertKeyFormat(key) {
   if (key.length > MAX_KEY_LENGTH) {
     throw CommonError.BadRequest(
       `Idempotency-Key maksimal ${MAX_KEY_LENGTH} karakter.`,
@@ -51,10 +47,38 @@ const requireIdempotencyKey = (req, _res, next) => {
       "Idempotency-Key hanya boleh berisi karakter ASCII printable (tanpa spasi).",
     );
   }
+}
 
-  // Simpan agar controller tidak perlu re-parse.
-  req.idempotencyKey = key;
-  next();
-};
+/**
+ * Conditional middleware factory.
+ *
+ * @param {(req: import('express').Request) => boolean} predicate
+ *   Saat predicate balik true, header WAJIB ada. Saat false, header
+ *   opsional (tetap di-parse + di-validasi format jika ada).
+ */
+export function requireIdempotencyKeyWhen(predicate) {
+  return (req, _res, next) => {
+    const key = readKey(req);
+    if (key) {
+      assertKeyFormat(key);
+      req.idempotencyKey = key;
+    } else if (predicate?.(req)) {
+      throw CommonError.BadRequest(
+        "Header 'Idempotency-Key' wajib diisi untuk submit final signing.",
+      );
+    }
+    next();
+  };
+}
 
-export default requireIdempotencyKey;
+/**
+ * Middleware default untuk Phase 4 final signing endpoints
+ * (personal/package/group_finalize). Wajib mengisi header HANYA bila
+ * SIGNING_JOB_ENABLED=true. Sync legacy flow tetap menerima request
+ * tanpa header dan parse opsional saat header ada.
+ */
+const requireIdempotencyKeyForSigningJob = requireIdempotencyKeyWhen(() =>
+  isSigningJobEnabled(),
+);
+
+export default requireIdempotencyKeyForSigningJob;

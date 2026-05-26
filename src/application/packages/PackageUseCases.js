@@ -13,6 +13,7 @@ import { cacheAside, invalidatePattern } from "../../lib/cache.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
 import { logMemoryUsage } from "../../utils/memoryLogger.js";
 import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
+import { buildPayloadFingerprint } from "../../utils/idempotencyFingerprint.js";
 
 /**
  * [Redis P2-2] Cache key + TTL untuk paginated package list.
@@ -446,7 +447,50 @@ export class PackageUseCases {
       };
     }
 
-    // Izinkan retry jika status partial_failure — cleanup signatures lama dulu
+    // ── Phase 4 dual-path: idempotent shortcut FIRST ─────────────────
+    //
+    // Lookup job existing harus SEBELUM partial_failure cleanup, supaya
+    // replay request idempotent (key sama) tidak menghapus signature
+    // row dari attempt sebelumnya yang masih dipakai job worker yang
+    // sedang processing.
+    const wantsJob = extras.signingMode
+      ? extras.signingMode === "job"
+      : this._shouldEnqueueJob();
+
+    if (wantsJob && extras.idempotencyKey && this.signingJobService?.findByIdempotencyKey) {
+      const existing = await this.signingJobService.findByIdempotencyKey(
+        userId,
+        extras.idempotencyKey,
+      );
+      if (existing) {
+        // Validasi fingerprint untuk mencegah key reuse silent untuk
+        // payload berbeda. enqueueJob (yang akan dipanggil di flow
+        // baru) sudah punya validasi serupa, tapi shortcut ini
+        // melewatinya, jadi kita lakukan di sini juga.
+        const incomingFingerprint = this._buildPackageFingerprintForRequest({
+          pkg,
+          packageId,
+          signaturesPayload,
+          auditTrailMode,
+        });
+        this._assertFingerprintMatch(existing, incomingFingerprint);
+
+        logMemoryUsage("package.sign.end.reused", {
+          packageId,
+          userId,
+          jobId: existing.id,
+        }, signStartMemory);
+        return {
+          jobId: existing.id,
+          status: existing.status,
+          reused: true,
+          mode: "job",
+        };
+      }
+    }
+
+    // Izinkan retry jika status partial_failure — cleanup signatures lama dulu.
+    // Dijalankan SETELAH idempotent shortcut, sehingga replay tidak mengubah state.
     if (pkg.status === "partial_failure") {
       console.log("[PackageService] Retry signing — cleaning up old signatures from failed attempt...");
       for (const packageDoc of pkg.documents) {
@@ -464,34 +508,6 @@ export class PackageUseCases {
 
     const user = await this.userService.findById(userId);
     if (!user) throw CommonError.NotFound("User tidak ditemukan.");
-
-    // ── Phase 4 dual-path branching ───────────────────────────────────
-    const wantsJob = extras.signingMode
-      ? extras.signingMode === "job"
-      : this._shouldEnqueueJob();
-
-    if (wantsJob && extras.idempotencyKey && this.signingJobService?.findByIdempotencyKey) {
-      // Idempotent shortcut: return job existing tanpa membuat
-      // PackageSignature row baru. Mencegah duplikasi signature pada
-      // submit ulang (double-click, network retry).
-      const existing = await this.signingJobService.findByIdempotencyKey(
-        userId,
-        extras.idempotencyKey,
-      );
-      if (existing) {
-        logMemoryUsage("package.sign.end.reused", {
-          packageId,
-          userId,
-          jobId: existing.id,
-        }, signStartMemory);
-        return {
-          jobId: existing.id,
-          status: existing.status,
-          reused: true,
-          mode: "job",
-        };
-      }
-    }
 
     if (wantsJob) {
       const jobResp = await this._enqueuePackageSigningJob({
@@ -535,6 +551,45 @@ export class PackageUseCases {
 
   /**
    * @private
+   * Build fingerprint untuk request package signing — disamakan dengan
+   * yang ada di service signing job supaya shortcut path konsisten.
+   */
+  _buildPackageFingerprintForRequest({ pkg, packageId, signaturesPayload, auditTrailMode }) {
+    const items = pkg.documents
+      .filter((packageDoc) => packageDoc.docVersion.document.status !== "completed")
+      .map((packageDoc) => {
+        const sigs = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
+        return {
+          packageDocumentId: packageDoc.id,
+          documentId: packageDoc.docVersion.document.id,
+          documentVersionId: packageDoc.docVersion.id,
+          signatures: sigs,
+        };
+      });
+    return buildPayloadFingerprint({
+      type: "package",
+      payload: { items, options: { auditTrailMode: auditTrailMode || "embedded" } },
+      scope: { packageId },
+    });
+  }
+
+  /**
+   * @private
+   * Konsisten dengan repository: kalau existing job punya fingerprint
+   * yang berbeda dari incoming, throw 409 Conflict alih-alih reuse.
+   */
+  _assertFingerprintMatch(existing, incomingFingerprint) {
+    if (!existing.payloadFingerprint || !incomingFingerprint) return;
+    if (existing.payloadFingerprint !== incomingFingerprint) {
+      throw CommonError.Conflict(
+        "Idempotency-Key sudah pernah dipakai untuk payload paket yang berbeda. " +
+          "Gunakan key baru untuk submit ulang.",
+      );
+    }
+  }
+
+  /**
+   * @private
    * Pre-create signature row per item lalu enqueue job.
    *
    * Pre-creation tetap sync (sama pola dengan sync path) supaya worker
@@ -565,6 +620,7 @@ export class PackageUseCases {
     const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
     const signedAt = new Date();
     const items = [];
+    const allCreatedSignatureIds = [];
 
     for (const packageDoc of pkg.documents) {
       const originalDocId = packageDoc.docVersion.document.id;
@@ -602,6 +658,10 @@ export class PackageUseCases {
       }));
 
       const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
+      // Track ids per item supaya bisa cleanup kalau enqueue ternyata
+      // reused (race lose) di akhir.
+      const createdSignatureIds = createdSignatures.map((s) => s.id);
+      allCreatedSignatureIds.push(...createdSignatureIds);
       const firstSignatureId = createdSignatures[0].id;
       const verificationUrl = buildVerificationUrl(firstSignatureId);
       const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
@@ -660,6 +720,20 @@ export class PackageUseCases {
         items,
       },
     });
+
+    // Race protection: kalau enqueue mengembalikan reused=true berarti
+    // ada job lain dengan key sama yang sudah dibuat (misalnya request
+    // paralel yang barusan menang race). Signature row yang baru kita
+    // buat tidak dipakai job manapun → cleanup supaya tidak ada orphan.
+    if (enqueueResult.reused && allCreatedSignatureIds.length > 0) {
+      try {
+        await this.packageRepository.deleteSignaturesByIds(allCreatedSignatureIds);
+      } catch (cleanupErr) {
+        console.warn(
+          `[PackageService] cleanup PackageSignature orphan setelah race lose gagal: ${cleanupErr.message}`,
+        );
+      }
+    }
 
     return {
       jobId: enqueueResult.jobId,

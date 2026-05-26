@@ -99,22 +99,30 @@ export class PrismaPackageRepository extends PackageRepository {
         });
 
         // Step 3: Update PackageDocument → versionId baru.
-        // Prefer update by PK supaya kalau ada job paralel yang sudah
-        // mengganti row lain dengan oldVersionId sama, kita tidak ikut
-        // overwrite punya mereka. Caller wajib pass packageDocumentId.
+        // PK update path: untuk safety pakai updateMany(id+packageId+
+        // oldVersionId) agar walaupun caller pass packageDocumentId, kita
+        // tetap menolak update kalau row tersebut punya parent package
+        // berbeda atau sudah dimigrasi job paralel ke versionId lain.
         if (packageDocumentId) {
-          try {
-            await tx.packageDocument.update({
-              where: { id: packageDocumentId },
-              data: { docVersionId: newVersion.id },
-            });
-          } catch (err) {
-            if (err.code === "P2025") {
-              throw CommonError.NotFound(
-                `PackageDocument ${packageDocumentId} tidak ditemukan saat finalize.`,
-              );
-            }
-            throw err;
+          const result = await tx.packageDocument.updateMany({
+            where: {
+              id: packageDocumentId,
+              packageId,
+              docVersionId: oldVersionId,
+            },
+            data: { docVersionId: newVersion.id },
+          });
+          if (result.count === 0) {
+            throw CommonError.Conflict(
+              `PackageDocument ${packageDocumentId} tidak match (packageId/oldVersionId mismatch atau sudah ter-finalize).`,
+            );
+          }
+          if (result.count > 1) {
+            // PK unik — count > 1 tidak mungkin terjadi di Postgres,
+            // tapi tetap di-guard untuk konsistensi.
+            throw CommonError.Conflict(
+              `Multiple PackageDocument ter-update (count=${result.count}) untuk PK ${packageDocumentId}.`,
+            );
           }
         } else {
           // Legacy fallback (sync flow lama): update by oldVersionId,

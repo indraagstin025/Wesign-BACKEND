@@ -8,6 +8,7 @@ import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
 import { AuditTrailUploader } from "../infrastructure/pdf/AuditTrailUploader.js";
 import { metrics } from "../lib/networkReliabilityMetrics.js";
 import { isSigningJobEnabled } from "../config/signingJobConfig.js";
+import { buildPayloadFingerprint } from "../utils/idempotencyFingerprint.js";
 
 /**
  * @file signatureService.js
@@ -146,6 +147,16 @@ export class SignatureService {
           extras.idempotencyKey,
         );
         if (existing) {
+          // Validasi fingerprint untuk mencegah key reuse silent untuk
+          // payload berbeda. enqueueJob (pada flow new) sudah punya
+          // validasi serupa, tapi shortcut path melewatinya.
+          const incomingFingerprint = this._buildPersonalFingerprintForRequest({
+            document,
+            documentVersionId,
+            signatures,
+            options,
+          });
+          this._assertFingerprintMatch(existing, incomingFingerprint);
           return {
             jobId: existing.id,
             status: existing.status,
@@ -189,7 +200,7 @@ export class SignatureService {
     }));
 
     if (wantsJob) {
-      return this._enqueuePersonalSigningJob({
+      const jobResp = await this._enqueuePersonalSigningJob({
         userId,
         document,
         documentVersion,
@@ -199,6 +210,24 @@ export class SignatureService {
         options,
         idempotencyKey: extras.idempotencyKey || null,
       });
+
+      // Race protection: dua paralel request dengan key sama bisa
+      // sama-sama lolos lookup di atas, lalu salah satu masuk
+      // enqueueJob dan enqueueJob mengembalikan reused=true untuk yang
+      // kalah race. Untuk request kalah race, signature row yang baru
+      // saja kita buat tidak dipakai oleh job manapun → cleanup
+      // supaya tidak ada orphan rows di DB.
+      if (jobResp.reused) {
+        try {
+          const createdIds = createdSignatures.map((s) => s.id);
+          await this.signatureRepository.deleteManyByIds(createdIds);
+        } catch (cleanupErr) {
+          console.warn(
+            `[signatureService] cleanup signature orphan setelah race lose gagal: ${cleanupErr.message}`,
+          );
+        }
+      }
+      return jobResp;
     }
 
     // ── Sync path (legacy) ────────────────────────────────────────────
@@ -221,6 +250,39 @@ export class SignatureService {
    */
   _shouldEnqueueJob() {
     return Boolean(this.signingJobService) && isSigningJobEnabled();
+  }
+
+  /**
+   * @private
+   * Build payload fingerprint untuk request personal signing — disamakan
+   * dengan yang ada di service signing job supaya shortcut path
+   * konsisten dengan repository lookup.
+   */
+  _buildPersonalFingerprintForRequest({ document, documentVersionId, signatures, options }) {
+    return buildPayloadFingerprint({
+      type: "personal",
+      payload: {
+        documentVersionId,
+        signatures: Array.isArray(signatures) ? signatures : [],
+        options: { auditTrailMode: options?.auditTrailMode || "embedded" },
+      },
+      scope: { documentId: document?.id || null },
+    });
+  }
+
+  /**
+   * @private
+   * Konsisten dengan repository: kalau existing job punya fingerprint
+   * yang berbeda dari incoming, throw 409 alih-alih reuse silent.
+   */
+  _assertFingerprintMatch(existing, incomingFingerprint) {
+    if (!existing.payloadFingerprint || !incomingFingerprint) return;
+    if (existing.payloadFingerprint !== incomingFingerprint) {
+      throw CommonError.Conflict(
+        "Idempotency-Key sudah pernah dipakai untuk payload yang berbeda. " +
+          "Gunakan key baru untuk submit ulang.",
+      );
+    }
   }
 
   /**

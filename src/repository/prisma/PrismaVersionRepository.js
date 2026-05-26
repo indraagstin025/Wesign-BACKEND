@@ -203,6 +203,7 @@ export class PrismaVersionRepository extends VersionRepository {
           url: true,
           hash: true,
           signedFileHash: true,
+          auditTrailUrl: true,
           createdAt: true,
         },
       });
