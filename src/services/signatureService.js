@@ -130,6 +130,32 @@ export class SignatureService {
       throw SignatureError.BadRequest(`Batas revisi dokumen tercapai (${versionLimit}).`);
     }
 
+    // ── Phase 4: dual-path branching ──────────────────────────────────
+    const wantsJob = extras.signingMode
+      ? extras.signingMode === "job"
+      : this._shouldEnqueueJob();
+
+    if (wantsJob) {
+      // Idempotent shortcut: kalau Idempotency-Key sudah dipakai, return
+      // job existing tanpa membuat signature row baru. Mencegah double
+      // signature row pada submit ulang yang umum (double-click,
+      // network retry, dll).
+      if (extras.idempotencyKey && this.signingJobService?.findByIdempotencyKey) {
+        const existing = await this.signingJobService.findByIdempotencyKey(
+          userId,
+          extras.idempotencyKey,
+        );
+        if (existing) {
+          return {
+            jobId: existing.id,
+            status: existing.status,
+            reused: true,
+            mode: "job",
+          };
+        }
+      }
+    }
+
     // [SP-1] Batch create signatures — 1 round-trip instead of N
     const signatureDataArray = signatures.map((sig) => ({
       documentVersionId,
@@ -162,10 +188,7 @@ export class SignatureService {
       signedAt: new Date(),
     }));
 
-    // ── Phase 4: dual-path branching ──────────────────────────────────
-    const signingMode = extras.signingMode || (this._shouldEnqueueJob() ? "job" : "sync");
-
-    if (signingMode === "job") {
+    if (wantsJob) {
       return this._enqueuePersonalSigningJob({
         userId,
         document,

@@ -396,11 +396,12 @@ model SigningJob {
   groupId    Int?    @map("group_id")
   packageId  String? @map("package_id") @db.Uuid
 
-  idempotencyKey String? @map("idempotency_key")
-  payloadJson    Json    @map("payload_json")
-  resultJson     Json?   @map("result_json")
-  errorMessage   String? @map("error_message")
-  errorCode      String? @map("error_code")
+  idempotencyKey     String? @map("idempotency_key")
+  payloadFingerprint String? @map("payload_fingerprint")
+  payloadJson        Json    @map("payload_json")
+  resultJson         Json?   @map("result_json")
+  errorMessage       String? @map("error_message")
+  errorCode          String? @map("error_code")
 
   progress     Int @default(0)
   attemptCount Int @default(0) @map("attempt_count")

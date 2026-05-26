@@ -456,7 +456,7 @@ export class PackageUseCases {
           const existingSigs = packageDoc.signatures || [];
           if (existingSigs.length > 0) {
             const sigIds = existingSigs.map(s => s.id);
-            await this.packageRepository.deleteSignaturesByIds(sigIds).catch(() => {});
+            await this.packageRepository.deleteSignaturesByIds(sigIds).catch(() => { });
           }
         }
       }
@@ -466,8 +466,34 @@ export class PackageUseCases {
     if (!user) throw CommonError.NotFound("User tidak ditemukan.");
 
     // ── Phase 4 dual-path branching ───────────────────────────────────
-    const mode = extras.signingMode || (this._shouldEnqueueJob() ? "job" : "sync");
-    if (mode === "job") {
+    const wantsJob = extras.signingMode
+      ? extras.signingMode === "job"
+      : this._shouldEnqueueJob();
+
+    if (wantsJob && extras.idempotencyKey && this.signingJobService?.findByIdempotencyKey) {
+      // Idempotent shortcut: return job existing tanpa membuat
+      // PackageSignature row baru. Mencegah duplikasi signature pada
+      // submit ulang (double-click, network retry).
+      const existing = await this.signingJobService.findByIdempotencyKey(
+        userId,
+        extras.idempotencyKey,
+      );
+      if (existing) {
+        logMemoryUsage("package.sign.end.reused", {
+          packageId,
+          userId,
+          jobId: existing.id,
+        }, signStartMemory);
+        return {
+          jobId: existing.id,
+          status: existing.status,
+          reused: true,
+          mode: "job",
+        };
+      }
+    }
+
+    if (wantsJob) {
       const jobResp = await this._enqueuePackageSigningJob({
         pkg,
         userId,
@@ -842,7 +868,7 @@ export class PackageUseCases {
     } catch (err) {
       // Rollback: hapus signatures yang sudah dibuat jika proses gagal
       console.warn(`[PackageService] Rollback signatures for doc ${originalDocId}:`, err.message);
-      await this.packageRepository.deleteSignaturesByIds(createdSignatureIds).catch(() => {});
+      await this.packageRepository.deleteSignaturesByIds(createdSignatureIds).catch(() => { });
       logMemoryUsage("package.sign.item.failed", {
         packageId,
         documentId: originalDocId,

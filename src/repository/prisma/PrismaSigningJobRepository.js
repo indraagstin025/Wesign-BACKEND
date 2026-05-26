@@ -38,6 +38,7 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
     groupId = null,
     packageId = null,
     idempotencyKey = null,
+    payloadFingerprint = null,
     payloadJson,
     maxAttempts = 3,
   }) {
@@ -59,6 +60,7 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
           },
         });
         if (existing) {
+          this._assertSameFingerprint(existing, payloadFingerprint);
           return { job: existing, reused: true };
         }
       }
@@ -71,6 +73,7 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
           groupId,
           packageId,
           idempotencyKey,
+          payloadFingerprint,
           payloadJson,
           maxAttempts,
         },
@@ -94,11 +97,33 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
           },
         });
         if (existing) {
+          this._assertSameFingerprint(existing, payloadFingerprint);
           return { job: existing, reused: true };
         }
       }
       if (error instanceof CommonError) throw error;
       throw CommonError.DatabaseError(`Gagal membuat signing job: ${error.message}`);
+    }
+  }
+
+  /**
+   * @private
+   * Saat job existing dipakai ulang lewat Idempotency-Key, kita pastikan
+   * payload utamanya sama (mis. dokumen yang dituju). Tujuannya supaya
+   * frontend yang accidentally reuse key untuk target berbeda dapat
+   * 409 Conflict dengan jelas, bukan diam-diam memproses target lama.
+   */
+  _assertSameFingerprint(existing, incomingFingerprint) {
+    if (!existing.payloadFingerprint || !incomingFingerprint) {
+      // Job lama tanpa fingerprint (sebelum migration) → biarkan reuse;
+      // backend baru tidak mengubah behaviour record lama.
+      return;
+    }
+    if (existing.payloadFingerprint !== incomingFingerprint) {
+      throw CommonError.Conflict(
+        "Idempotency-Key sudah pernah dipakai untuk payload yang berbeda. " +
+          "Gunakan key baru untuk submit ulang.",
+      );
     }
   }
 
@@ -379,6 +404,7 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
       groupId: row.group_id,
       packageId: row.package_id,
       idempotencyKey: row.idempotency_key,
+      payloadFingerprint: row.payload_fingerprint,
       payloadJson: row.payload_json,
       resultJson: row.result_json,
       errorMessage: row.error_message,

@@ -2,6 +2,7 @@
 
 import CommonError from "../errors/CommonError.js";
 import logger from "../utils/logger.js";
+import { buildPayloadFingerprint } from "../utils/idempotencyFingerprint.js";
 
 /**
  * @typedef {object} SigningJobAuthContext
@@ -155,7 +156,20 @@ export class SigningJobService {
    * @returns {Promise<{ jobId: string, status: string, reused: boolean }>}
    */
   async enqueueJob(params) {
-    const { job, reused } = await this.repo.createOrReuseJob(params);
+    const fingerprint = buildPayloadFingerprint({
+      type: params.type,
+      payload: params.payloadJson || {},
+      scope: {
+        documentId: params.documentId || null,
+        groupId: params.groupId ?? null,
+        packageId: params.packageId || null,
+      },
+    });
+
+    const { job, reused } = await this.repo.createOrReuseJob({
+      ...params,
+      payloadFingerprint: fingerprint,
+    });
     if (reused) {
       logger.info(
         `[SigningJob] reuse existing job idempotencyKey=${params.idempotencyKey} jobId=${job.id} userId=${params.userId}`,
@@ -166,6 +180,20 @@ export class SigningJobService {
       );
     }
     return { jobId: job.id, status: job.status, reused };
+  }
+
+  /**
+   * @description Cek job existing berdasarkan idempotency key + user.
+   *   Dipakai di service bisnis untuk shortcut sebelum membuat signature
+   *   row baru (Phase 4 finding #1).
+   *
+   * @param {string} userId
+   * @param {string} idempotencyKey
+   * @returns {Promise<object|null>} Job row atau null.
+   */
+  async findByIdempotencyKey(userId, idempotencyKey) {
+    if (!userId || !idempotencyKey) return null;
+    return this.repo.findByUserAndIdempotencyKey(userId, idempotencyKey);
   }
 
   // ────────────────────────────────────────────────────────────────────

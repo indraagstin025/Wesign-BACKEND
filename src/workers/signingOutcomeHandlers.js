@@ -21,6 +21,25 @@
 
 import CommonError from "../errors/CommonError.js";
 import logger from "../utils/logger.js";
+import { mapWorkerError } from "../errors/workerErrorMapper.js";
+import { invalidatePattern } from "../lib/cache.js";
+
+/**
+ * @private
+ * Invalidate cache list yang terdampak ketika worker menyelesaikan
+ * signing. Best-effort; cache miss tidak boleh menggagalkan outcome.
+ */
+async function invalidateAffectedCaches({ userId, isPackage = false }) {
+  if (!userId) return;
+  try {
+    await invalidatePattern(`docs:list:${userId}:*`);
+    if (isPackage) {
+      await invalidatePattern(`pkgs:list:${userId}:*`);
+    }
+  } catch (err) {
+    logger.warn(`[outcome] cache invalidation gagal: ${err.message}`);
+  }
+}
 
 /**
  * @param {object} deps
@@ -106,7 +125,39 @@ export class SigningOutcomeHandlers {
       }
     }
 
-    // 2. Idempotent guard via signedFileHash unique. Kalau hash sudah
+    // 2. Idempotent guard via document state. P12 signing menghasilkan
+    //    hash berbeda setiap attempt, jadi `findBySignedFileHash` tidak
+    //    selalu match saat retry. Sebagai gantinya: kalau dokumen sumber
+    //    sudah `completed` dan punya `signedFileUrl`, artinya run
+    //    sebelumnya sudah commit DB sukses tetapi `markCompleted` job
+    //    gagal — reuse version aktif tanpa create baru.
+    const sourceVersion = await this.versionRepository.findMetadataById(documentVersionId);
+    if (!sourceVersion) {
+      throw CommonError.NotFound(`DocumentVersion ${documentVersionId} tidak ditemukan.`);
+    }
+    const documentNow = await this.documentRepository.findByIdSimple(sourceVersion.documentId);
+    if (
+      documentNow &&
+      documentNow.status === "completed" &&
+      documentNow.currentVersionId &&
+      documentNow.currentVersionId !== documentVersionId
+    ) {
+      const finalVersion = await this.versionRepository.findMetadataById(
+        documentNow.currentVersionId,
+      );
+      if (finalVersion) {
+        logger.info(
+          `[outcome.personal] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
+        );
+        return this._buildPersonalResult({
+          workerResult,
+          payload,
+          version: finalVersion,
+        });
+      }
+    }
+
+    // 3. Idempotent guard via signedFileHash unique. Kalau hash sudah
     //    pernah jadi version (artinya retry attempt sebelumnya commit DB),
     //    reuse.
     const existingVersion = await this.versionRepository.findBySignedFileHash?.(
@@ -123,14 +174,9 @@ export class SigningOutcomeHandlers {
       });
     }
 
-    // 3. Buat DocumentVersion baru.
-    const versionData = await this.versionRepository.findMetadataById(documentVersionId);
-    if (!versionData) {
-      throw CommonError.NotFound(`DocumentVersion ${documentVersionId} tidak ditemukan.`);
-    }
-
+    // 4. Buat DocumentVersion baru.
     const newVersion = await this.versionRepository.create({
-      documentId: versionData.documentId,
+      documentId: sourceVersion.documentId,
       userId: job.userId,
       url: workerResult.publicUrl,
       hash: workerResult.signedFileHash,
@@ -152,7 +198,7 @@ export class SigningOutcomeHandlers {
     }
 
     // 5. Update Document.
-    await this.documentRepository.update(versionData.documentId, {
+    await this.documentRepository.update(sourceVersion.documentId, {
       currentVersionId: newVersion.id,
       status: "completed",
       signedFileUrl: workerResult.publicUrl,
@@ -164,13 +210,16 @@ export class SigningOutcomeHandlers {
         await this.auditService.log(
           "SIGN_DOCUMENT_PERSONAL",
           job.userId,
-          versionData.documentId,
+          sourceVersion.documentId,
           "Membubuhkan tanda tangan mandiri (via SigningJob).",
         );
       } catch (err) {
         logger.warn(`[outcome.personal] audit log gagal: ${err.message}`);
       }
     }
+
+    // 7. Cache invalidation list dokumen.
+    await invalidateAffectedCaches({ userId: job.userId });
 
     return this._buildPersonalResult({ workerResult, payload, version: newVersion });
   }
@@ -191,6 +240,14 @@ export class SigningOutcomeHandlers {
 
   // ─── Group finalize / Package ────────────────────────────────────────
 
+  /**
+   * Catatan socket emit:
+   * Worker process tidak memegang Socket.IO instance. API service yang
+   * memantau status job (via polling endpoint atau Redis pub/sub) akan
+   * meng-emit `group_document_update` setelah melihat job berstatus
+   * `completed`. Pendekatan via Redis pub/sub adalah follow-up
+   * post-rollout (Phase 6 backlog).
+   */
   async _handleGroupFinalize(job, workerResult) {
     const payload = job.payloadJson || {};
     const previousResult = job.resultJson || {};
@@ -215,7 +272,32 @@ export class SigningOutcomeHandlers {
       }
     }
 
-    // 2. Idempotent guard via signedFileHash.
+    // 2. Idempotent guard via document state. Sama dengan personal: P12
+    //    hash bisa beda antar attempt, jadi kita lihat status dokumen.
+    const documentNow = await this.documentRepository.findByIdSimple(job.documentId);
+    if (
+      documentNow &&
+      documentNow.status === "completed" &&
+      documentNow.currentVersionId &&
+      documentNow.currentVersionId !== documentVersionId
+    ) {
+      const finalVersion = await this.versionRepository.findMetadataById(
+        documentNow.currentVersionId,
+      );
+      if (finalVersion) {
+        logger.info(
+          `[outcome.group_finalize] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
+        );
+        return this._buildGroupFinalizeResult({
+          workerResult,
+          payload,
+          version: finalVersion,
+          job,
+        });
+      }
+    }
+
+    // 3. Idempotent guard via signedFileHash.
     const existingVersion = await this.versionRepository.findBySignedFileHash?.(
       workerResult.signedFileHash,
     );
@@ -231,7 +313,7 @@ export class SigningOutcomeHandlers {
       });
     }
 
-    // 3. Buat DocumentVersion baru.
+    // 4. Buat DocumentVersion baru.
     const newVersion = await this.versionRepository.create({
       documentId: job.documentId,
       userId: job.userId,
@@ -274,6 +356,9 @@ export class SigningOutcomeHandlers {
         logger.warn(`[outcome.group_finalize] audit log gagal: ${err.message}`);
       }
     }
+
+    // 7. Cache invalidation list dokumen.
+    await invalidateAffectedCaches({ userId: job.userId });
 
     return this._buildGroupFinalizeResult({ workerResult, payload, version: newVersion, job });
   }
@@ -367,6 +452,7 @@ export class SigningOutcomeHandlers {
           packageId,
           documentId,
           oldVersionId: documentVersionId,
+          packageDocumentId: item.packageDocumentId,
           newVersionData: {
             userId: job.userId,
             url: itemResult.publicUrl,
@@ -401,12 +487,39 @@ export class SigningOutcomeHandlers {
           auditTrailKey: storageKeys.auditTrailKey,
         });
       } catch (err) {
+        const mapped = mapWorkerError(err);
         logger.warn(
-          `[outcome.package] item gagal jobId=${job.id} documentId=${documentId}: ${err.message}`,
+          `[outcome.package] item gagal jobId=${job.id} documentId=${documentId} code=${mapped.errorCode} transient=${mapped.transient}: ${err.message}`,
         );
-        failed.push({ documentId, error: err.message });
-        itemResults.push({ documentId, error: err.message });
-        // Lanjut ke item berikutnya — partial failure semantics.
+
+        // Transient per-item → throw supaya processor requeue seluruh job.
+        // Sukses sebelumnya tetap tersimpan (Document.status=completed)
+        // dan di retry akan di-skip via idempotent guard di awal loop.
+        if (mapped.transient) {
+          const transientErr = new Error(
+            `Item paket gagal transient: ${documentId} (${mapped.errorCode}): ${err.message}`,
+          );
+          transientErr.code = mapped.errorCode;
+          // Tandai supaya processor klasifikasi sebagai transient.
+          transientErr.transient = true;
+          // Lampirkan partial result untuk debug.
+          transientErr.packageResult = {
+            packageId,
+            status: "partial_failure",
+            success,
+            failed: [...failed, { documentId, error: err.message }],
+            items: itemResults,
+          };
+          throw transientErr;
+        }
+
+        failed.push({
+          documentId,
+          error: err.message,
+          errorCode: mapped.errorCode,
+        });
+        itemResults.push({ documentId, error: err.message, errorCode: mapped.errorCode });
+        // Permanent error → lanjut item berikutnya.
       }
     }
 
@@ -433,6 +546,9 @@ export class SigningOutcomeHandlers {
         logger.warn(`[outcome.package] audit log gagal: ${err.message}`);
       }
     }
+
+    // Cache invalidation list paket + dokumen turunan.
+    await invalidateAffectedCaches({ userId: job.userId, isPackage: true });
 
     // Hard fail kalau SEMUA item gagal — jangan tandai job completed.
     // Processor akan classify error ini transient/permanent (umumnya
