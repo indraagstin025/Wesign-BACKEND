@@ -11,7 +11,7 @@ import { supabaseBucket } from '../config/supabaseAdmin.js';
 const REDIS_URL = process.env.REDIS_URL;
 const SOCKET_REDIS_ENABLED = process.env.SOCKET_REDIS_ENABLED === 'true';
 const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_BUCKET = "avatar";
+const SUPABASE_BUCKET = supabaseBucket || process.env.SUPABASE_BUCKET || process.env.SUPABASE_BUCKET_NAME;
 
 // [CR-3] Fail-fast: ACCESS_TOKEN_SECRET wajib diset.
 // Sebelumnya pakai fallback string literal "super-secret-key-123" yang sudah
@@ -35,7 +35,7 @@ const formatAvatarUrl = (path) => {
     if (path.startsWith("http")) return path;
 
     // 3. Validasi Env & Config
-    if (!SUPABASE_URL || !supabaseBucket) {
+    if (!SUPABASE_URL || !SUPABASE_BUCKET) {
         console.warn("⚠️ SUPABASE_URL atau supabaseBucket belum terkonfigurasi dengan benar.");
         // Fallback: kembalikan path aslinya daripada error
         return path;
