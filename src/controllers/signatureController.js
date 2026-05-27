@@ -78,7 +78,30 @@ export const createSignatureController = (signatureService, verificationService)
         userAgent: req.headers["user-agent"],
       };
 
-      const result = await signatureService.addPersonalSignature(userId, documentVersionId, signaturesToProcess, auditData, { displayQrCode, auditTrailMode }, req);
+      const result = await signatureService.addPersonalSignature(
+        userId,
+        documentVersionId,
+        signaturesToProcess,
+        auditData,
+        { displayQrCode, auditTrailMode },
+        req,
+        { idempotencyKey: req.idempotencyKey || null },
+      );
+
+      // Phase 4: kalau service mengembalikan job mode, status 202 Accepted
+      // supaya frontend tahu ini async dan harus polling.
+      if (result?.mode === "job") {
+        return res.status(202).json({
+          status: "success",
+          message: "Permintaan tanda tangan diterima dan sedang diproses.",
+          data: {
+            jobId: result.jobId,
+            status: result.status,
+            reused: !!result.reused,
+            mode: "job",
+          },
+        });
+      }
 
       return sendSuccess(res, "Dokumen berhasil ditandatangani.", result);
     }),

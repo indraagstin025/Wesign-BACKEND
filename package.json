@@ -8,6 +8,7 @@
     "lint": "eslint . --quiet",
     "dev": "dotenv -e .env.development -- nodemon src/app.js",
     "start": "npx prisma generate && node src/app.js",
+    "worker:signing": "node src/workers/signingJobRunner.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"

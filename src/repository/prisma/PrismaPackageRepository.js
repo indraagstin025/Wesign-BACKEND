@@ -58,11 +58,15 @@ export class PrismaPackageRepository extends PackageRepository {
    * @param {string} params.packageId
    * @param {string} params.documentId
    * @param {string} params.oldVersionId
+   * @param {string} [params.packageDocumentId] - PK PackageDocument. Bila
+   *   disediakan (Phase 4 worker), di-update by primary key supaya satu
+   *   row yang specific yang ter-update; tidak menyentuh PackageDocument
+   *   lain milik versi sama yang mungkin sudah dimigrasi job paralel.
    * @param {object} params.newVersionData - { userId, url, hash, signedFileHash, auditTrailUrl }
    * @param {string} params.signedFileUrl
    * @returns {Promise<{newVersionId: string}>}
    */
-  async finalizePackageItemDb({ packageId, documentId, oldVersionId, newVersionData, signedFileUrl }) {
+  async finalizePackageItemDb({ packageId, documentId, oldVersionId, packageDocumentId, newVersionData, signedFileUrl }) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         // Step 1: ambil dokumen untuk dapat scope info (dipakai DocumentVersion).
@@ -95,10 +99,51 @@ export class PrismaPackageRepository extends PackageRepository {
         });
 
         // Step 3: Update PackageDocument → versionId baru.
-        await tx.packageDocument.updateMany({
-          where: { packageId, docVersionId: oldVersionId },
-          data: { docVersionId: newVersion.id },
-        });
+        // PK update path: untuk safety pakai updateMany(id+packageId+
+        // oldVersionId) agar walaupun caller pass packageDocumentId, kita
+        // tetap menolak update kalau row tersebut punya parent package
+        // berbeda atau sudah dimigrasi job paralel ke versionId lain.
+        if (packageDocumentId) {
+          const result = await tx.packageDocument.updateMany({
+            where: {
+              id: packageDocumentId,
+              packageId,
+              docVersionId: oldVersionId,
+            },
+            data: { docVersionId: newVersion.id },
+          });
+          if (result.count === 0) {
+            throw CommonError.Conflict(
+              `PackageDocument ${packageDocumentId} tidak match (packageId/oldVersionId mismatch atau sudah ter-finalize).`,
+            );
+          }
+          if (result.count > 1) {
+            // PK unik — count > 1 tidak mungkin terjadi di Postgres,
+            // tapi tetap di-guard untuk konsistensi.
+            throw CommonError.Conflict(
+              `Multiple PackageDocument ter-update (count=${result.count}) untuk PK ${packageDocumentId}.`,
+            );
+          }
+        } else {
+          // Legacy fallback (sync flow lama): update by oldVersionId,
+          // tapi assert hanya 1 row yang ter-update untuk mencegah
+          // race antara dua job/sync write yang menyentuh row sama.
+          const result = await tx.packageDocument.updateMany({
+            where: { packageId, docVersionId: oldVersionId },
+            data: { docVersionId: newVersion.id },
+          });
+          if (result.count === 0) {
+            throw CommonError.Conflict(
+              `Tidak ada PackageDocument cocok untuk packageId=${packageId} oldVersionId=${oldVersionId}; ` +
+                `kemungkinan sudah di-finalize oleh request lain.`,
+            );
+          }
+          if (result.count > 1) {
+            throw CommonError.Conflict(
+              `Multiple PackageDocument cocok (count=${result.count}); pakai packageDocumentId untuk update target spesifik.`,
+            );
+          }
+        }
 
         // Step 4: Update Document → currentVersionId + status + signedFileUrl.
         await tx.document.update({

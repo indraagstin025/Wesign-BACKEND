@@ -1,6 +1,7 @@
 import express from "express";
 import { body, param } from "express-validator";
 import authMiddleware from "../middleware/authMiddleware.js";
+import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
 import { validate } from "../middleware/validate.js";
 import { uploadDocument } from "../middleware/uploadMiddleware.js";
 
@@ -193,6 +194,7 @@ export default (groupController, groupDocumentController) => {
             param("documentId").isUUID().withMessage("ID Dokumen tidak valid."),
         ],
         validate,
+        requireIdempotencyKey,
         groupDocumentController.finalizeDocument
     );
 

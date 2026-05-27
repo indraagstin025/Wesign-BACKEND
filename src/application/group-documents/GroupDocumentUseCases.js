@@ -10,6 +10,7 @@ import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
 import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
+import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
 
 /**
  * Service khusus untuk menangani operasional dokumen di dalam grup.
@@ -27,6 +28,9 @@ export class GroupDocumentUseCases {
    * @param {Object} pdfService
    * @param {Object} notificationService
    * @param {Object} io
+   * @param {Object} [signingJobService] - Phase 4: bila ada + flag aktif,
+   *   `finalizeGroupDocument` akan enqueue job alih-alih burn PDF di
+   *   request path.
    */
   constructor({
     documentRepository,
@@ -44,6 +48,7 @@ export class GroupDocumentUseCases {
     accessGuard = null,
     realtimeEmitter = null,
     hasher = null,
+    signingJobService = null,
   } = {}) {
     this.documentRepository = documentRepository;
     this.versionRepository = versionRepository;
@@ -59,6 +64,7 @@ export class GroupDocumentUseCases {
     this.accessGuard = accessGuard || new DocumentAccessGuard({ groupMemberRepository });
     this.realtimeEmitter = realtimeEmitter || new RealtimeEmitter({ io });
     this.hasher = hasher || new Hasher();
+    this.signingJobService = signingJobService;
   }
 
   async _processDocumentUpload(userId, file) {
@@ -295,8 +301,15 @@ export class GroupDocumentUseCases {
    * @param {string} userId - Admin yang melakukan finalisasi
    * @param {object} [options]
    * @param {string} [options.auditTrailMode="embedded"] - "embedded" | "separate" | "none"
+   * @param {string|null} [options.idempotencyKey] - Phase 4: header dari controller.
+   *   Wajib saat SIGNING_JOB_ENABLED=true; controller sudah memvalidasi via
+   *   `requireIdempotencyKey` middleware. Sync path tidak memakainya.
+   * @param {string} [options.signingMode] - "sync" | "job". Default ditentukan
+   *   feature flag env. Caller boleh override saat test.
    */
-  async finalizeGroupDocument(groupId, documentId, userId, { auditTrailMode = "embedded" } = {}) {
+  async finalizeGroupDocument(groupId, documentId, userId, options = {}) {
+    const { auditTrailMode = "embedded", idempotencyKey = null, signingMode = null } = options;
+
     const document = await this.documentRepository.findGroupDocumentById(documentId, groupId, {
       include: { currentVersion: true, group: { include: { admin: true } } },
     });
@@ -347,6 +360,128 @@ export class GroupDocumentUseCases {
     // [L-3] Pakai helper terpusat
     const verificationUrl = buildVerificationUrl(allSignatures[0].id);
 
+    // ── Phase 4: dual-path branching ────────────────────────────────
+    const mode = signingMode || (this._shouldEnqueueJob() ? "job" : "sync");
+
+    if (mode === "job") {
+      return this._enqueueGroupFinalizeJob({
+        groupId,
+        documentId,
+        userId,
+        documentVersionId: document.currentVersionId,
+        signaturesPayload,
+        firstSignatureId: allSignatures[0].id,
+        verificationUrl,
+        auditTrailMode,
+        idempotencyKey,
+      });
+    }
+
+    // ── Sync path (legacy) ──────────────────────────────────────────
+    return this._executeGroupFinalizeSync({
+      groupId,
+      documentId,
+      userId,
+      document,
+      signaturesPayload,
+      firstSignatureId: allSignatures[0].id,
+      verificationUrl,
+      auditTrailMode,
+    });
+  }
+
+  /**
+   * @private Phase 4 helper.
+   */
+  _shouldEnqueueJob() {
+    return Boolean(this.signingJobService) && isSigningJobEnabled();
+  }
+
+  /**
+   * @private
+   * Enqueue path. Worker akan create DocumentVersion baru, update Document
+   * COMPLETED, dan update accessCode.
+   */
+  async _enqueueGroupFinalizeJob({
+    groupId,
+    documentId,
+    userId,
+    documentVersionId,
+    signaturesPayload,
+    firstSignatureId,
+    verificationUrl,
+    auditTrailMode,
+    idempotencyKey,
+  }) {
+    if (!this.signingJobService) {
+      throw CommonError.InternalServerError(
+        "signingJobService tidak di-inject; tidak bisa enqueue group_finalize job.",
+      );
+    }
+    if (!idempotencyKey) {
+      throw CommonError.BadRequest(
+        "Header 'Idempotency-Key' wajib diisi untuk submit finalisasi dokumen grup.",
+      );
+    }
+
+    const slimSignatures = signaturesPayload.map((sig) => ({
+      id: sig.id,
+      signatureImageUrl: sig.signatureImageUrl,
+      pageNumber: sig.pageNumber,
+      positionX: sig.positionX,
+      positionY: sig.positionY,
+      width: sig.width,
+      height: sig.height,
+      method: sig.method || "canvas",
+      category: sig.category || "signing",
+      signerName: sig.signerName,
+      signerEmail: sig.signerEmail,
+      ipAddress: sig.ipAddress || null,
+      signedAt: sig.signedAt,
+      metadata: sig.metadata || null,
+    }));
+
+    const enqueueResult = await this.signingJobService.enqueueJob({
+      type: "group_finalize",
+      userId,
+      documentId,
+      groupId,
+      idempotencyKey,
+      payloadJson: {
+        documentVersionId,
+        firstSignatureId,
+        signatures: slimSignatures,
+        options: {
+          displayQrCode: true,
+          verificationUrl,
+          auditTrailMode: auditTrailMode || "embedded",
+        },
+      },
+    });
+
+    return {
+      jobId: enqueueResult.jobId,
+      status: enqueueResult.status,
+      reused: enqueueResult.reused,
+      mode: "job",
+    };
+  }
+
+  /**
+   * @private
+   * Sync legacy path — behaviour tidak diubah, hanya dipindah ke method
+   * tersendiri agar branching dual-path lebih terbaca.
+   */
+  async _executeGroupFinalizeSync({
+    groupId,
+    documentId,
+    userId,
+    document,
+    signaturesPayload,
+    firstSignatureId,
+    verificationUrl,
+    auditTrailMode,
+  }) {
     const { signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
       document.currentVersionId,
       signaturesPayload,
@@ -354,7 +489,7 @@ export class GroupDocumentUseCases {
     );
 
     if (accessCode) {
-      await this.groupSignatureRepository.update(allSignatures[0].id, { accessCode });
+      await this.groupSignatureRepository.update(firstSignatureId, { accessCode });
     }
 
     const newHash = this.hasher.sha256Hex(signedFileBuffer);
@@ -385,7 +520,7 @@ export class GroupDocumentUseCases {
       signedFileUrl: publicUrl,
     });
 
-    return { document: updatedDoc, url: publicUrl, accessCode };
+    return { document: updatedDoc, url: publicUrl, accessCode, mode: "sync" };
   }
 
   /**

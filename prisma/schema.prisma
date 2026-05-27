@@ -7,8 +7,8 @@ generator dbml {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
 
@@ -44,22 +44,23 @@ model User {
   profilePictures    UserProfilePicture[]
   reports            UserReport[]
   signatureAssets    SignatureAsset[]
+  signingJobs        SigningJob[]
 
   @@map("users")
 }
 
 model RefreshToken {
-  id        String   @id @default(uuid()) @db.Uuid
-  token     String   @unique
-  userId    String   @map("user_id") @db.Uuid
-  expiresAt DateTime @map("expires_at")
-  userAgent String?  @map("user_agent")
-  ipAddress String?  @map("ip_address")
-  createdAt DateTime @default(now()) @map("created_at")
-  isRevoked Boolean  @default(false) @map("is_revoked")
-  revokedAt DateTime? @map("revoked_at")
-  replacedById String? @map("replaced_by_id") @db.Uuid
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id           String    @id @default(uuid()) @db.Uuid
+  token        String    @unique
+  userId       String    @map("user_id") @db.Uuid
+  expiresAt    DateTime  @map("expires_at")
+  userAgent    String?   @map("user_agent")
+  ipAddress    String?   @map("ip_address")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  isRevoked    Boolean   @default(false) @map("is_revoked")
+  revokedAt    DateTime? @map("revoked_at")
+  replacedById String?   @map("replaced_by_id") @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([token])
@@ -111,6 +112,7 @@ model Document {
   group            Group?                @relation(fields: [groupId], references: [id], onDelete: SetNull)
   owner            User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   signerRequests   GroupDocumentSigner[]
+  signingJobs      SigningJob[]
 
   @@index([userId])
   @@index([groupId])
@@ -216,16 +218,17 @@ model SignatureGroup {
 }
 
 model SigningPackage {
-  id        String            @id @default(uuid()) @db.Uuid
-  title     String?
-  label     String            @default("General")
-  status    String            @default("draft")
-  createdAt DateTime          @default(now()) @map("created_at")
-  updatedAt DateTime          @updatedAt @map("updated_at")
-  deletedAt DateTime?         @map("deleted_at")
-  userId    String            @map("user_id") @db.Uuid
-  documents PackageDocument[]
-  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id          String            @id @default(uuid()) @db.Uuid
+  title       String?
+  label       String            @default("General")
+  status      String            @default("draft")
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+  deletedAt   DateTime?         @map("deleted_at")
+  userId      String            @map("user_id") @db.Uuid
+  documents   PackageDocument[]
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signingJobs SigningJob[]
 
   @@index([userId])
   @@index([createdAt])
@@ -286,6 +289,7 @@ model Group {
   invitations GroupInvitation[]
   members     GroupMember[]
   admin       User              @relation("AdminToGroup", fields: [adminId], references: [id])
+  signingJobs SigningJob[]
 
   @@index([adminId])
   @@map("groups")
@@ -382,6 +386,71 @@ model ApiRequestLog {
   @@map("api_request_logs")
 }
 
+model SigningJob {
+  id     String           @id @default(uuid()) @db.Uuid
+  type   SigningJobType
+  status SigningJobStatus @default(queued)
+
+  userId     String  @map("user_id") @db.Uuid
+  documentId String? @map("document_id") @db.Uuid
+  groupId    Int?    @map("group_id")
+  packageId  String? @map("package_id") @db.Uuid
+
+  idempotencyKey     String? @map("idempotency_key")
+  payloadFingerprint String? @map("payload_fingerprint")
+  payloadJson        Json    @map("payload_json")
+  resultJson         Json?   @map("result_json")
+  errorMessage       String? @map("error_message")
+  errorCode          String? @map("error_code")
+
+  progress     Int @default(0)
+  attemptCount Int @default(0) @map("attempt_count")
+  maxAttempts  Int @default(3) @map("max_attempts")
+
+  lockedAt    DateTime? @map("locked_at")
+  lockedBy    String?   @map("locked_by")
+  startedAt   DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  failedAt    DateTime? @map("failed_at")
+  cancelledAt DateTime? @map("cancelled_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document Document?       @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  group    Group?          @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  package  SigningPackage? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([status, lockedAt])
+  @@index([type, status])
+  @@index([documentId])
+  @@index([groupId])
+  @@index([packageId])
+  @@map("signing_jobs")
+}
+
+enum SigningJobType {
+  personal
+  group_finalize
+  package
+
+  @@map("signing_job_type")
+}
+
+enum SigningJobStatus {
+  queued
+  processing
+  completed
+  failed
+  cancelled
+
+  @@map("signing_job_status")
+}
+
 enum DocumentStatus {
   draft
   pending
@@ -392,17 +461,17 @@ enum DocumentStatus {
 }
 
 model SignatureAsset {
-  id          String   @id @default(uuid()) @db.Uuid
-  userId      String   @map("user_id") @db.Uuid
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  type        String   // 'signature' | 'initial' | 'stamp' | 'text' | 'date'
-  imageUrl    String   @map("image_url")
-  storageKey  String   @map("storage_key")
-  label       String?
-  isDefault   Boolean  @default(false) @map("is_default")
-  metadata    Json?
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type       String // 'signature' | 'initial' | 'stamp' | 'text' | 'date'
+  imageUrl   String   @map("image_url")
+  storageKey String   @map("storage_key")
+  label      String?
+  isDefault  Boolean  @default(false) @map("is_default")
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
 
   @@index([userId, type])
   @@index([userId, isDefault])

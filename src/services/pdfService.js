@@ -15,7 +15,26 @@ import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
 import { AuditTrailGenerator } from "../infrastructure/pdf/AuditTrailGenerator.js";
 import { createAsyncLimiter } from "../utils/asyncLimiter.js";
+import { logMemoryUsage } from "../utils/memoryLogger.js";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js";
+
+/**
+ * @file pdfService.js
+ *
+ * @description Implementasi sync PDF signing yang masih dipakai personal
+ * signing, group finalize, dan package signing di flow lama (return
+ * `signedFileBuffer` + `auditTrailBuffer`).
+ *
+ * Phase 2 catatan:
+ * - Worker thread + queue memakai `pdfSigningCore.signPdfDocument` yang
+ *   return metadata kecil (`publicUrl`, `accessCode`, `signedFileHash`,
+ *   `auditTrailUrl`). Lihat `services/pdfSigningCore.js` dan
+ *   `workers/pdfSigningThread.js`.
+ * - File ini sengaja TIDAK direfaktor untuk pakai core, karena caller
+ *   personal/group/package masih bergantung ke buffer return shape.
+ *   Migrasi ke flow async dilakukan di Phase 4 (lihat
+ *   docs/pdf-signing-worker-queue-implementation.md).
+ */
 
 /**
  * [BE-1] Cache P12 certificate buffer di module-level singleton.
@@ -101,6 +120,12 @@ export class PDFService {
   }
 
   async _generateSignedPdf(documentVersionId, signaturesToEmbed, options = {}) {
+    const pdfStartMemory = logMemoryUsage("pdf.sign.start", {
+      documentVersionId,
+      signatureCount: signaturesToEmbed?.length || 0,
+      auditTrailMode: options.auditTrailMode || "embedded",
+    });
+
     const certPassword = process.env.CERT_PASSWORD;
     if (!certPassword) throw CommonError.InternalServerError("Konfigurasi Error: CERT_PASSWORD belum diset.");
 
@@ -117,23 +142,37 @@ export class PDFService {
     if (!signaturesToEmbed?.length) throw SignatureError.MissingSignatureData();
 
     // 2. Load PDF
-    const pdfBuffer = await this.fileStorage.downloadFileAsBuffer(version.url);
+    let pdfBuffer = await this.fileStorage.downloadFileAsBuffer(version.url);
+    logMemoryUsage("pdf.sign.after-download", {
+      documentVersionId,
+      documentId: version.document?.id || version.documentId,
+      docTitle: version.document?.title,
+      originalBytes: pdfBuffer.length,
+    }, pdfStartMemory);
+
     let pdfDoc;
     try {
       pdfDoc = await PDFDocument.load(pdfBuffer);
+      pdfBuffer = null;
     } catch (error) {
+      pdfBuffer = null;
       if (error.message?.includes("is encrypted")) throw DocumentError.EncryptedFileNotAllowed("Dokumen terenkripsi");
       throw CommonError.InternalServerError(`Gagal memproses PDF: ${error.message}`);
     }
 
-    // 3. Prepare Visual Signatures (In Parallel)
+    // 3. Prepare Visual Signatures.
+    // Memory note: process sequentially and cache by URL/data URI within one
+    // document, so repeated signatures do not fetch/decode/embed the same
+    // image multiple times.
     const MAX_SIGNATURE_IMAGE_BYTES = 512 * 1024; // 512KB max per signature image
 
-    const signaturesToEmbedWithImages = await Promise.all(signaturesToEmbed.map(async (sig) => {
-      if (!sig.signatureImageUrl || !sig.width || !sig.height) return null;
-      
+    const signatureImageCache = new Map();
+    const signaturesToEmbedWithImages = [];
+
+    const resolveSignatureImage = async (sig) => {
       let imageBytes;
       const url = sig.signatureImageUrl;
+      if (signatureImageCache.has(url)) return signatureImageCache.get(url);
 
       if (url.startsWith('data:image/')) {
         // Base64 data URL — extract bytes
@@ -202,12 +241,34 @@ export class PDFService {
         // tidak akan punya foto signature. Pre-resolve di sini biar single
         // fetch dipakai untuk visual embed + audit preview.
         const dataUri = `data:image/${imageMime};base64,${imageBytes.toString("base64")}`;
-        return { ...sig, embeddedImage, _resolvedDataUri: dataUri };
+        const resolvedImage = { embeddedImage, dataUri };
+        signatureImageCache.set(url, resolvedImage);
+        imageBytes = null;
+        return resolvedImage;
       } catch (err) {
         console.warn(`[PDFService] Gagal embed signature image: ${err.message}. Skipped.`);
         return null;
       }
-    }));
+    };
+
+    for (const sig of signaturesToEmbed) {
+      if (!sig.signatureImageUrl || !sig.width || !sig.height) {
+        signaturesToEmbedWithImages.push(null);
+        continue;
+      }
+
+      const resolvedImage = await resolveSignatureImage(sig);
+      signaturesToEmbedWithImages.push(resolvedImage
+        ? { ...sig, embeddedImage: resolvedImage.embeddedImage, _resolvedDataUri: resolvedImage.dataUri }
+        : null
+      );
+    }
+    signatureImageCache.clear();
+
+    logMemoryUsage("pdf.sign.after-images", {
+      documentVersionId,
+      embeddedSignatureCount: signaturesToEmbedWithImages.filter(Boolean).length,
+    }, pdfStartMemory);
 
     // Draw Visual Signatures
     for (const sig of signaturesToEmbedWithImages) {
@@ -321,12 +382,23 @@ export class PDFService {
       }
     }
 
+    logMemoryUsage("pdf.sign.after-audit", {
+      documentVersionId,
+      auditTrailBytes: auditTrailBuffer?.length || 0,
+      auditTrailMode: auditMode,
+    }, pdfStartMemory);
+
     // 5. Digital Signing (Crypto)
-    const pdfVisualBytes = await pdfDoc.save({ 
+    let pdfVisualBytes = await pdfDoc.save({
       useObjectStreams: false, // JANGAN set ke true krena node-signpdf butuh struktur xref standar
       addDefaultFonts: true 
     });
-    const pdfWithPlaceholder = plainAddPlaceholder({
+    logMemoryUsage("pdf.sign.after-visual-save", {
+      documentVersionId,
+      visualBytes: pdfVisualBytes.length,
+    }, pdfStartMemory);
+
+    let pdfWithPlaceholder = plainAddPlaceholder({
       pdfBuffer: Buffer.from(pdfVisualBytes),
       reason: "Digitally Signed by Signify System",
       contactInfo: "admin@signify.com",
@@ -334,6 +406,7 @@ export class PDFService {
       location: "Bandung, Indonesia",
       signatureLength: 32768,
     });
+    pdfVisualBytes = null;
 
     // [BE-1] Pakai cached P12 buffer (lihat helper getP12Buffer di top file).
     // Sebelumnya inline fs.readFileSync setiap call → block event loop di
@@ -345,9 +418,17 @@ export class PDFService {
       const p12Signer = new P12Signer(p12Buffer, { passphrase: certPassword });
       const signPdf = new SignPdf();
       signedPdfBuffer = await signPdf.sign(pdfWithPlaceholder, p12Signer);
+      pdfWithPlaceholder = null;
     } catch (err) {
+      pdfWithPlaceholder = null;
       throw CommonError.InternalServerError(`Gagal signing: ${err.message}`);
     }
+
+    logMemoryUsage("pdf.sign.after-crypto", {
+      documentVersionId,
+      placeholderBytes: pdfWithPlaceholder.length,
+      signedBytes: signedPdfBuffer.length,
+    }, pdfStartMemory);
 
     // AUDIT-14/20: Untuk mode separate, generate audit trail SETELAH signing
     // sehingga signedHash bisa diisi.
@@ -372,6 +453,12 @@ export class PDFService {
     const signedPath = `signed-documents/${documentOwnerId}/${uniqueName}`;
 
     const finalUrl = await this.fileStorage.uploadFile(signedPath, signedPdfBuffer, "application/pdf");
+
+    logMemoryUsage("pdf.sign.after-upload", {
+      documentVersionId,
+      signedBytes: signedPdfBuffer.length,
+      auditTrailBytes: auditTrailBuffer?.length || 0,
+    }, pdfStartMemory);
 
     return {
       signedFileBuffer: signedPdfBuffer,

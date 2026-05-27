@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
+import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
 
 export const createGroupSignatureRoutes = (groupSignatureController) => {
     const router = express.Router();
@@ -72,10 +73,13 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
      * @desc    [ADMIN] Finalisasi tanda tangan grup (Burn to PDF).
      * Ini menggantikan route lama '/api/signatures/group'.
      * @access  Private
+     *
+     * Phase 4: header `Idempotency-Key` (atau `X-Idempotency-Key`) wajib diisi.
      */
     router.post(
         "/", // Menjadi base URL dari group-signatures
         authMiddleware,
+        requireIdempotencyKey,
         groupSignatureController.finalizeGroupDocument
     );
 

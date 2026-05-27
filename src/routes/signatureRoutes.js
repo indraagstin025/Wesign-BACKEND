@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
+import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
 import { uploadPdfForVerification } from "../middleware/uploadMiddleware.js";
 import { verificationRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
@@ -10,10 +11,15 @@ export default (signatureController) => {
      * @route   POST /api/signatures/personal
      * @desc    [PERSONAL] Menambahkan tanda tangan mandiri ke sebuah versi dokumen.
      * @access  Private
+     *
+     * Phase 4: header `Idempotency-Key` (atau `X-Idempotency-Key`) wajib
+     *   diisi. Frontend membentuknya dari canonical hash payload signature
+     *   (lihat docs/pdf-signing-worker-queue-implementation.md).
      */
     router.post(
         "/personal",
         authMiddleware,
+        requireIdempotencyKey,
         signatureController.addPersonalSignature
     );
 

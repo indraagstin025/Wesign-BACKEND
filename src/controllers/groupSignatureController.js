@@ -149,8 +149,24 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       }
 
       const safeGroupId = parseInt(groupId);
-      const result = await groupDocumentService.finalizeGroupDocument(safeGroupId, documentId, adminId);
-      
+      const result = await groupDocumentService.finalizeGroupDocument(safeGroupId, documentId, adminId, {
+        idempotencyKey: req.idempotencyKey || null,
+      });
+
+      // Phase 4: kalau service return job mode, status 202 Accepted.
+      if (result?.mode === "job") {
+        return res.status(202).json({
+          status: "success",
+          message: "Permintaan finalisasi dokumen grup diterima dan sedang diproses.",
+          data: {
+            jobId: result.jobId,
+            status: result.status,
+            reused: !!result.reused,
+            mode: "job",
+          },
+        });
+      }
+
       return sendSuccess(res, "Dokumen berhasil difinalisasi.", {
         url: result.url,
         accessCode: result.accessCode,

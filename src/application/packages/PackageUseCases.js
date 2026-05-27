@@ -11,6 +11,8 @@ import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
 import { cacheAside, invalidatePattern } from "../../lib/cache.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
+import { logMemoryUsage } from "../../utils/memoryLogger.js";
+import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
 
 /**
  * [Redis P2-2] Cache key + TTL untuk paginated package list.
@@ -96,6 +98,7 @@ export class PackageUseCases {
     accessGuard = null,
     hasher = null,
     uploadConcurrency = null,
+    signingJobService = null,
   } = {}) {
     if (!packageRepository || !documentRepository || !versionRepository || !pdfService || !auditService) {
       throw CommonError.InternalServerError("PackageService: Semua Repository dan Service pendukung wajib diberikan.");
@@ -113,6 +116,7 @@ export class PackageUseCases {
     this.accessGuard = accessGuard || new DocumentAccessGuard();
     this.hasher = hasher || new Hasher();
     this.uploadConcurrency = resolveUploadConcurrency(uploadConcurrency);
+    this.signingJobService = signingJobService;
   }
 
   async _processDocumentUpload(userId, file) {
@@ -188,6 +192,15 @@ export class PackageUseCases {
    *   { package, uploaded: [...], failed: [...], status: "success"|"partial_success" }
    */
   async createPackageMultiUpload(userId, title, label, files) {
+    const uploadStartMemory = logMemoryUsage("package.upload.start", {
+      userId,
+      fileCount: files?.length || 0,
+      totalUploadBytes: (files || []).reduce(
+        (sum, file) => sum + (file.size || file.buffer?.length || 0),
+        0
+      ),
+    });
+
     const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS;
     if (files.length > limit) {
       throw CommonError.BadRequest(`Terlalu banyak dokumen dalam satu paket. Maksimal ${limit} file.`);
@@ -214,6 +227,11 @@ export class PackageUseCases {
 
     const processFile = async (file) => {
       const fileName = file.originalname;
+      const fileStartMemory = logMemoryUsage("package.upload.file.start", {
+        userId,
+        fileName,
+        fileBytes: file.size || file.buffer?.length || 0,
+      });
 
       let hash, filePath;
       try {
@@ -225,6 +243,11 @@ export class PackageUseCases {
           reason: err.message,
           code: err.errorCode || err.code || "VALIDATION_ERROR",
         });
+        logMemoryUsage("package.upload.file.failed-validation", {
+          userId,
+          fileName,
+          reason: err.message,
+        }, fileStartMemory);
         return;
       }
 
@@ -250,6 +273,12 @@ export class PackageUseCases {
           reason: err.message,
           code: err.errorCode || err.code || "DB_ERROR",
         });
+      } finally {
+        logMemoryUsage("package.upload.file.end", {
+          userId,
+          fileName,
+          uploaded: uploaded.some((item) => item.fileName === fileName),
+        }, fileStartMemory);
       }
     };
 
@@ -295,7 +324,7 @@ export class PackageUseCases {
     // [Redis P2-2] Paket multi-upload baru → list cache stale.
     await this._invalidatePkgsListCache(userId);
 
-    return {
+    const response = {
       package: pkg,
       uploaded,
       failed,
@@ -306,6 +335,16 @@ export class PackageUseCases {
         failed: failed.length,
       },
     };
+
+    logMemoryUsage("package.upload.end", {
+      userId,
+      packageId: pkg?.id,
+      fileCount: files.length,
+      uploadedCount: uploaded.length,
+      failedCount: failed.length,
+    }, uploadStartMemory);
+
+    return response;
   }
 
   /**
@@ -369,8 +408,31 @@ export class PackageUseCases {
 
   /**
    * Menandatangani seluruh dokumen dalam sebuah paket (Bulk Signing).
+   *
+   * Phase 4 dual-path:
+   *   - SIGNING_JOB_ENABLED=false: flow lama sync — burn PDF langsung di
+   *     request path.
+   *   - SIGNING_JOB_ENABLED=true: pre-create signature row per item lalu
+   *     enqueue SigningJob package; worker yang melakukan signing per item.
+   *
+   * @param {string} packageId
+   * @param {string} userId
+   * @param {Array<object>} signaturesPayload - Array { packageDocId, signatureImageUrl, ... }.
+   * @param {string} userIpAddress
+   * @param {object|null} [req]
+   * @param {string} [auditTrailMode]
+   * @param {object} [extras]
+   * @param {string|null} [extras.idempotencyKey]
+   * @param {string} [extras.signingMode] - "sync" | "job".
    */
-  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded") {
+  async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded", extras = {}) {
+    const signStartMemory = logMemoryUsage("package.sign.start", {
+      packageId,
+      userId,
+      signatureCount: signaturesPayload?.length || 0,
+      auditTrailMode,
+    });
+
     const pkg = await this.getPackageDetails(packageId, userId);
     if (pkg.status === "completed") {
       console.info(`[PackageService] Package signing retry resolved as already completed: package=${packageId}`);
@@ -384,7 +446,59 @@ export class PackageUseCases {
       };
     }
 
-    // Izinkan retry jika status partial_failure — cleanup signatures lama dulu
+    // ── Phase 4 dual-path: idempotent shortcut FIRST ─────────────────
+    //
+    // Lookup job existing harus SEBELUM partial_failure cleanup, supaya
+    // replay request idempotent (key sama) tidak menghapus signature
+    // row dari attempt sebelumnya yang masih dipakai job worker yang
+    // sedang processing.
+    const wantsJob = extras.signingMode
+      ? extras.signingMode === "job"
+      : this._shouldEnqueueJob();
+
+    if (wantsJob && extras.idempotencyKey && this.signingJobService?.findByIdempotencyKey) {
+      const existing = await this.signingJobService.findByIdempotencyKey(
+        userId,
+        extras.idempotencyKey,
+      );
+      if (existing) {
+        // Shortcut hanya valid kalau target benar-benar sama: type
+        // WAJIB "package" dan packageId WAJIB cocok. Kalau existing
+        // ternyata bertipe personal/group_finalize (yang packageId=null)
+        // atau packageId-nya berbeda, key sudah dipakai untuk request
+        // yang berbeda — throw 409 Conflict alih-alih return job salah.
+        //
+        // Fingerprint sengaja TIDAK dihitung ulang dari `pkg.documents`
+        // saat ini karena state package bisa berubah antar attempt
+        // (sebagian item sudah completed). Strict scope check di sini
+        // sudah cukup; cross-payload conflict untuk new job tetap
+        // di-catch via _assertSameFingerprint di createOrReuseJob.
+        if (
+          existing.type !== "package" ||
+          String(existing.packageId || "") !== String(packageId || "")
+        ) {
+          throw CommonError.Conflict(
+            "Idempotency-Key sudah pernah dipakai untuk request yang berbeda. " +
+            "Gunakan key baru untuk submit ulang.",
+          );
+        }
+
+        logMemoryUsage("package.sign.end.reused", {
+          packageId,
+          userId,
+          jobId: existing.id,
+        }, signStartMemory);
+        return {
+          jobId: existing.id,
+          status: existing.status,
+          reused: true,
+          mode: "job",
+        };
+      }
+    }
+
+    // Izinkan retry jika status partial_failure — cleanup signatures lama dulu.
+    // Dijalankan SETELAH idempotent shortcut, sehingga replay tidak mengubah state.
     if (pkg.status === "partial_failure") {
       console.log("[PackageService] Retry signing — cleaning up old signatures from failed attempt...");
       for (const packageDoc of pkg.documents) {
@@ -394,7 +508,7 @@ export class PackageUseCases {
           const existingSigs = packageDoc.signatures || [];
           if (existingSigs.length > 0) {
             const sigIds = existingSigs.map(s => s.id);
-            await this.packageRepository.deleteSignaturesByIds(sigIds).catch(() => {});
+            await this.packageRepository.deleteSignaturesByIds(sigIds).catch(() => { });
           }
         }
       }
@@ -403,6 +517,228 @@ export class PackageUseCases {
     const user = await this.userService.findById(userId);
     if (!user) throw CommonError.NotFound("User tidak ditemukan.");
 
+    if (wantsJob) {
+      const jobResp = await this._enqueuePackageSigningJob({
+        pkg,
+        userId,
+        user,
+        signaturesPayload,
+        userIpAddress,
+        auditTrailMode,
+        idempotencyKey: extras.idempotencyKey || null,
+      });
+      logMemoryUsage("package.sign.end.enqueue", {
+        packageId,
+        userId,
+        jobId: jobResp.jobId,
+        itemCount: pkg.documents.length,
+      }, signStartMemory);
+      return jobResp;
+    }
+
+    // ── Sync legacy path ──────────────────────────────────────────────
+    return this._executePackageSigningSync({
+      pkg,
+      packageId,
+      userId,
+      user,
+      signaturesPayload,
+      userIpAddress,
+      auditTrailMode,
+      req,
+      signStartMemory,
+    });
+  }
+
+  /**
+   * @private
+   */
+  _shouldEnqueueJob() {
+    return Boolean(this.signingJobService) && isSigningJobEnabled();
+  }
+
+  /**
+   * @private
+   * Pre-create signature row per item lalu enqueue job.
+   *
+   * Pre-creation tetap sync (sama pola dengan sync path) supaya worker
+   * tidak perlu PackageRepository hanya untuk createPackageSignatures, dan
+   * idempotent retry (Idempotency-Key sama) tetap dapat job + signature
+   * row yang sama.
+   */
+  async _enqueuePackageSigningJob({
+    pkg,
+    userId,
+    user,
+    signaturesPayload,
+    userIpAddress,
+    auditTrailMode,
+    idempotencyKey,
+  }) {
+    if (!this.signingJobService) {
+      throw CommonError.InternalServerError(
+        "signingJobService tidak di-inject; tidak bisa enqueue package signing job.",
+      );
+    }
+    if (!idempotencyKey) {
+      throw CommonError.BadRequest(
+        "Header 'Idempotency-Key' wajib diisi untuk submit package signing.",
+      );
+    }
+
+    const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
+    const signedAt = new Date();
+    const items = [];
+    const allCreatedSignatureIds = [];
+
+    for (const packageDoc of pkg.documents) {
+      const originalDocId = packageDoc.docVersion.document.id;
+      const originalVersionId = packageDoc.docVersion.id;
+      const docTitle = packageDoc.docVersion.document.title;
+
+      // Skip dokumen yang sudah completed (retry case).
+      if (packageDoc.docVersion.document.status === "completed") {
+        continue;
+      }
+
+      const currentVersionCount = await this.versionRepository.countByDocumentId(originalDocId);
+      if (currentVersionCount >= versionLimit) {
+        throw DocumentError.RevisionLimitReached(`Batas revisi "${docTitle}" tercapai.`);
+      }
+
+      const signaturesForThisDoc = signaturesPayload.filter((sig) => sig.packageDocId === packageDoc.id);
+      if (signaturesForThisDoc.length === 0) {
+        throw CommonError.BadRequest(`Konfigurasi tanda tangan tidak ditemukan untuk "${docTitle}".`);
+      }
+
+      const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
+        packageDocumentId: packageDoc.id,
+        signerId: userId,
+        signatureImageUrl: sig.signatureImageUrl,
+        pageNumber: sig.pageNumber,
+        positionX: sig.positionX,
+        positionY: sig.positionY,
+        width: sig.width,
+        height: sig.height,
+        method: sig.method || "canvas",
+        category: sig.category || "signing",
+        metadata: sig.metadata || undefined,
+        ipAddress: userIpAddress,
+      }));
+
+      const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
+      // Track ids per item supaya bisa cleanup kalau enqueue ternyata
+      // reused (race lose) di akhir.
+      const createdSignatureIds = createdSignatures.map((s) => s.id);
+      allCreatedSignatureIds.push(...createdSignatureIds);
+      const firstSignatureId = createdSignatures[0].id;
+      const verificationUrl = buildVerificationUrl(firstSignatureId);
+      const displayQrCode = signaturesForThisDoc[0].displayQrCode ?? true;
+
+      const slimSignatures = signaturesForThisDoc.map((sig, index) => ({
+        id: createdSignatures[index].id,
+        signatureImageUrl: sig.signatureImageUrl,
+        pageNumber: sig.pageNumber,
+        positionX: sig.positionX,
+        positionY: sig.positionY,
+        width: sig.width,
+        height: sig.height,
+        method: sig.method || "canvas",
+        category: sig.category || "signing",
+        signerName: user.name,
+        signerEmail: user.email,
+        ipAddress: userIpAddress,
+        signedAt,
+        metadata: sig.metadata || null,
+      }));
+
+      items.push({
+        packageDocumentId: packageDoc.id,
+        documentId: originalDocId,
+        documentVersionId: originalVersionId,
+        firstSignatureId,
+        signatures: slimSignatures,
+        options: {
+          displayQrCode,
+          verificationUrl,
+          auditTrailMode: auditTrailMode || "embedded",
+        },
+      });
+    }
+
+    if (items.length === 0) {
+      // Semua dokumen sudah completed (retry skenario). Pastikan
+      // package status di DB juga reflect "completed" — sebelumnya
+      // kita hanya return objek tetapi tidak menulis ke DB, sehingga
+      // package bisa stuck di `partial_failure` / `draft`.
+      try {
+        await this.packageRepository.updatePackageStatus(pkg.id, "completed");
+      } catch (psErr) {
+        console.warn(
+          `[PackageService] gagal update package status saat semua item sudah completed: ${psErr.message}`,
+        );
+      }
+      // Cache invalidation list paket karena status berubah.
+      await this._invalidatePkgsListCache(userId);
+
+      return {
+        packageId: pkg.id,
+        status: "completed",
+        success: pkg.documents.map((p) => p.docVersion.document.id),
+        failed: [],
+        alreadySigned: true,
+        mode: "sync",
+      };
+    }
+
+    const enqueueResult = await this.signingJobService.enqueueJob({
+      type: "package",
+      userId,
+      packageId: pkg.id,
+      idempotencyKey,
+      payloadJson: {
+        packageId: pkg.id,
+        items,
+      },
+    });
+
+    // Race protection: kalau enqueue mengembalikan reused=true berarti
+    // ada job lain dengan key sama yang sudah dibuat (misalnya request
+    // paralel yang barusan menang race). Signature row yang baru kita
+    // buat tidak dipakai job manapun → cleanup supaya tidak ada orphan.
+    if (enqueueResult.reused && allCreatedSignatureIds.length > 0) {
+      try {
+        await this.packageRepository.deleteSignaturesByIds(allCreatedSignatureIds);
+      } catch (cleanupErr) {
+        console.warn(
+          `[PackageService] cleanup PackageSignature orphan setelah race lose gagal: ${cleanupErr.message}`,
+        );
+      }
+    }
+
+    return {
+      jobId: enqueueResult.jobId,
+      status: enqueueResult.status,
+      reused: enqueueResult.reused,
+      mode: "job",
+    };
+  }
+
+  /**
+   * @private
+   * Sync legacy path (flow lama). Tidak diubah behaviour-nya.
+   */
+  async _executePackageSigningSync({
+    pkg,
+    packageId,
+    userId,
+    user,
+    signaturesPayload,
+    userIpAddress,
+    auditTrailMode,
+    req,
+    signStartMemory,
+  }) {
     const results = { success: [], failed: [] };
     const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
     const signedAt = new Date(); // Satu timestamp konsisten untuk seluruh paket
@@ -411,12 +747,16 @@ export class PackageUseCases {
     // memory peak stays around one active PDF instead of N parallel PDFs.
     for (const packageDoc of pkg.documents) {
       const originalDocId = packageDoc.docVersion.document.id;
-      const originalVersionId = packageDoc.docVersion.id;
       const docTitle = packageDoc.docVersion.document.title;
 
       try {
         if (packageDoc.docVersion.document.status === "completed") {
           results.success.push(originalDocId);
+          logMemoryUsage("package.sign.item.skip-completed", {
+            packageId,
+            documentId: originalDocId,
+            docTitle,
+          }, signStartMemory);
           continue;
         }
 
@@ -455,7 +795,16 @@ export class PackageUseCases {
     // [Redis P2-2] Status paket berubah → list cache stale (filter `status` affected).
     await this._invalidatePkgsListCache(userId);
 
-    return { packageId, status, ...results };
+    const response = { packageId, status, ...results, mode: "sync" };
+    logMemoryUsage("package.sign.end", {
+      packageId,
+      userId,
+      status,
+      successCount: results.success.length,
+      failedCount: results.failed.length,
+    }, signStartMemory);
+
+    return response;
   }
 
   /**
@@ -466,6 +815,15 @@ export class PackageUseCases {
     const originalDocId = packageDoc.docVersion.document.id;
     const originalVersionId = packageDoc.docVersion.id;
     const packageId = packageDoc.packageId;
+    const docTitle = packageDoc.docVersion.document.title;
+    const itemStartMemory = logMemoryUsage("package.sign.item.start", {
+      packageId,
+      documentId: originalDocId,
+      versionId: originalVersionId,
+      docTitle,
+      signatureCount: signaturesForThisDoc.length,
+      auditTrailMode,
+    });
 
     const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
       packageDocumentId: packageDoc.id,
@@ -497,45 +855,80 @@ export class PackageUseCases {
         signedAt: signedAt,
       }));
 
-      const { signedFileBuffer, publicUrl, accessCode, auditTrailBuffer } = await this.pdfService.generateSignedPdf(
-        originalVersionId,
-        signaturesForPdf,
-        { displayQrCode, verificationUrl, auditTrailMode: auditTrailMode || "embedded" }
-      );
+      let signedFileBuffer = null;
+      let publicUrl = null;
+      let accessCode = null;
+      let auditTrailBuffer = null;
 
-      if (accessCode) {
-        await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+      try {
+        const generatedPdf = await this.pdfService.generateSignedPdf(
+          originalVersionId,
+          signaturesForPdf,
+          { displayQrCode, verificationUrl, auditTrailMode: auditTrailMode || "embedded" }
+        );
+        signedFileBuffer = generatedPdf.signedFileBuffer;
+        publicUrl = generatedPdf.publicUrl;
+        accessCode = generatedPdf.accessCode;
+        auditTrailBuffer = generatedPdf.auditTrailBuffer;
+
+        logMemoryUsage("package.sign.item.after-pdf", {
+          packageId,
+          documentId: originalDocId,
+          signedBytes: signedFileBuffer?.length || 0,
+          auditTrailBytes: auditTrailBuffer?.length || 0,
+        }, itemStartMemory);
+
+        if (accessCode) {
+          await this.packageRepository.updateSignature(firstSignatureId, { accessCode });
+        }
+
+        const hash = this.hasher.sha256Hex(signedFileBuffer);
+
+        // [L-2] Upload audit trail terpisah via helper terpusat.
+        const auditUploader = new AuditTrailUploader(this.fileStorage);
+        const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
+
+        // [H-4] Atomic: create version + updatePackageDocumentVersion + updateDocument
+        // dalam 1 transaksi. Bila gagal di tengah, rollback semua agar tidak ada
+        // version baru tanpa link ke PackageDocument atau document yang completed
+        // tapi currentVersionId-nya stale.
+        await this.packageRepository.finalizePackageItemDb({
+          packageId,
+          documentId: originalDocId,
+          oldVersionId: originalVersionId,
+          newVersionData: {
+            userId,
+            url: publicUrl,
+            hash,
+            signedFileHash: hash,
+            auditTrailUrl,
+          },
+          signedFileUrl: publicUrl,
+        });
+
+        const result = { publicUrl, accessCode };
+        logMemoryUsage("package.sign.item.end", {
+          packageId,
+          documentId: originalDocId,
+          signedBytes: signedFileBuffer?.length || 0,
+          auditTrailBytes: auditTrailBuffer?.length || 0,
+        }, itemStartMemory);
+
+        return result;
+      } finally {
+        signedFileBuffer = null;
+        auditTrailBuffer = null;
+        signaturesForPdf.length = 0;
       }
-
-      const hash = this.hasher.sha256Hex(signedFileBuffer);
-
-      // [L-2] Upload audit trail terpisah via helper terpusat.
-      const auditUploader = new AuditTrailUploader(this.fileStorage);
-      const auditTrailUrl = await auditUploader.upload(userId, auditTrailBuffer);
-
-      // [H-4] Atomic: create version + updatePackageDocumentVersion + updateDocument
-      // dalam 1 transaksi. Bila gagal di tengah, rollback semua agar tidak ada
-      // version baru tanpa link ke PackageDocument atau document yang completed
-      // tapi currentVersionId-nya stale.
-      await this.packageRepository.finalizePackageItemDb({
-        packageId,
-        documentId: originalDocId,
-        oldVersionId: originalVersionId,
-        newVersionData: {
-          userId,
-          url: publicUrl,
-          hash,
-          signedFileHash: hash,
-          auditTrailUrl,
-        },
-        signedFileUrl: publicUrl,
-      });
-
-      return { publicUrl, accessCode };
     } catch (err) {
       // Rollback: hapus signatures yang sudah dibuat jika proses gagal
       console.warn(`[PackageService] Rollback signatures for doc ${originalDocId}:`, err.message);
-      await this.packageRepository.deleteSignaturesByIds(createdSignatureIds).catch(() => {});
+      await this.packageRepository.deleteSignaturesByIds(createdSignatureIds).catch(() => { });
+      logMemoryUsage("package.sign.item.failed", {
+        packageId,
+        documentId: originalDocId,
+        reason: err.message,
+      }, itemStartMemory);
       throw err;
     }
   }
