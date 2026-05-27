@@ -414,6 +414,14 @@ export class DocumentUseCases {
       `useOldVersion:${documentId}`
     );
 
+    // Status/currentVersion berubah setelah rollback. Tanpa invalidate,
+    // daftar dokumen bisa tetap memakai cache lama (mis. status completed)
+    // sampai ada mutation lain atau TTL habis.
+    await this._invalidateDocsListCache(userId);
+    if (document.userId && String(document.userId) !== String(userId)) {
+      await this._invalidateDocsListCache(document.userId);
+    }
+
     if (this.auditService) {
       try {
         await this.auditService.log(
