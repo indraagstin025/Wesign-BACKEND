@@ -11,6 +11,20 @@ import {
   scopeToWhere,
 } from "../../domain/DocumentScope.js";
 
+function readPositiveIntEnv(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+const ROLLBACK_TRANSACTION_MAX_WAIT_MS = readPositiveIntEnv(
+  "DOCUMENT_ROLLBACK_TRANSACTION_MAX_WAIT_MS",
+  10000
+);
+const ROLLBACK_TRANSACTION_TIMEOUT_MS = readPositiveIntEnv(
+  "DOCUMENT_ROLLBACK_TRANSACTION_TIMEOUT_MS",
+  20000
+);
+
 export class PrismaDocumentRepository {
   constructor(prisma) {
     this.prisma = prisma;
@@ -493,15 +507,21 @@ export class PrismaDocumentRepository {
    */
   async rollbackToVersion(documentId, { targetVersionId, removedVersionIds }) {
     try {
-      return await this.prisma.$transaction(async (tx) => {
-        // 1. Ambil URL versi yang akan dihapus (untuk file cleanup di luar tx).
-        const versionsToDelete = await tx.documentVersion.findMany({
-          where: { id: { in: removedVersionIds } },
-          select: { id: true, url: true },
-        });
-        const removedFileUrls = versionsToDelete.map((v) => v.url).filter(Boolean);
+      // Ambil URL file di luar transaksi agar window transaksi DB tetap pendek.
+      // File cleanup tetap best-effort setelah commit sukses.
+      const versionsToDelete = removedVersionIds.length > 0
+        ? await this.prisma.documentVersion.findMany({
+            where: {
+              documentId,
+              id: { in: removedVersionIds },
+            },
+            select: { id: true, url: true },
+          })
+        : [];
+      const removedFileUrls = versionsToDelete.map((v) => v.url).filter(Boolean);
 
-        // 2. Update document → currentVersionId target + status + clear signedFileUrl
+      return await this.prisma.$transaction(async (tx) => {
+        // 1. Update document currentVersionId target + status + clear signedFileUrl
         const updatedDoc = await tx.document.update({
           where: { id: documentId },
           data: {
@@ -514,19 +534,25 @@ export class PrismaDocumentRepository {
           },
         });
 
-        // 3. Hapus signaturePersonal di versi yang akan dihapus (cascade tidak otomatis di Prisma layer).
+        // 2. Hapus signaturePersonal di versi yang akan dihapus (cascade tidak otomatis di Prisma layer).
         if (removedVersionIds.length > 0) {
           await tx.signaturePersonal.deleteMany({
             where: { documentVersionId: { in: removedVersionIds } },
           });
 
-          // 4. Hapus versi yang akan dihapus.
+          // 3. Hapus versi yang akan dihapus.
           await tx.documentVersion.deleteMany({
-            where: { id: { in: removedVersionIds } },
+            where: {
+              documentId,
+              id: { in: removedVersionIds },
+            },
           });
         }
 
         return { updatedDoc, removedFileUrls };
+      }, {
+        maxWait: ROLLBACK_TRANSACTION_MAX_WAIT_MS,
+        timeout: ROLLBACK_TRANSACTION_TIMEOUT_MS,
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal rollback dokumen: ${err.message}`);
