@@ -95,6 +95,23 @@ export class DocumentUseCases {
     return this.storageCleaner.safeDelete(filePath);
   }
 
+  _cleanupUploadedFilesInBackground(filePaths, context = "storage cleanup") {
+    const safePaths = Array.isArray(filePaths) ? filePaths.filter(Boolean) : [];
+    if (!safePaths.length) return;
+
+    void (async () => {
+      for (const filePath of safePaths) {
+        try {
+          await this._safeDeleteUploadedFile(filePath);
+        } catch (err) {
+          console.warn(`[${context}] Gagal cleanup file ${filePath}: ${err.message}`);
+        }
+      }
+    })().catch((err) => {
+      console.warn(`[${context}] Background cleanup gagal: ${err.message}`);
+    });
+  }
+
   async _verifyAccess(document, userId, errorMessage) {
     return this.accessGuard.verifyAccess(document, userId, errorMessage);
   }
@@ -390,13 +407,12 @@ export class DocumentUseCases {
     );
 
     // [H-3] File cleanup DI LUAR tx — best-effort, log warning bila gagal.
-    for (const url of removedFileUrls) {
-      try {
-        await this._safeDeleteUploadedFile(url);
-      } catch (err) {
-        console.warn(`[useOldVersion] Gagal hapus file ${url}: ${err.message}. Akan dibersihkan cron.`);
-      }
-    }
+    // Delete storage berjalan background agar request rollback tidak menunggu
+    // Backblaze dan tidak mudah berakhir 499 ketika client timeout/abort.
+    this._cleanupUploadedFilesInBackground(
+      removedFileUrls,
+      `useOldVersion:${documentId}`
+    );
 
     if (this.auditService) {
       try {
