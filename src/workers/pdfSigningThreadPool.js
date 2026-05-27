@@ -1,23 +1,14 @@
 // File: workers/pdfSigningThreadPool.js
 
 import { Worker } from "worker_threads";
-import { fileURLToPath } from "url";
-import { dirname, resolve } from "path";
+import { resolve } from "path";
 import { EventEmitter } from "events";
 import logger from "../utils/logger.js";
 
-// Resolve module directory dengan kompatibilitas ganda:
-// - Production: file dijalankan sebagai ESM (`"type": "module"`).
-//   `import.meta.url` tersedia, ambil via `eval` supaya Babel tidak
-//   mencoba parse di build CJS untuk Jest.
-// - Test (Jest + babel-preset-env target current node): file di-compile
-//   ke CJS, `__dirname` sudah disediakan Node sebagai variabel global.
-//   Cabang `eval` tidak akan tereksekusi karena `__dirname !== undefined`.
-const __moduleDirname = (() => {
-  if (typeof __dirname !== "undefined") return __dirname;
-  // eslint-disable-next-line no-eval
-  return dirname(fileURLToPath(eval("import.meta.url")));
-})();
+// Default path dibuat dari cwd karena service worker dijalankan dari root
+// Backend-DigiSign (`npm run worker:signing`). Ini juga menjaga file tetap
+// kompatibel dengan Jest/Babel yang meng-compile ESM ke CJS.
+const DEFAULT_WORKER_SCRIPT = resolve(process.cwd(), "src/workers/pdfSigningThread.js");
 
 const DEFAULT_POOL_SIZE = Number(process.env.PDF_SIGNING_THREAD_POOL_SIZE || 1);
 const DEFAULT_IDLE_TIMEOUT_MS = Number(process.env.PDF_SIGNING_THREAD_IDLE_TIMEOUT_MS || 10_000);
@@ -90,13 +81,13 @@ export class PdfSigningThreadPool extends EventEmitter {
    * @param {number} [options.poolSize]          - Default dari env, fallback 1.
    * @param {number} [options.idleTimeoutMs]     - Default 10s.
    * @param {number} [options.jobTimeoutMs]      - Default 120s.
-   * @param {string} [options.workerScript]      - Path absolut ke worker script. Default `pdfSigningThread.js` di folder yang sama.
+   * @param {string} [options.workerScript]      - Path absolut ke worker script.
    */
   constructor({
     poolSize = DEFAULT_POOL_SIZE,
     idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
     jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS,
-    workerScript = resolve(__moduleDirname, "pdfSigningThread.js"),
+    workerScript = DEFAULT_WORKER_SCRIPT,
   } = {}) {
     super();
     this.poolSize = Math.max(1, Number(poolSize) || 1);
