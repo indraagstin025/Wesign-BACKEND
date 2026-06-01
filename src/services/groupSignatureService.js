@@ -192,41 +192,11 @@ export class GroupSignatureService {
         this._validateSignatureImageUrl(signatureData.signatureImageUrl);
 
         // 1. Cek Hak Akses (signer eligible & belum SIGNED).
-        const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
-        if (!signerRequest) {
-            const existingRequest = await this.groupDocumentSignerRepository.findByUserAndDoc(safeUserId, documentId);
-            const existingSignature = existingRequest?.signatureGroup;
-
-            if (existingRequest?.status === "SIGNED" && existingSignature?.status === "final") {
-                const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
-                const isReadyToFinalize = pendingCount === 0;
-
-                console.info(`[groupSignatureService] Group signer retry resolved as already signed: document=${documentId} user=${safeUserId}`);
-                metrics.incr("group_sign.already_signed", { documentId, userId: safeUserId });
-
-                return {
-                    ...existingSignature,
-                    isComplete: false,
-                    readyToFinalize: isReadyToFinalize,
-                    remainingSigners: pendingCount,
-                    alreadySigned: true,
-                    message: isReadyToFinalize ? "Tanda tangan sudah tersimpan. Menunggu finalisasi Admin." : "Tanda tangan sudah tersimpan.",
-                };
-            }
-
-            throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
-        }
+        const access = await this._resolvePendingGroupSignerOrRetry(safeUserId, documentId);
+        if (access.alreadySignedResponse) return access.alreadySignedResponse;
 
         const document = await this.documentRepository.findByIdSimple(documentId);
-        if (!document) throw CommonError.NotFound();
-
-        // [FIX #8] Validasi document state.
-        if (!document.currentVersionId) {
-            throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
-        }
-        if (document.status !== "pending") {
-            throw CommonError.BadRequest("Dokumen tidak dalam status pending — tidak bisa ditandatangani.");
-        }
+        this._assertGroupDocumentSignable(document);
 
         const currentVersionId = document.currentVersionId;
 
@@ -280,34 +250,9 @@ export class GroupSignatureService {
             message: `Satu tanda tangan ditambahkan. ${isReadyToFinalize ? "Dokumen siap difinalisasi!" : ""}`,
         });
 
-        // 6. Notifikasi via WhatsApp ke SEMUA admin grup jika sudah siap finalisasi.
-        // [M-6] Sebelumnya hanya 1 admin (findAdminByGroupId pertama). Sekarang
-        //   loop semua admin agar grup dengan multi-admin tidak "kehilangan" notif.
-        // [BE-7] Sebelumnya `for...of` dengan `await` sequential — admin grup
-        //   besar (10+ admin) bisa block signing flow 10-15 detik karena
-        //   WhatsApp API call ~500ms-2s per admin. Sekarang `Promise.allSettled`
-        //   parallel — semua kirim bersamaan, gagal salah satu tidak gagalkan
-        //   yang lain.
-        if (isReadyToFinalize && this.notificationService) {
-            const admins = await this.groupMemberRepository.findAllAdminsByGroupId(document.groupId);
-            if (admins.length === 0) {
-                console.warn(`[groupSignatureService] Tidak ada admin grup ${document.groupId} untuk dinotifikasi.`);
-            }
-            const results = await Promise.allSettled(
-                admins.map((admin) =>
-                    this.notificationService.notifyAdminReadyToFinalize(
-                        admin.userId,
-                        document.title,
-                        admin.group?.name || "Grup"
-                    )
-                )
-            );
-            // Log gagal individual — tidak block flow signing
-            results.forEach((r, idx) => {
-                if (r.status === "rejected") {
-                    console.warn(`[groupSignatureService] Gagal notify admin ${admins[idx].userId}: ${r.reason?.message || r.reason}`);
-                }
-            });
+        // 7. Notifikasi admin grup jika sudah siap finalisasi (best-effort, parallel).
+        if (isReadyToFinalize) {
+            await this._notifyAdminsReadyToFinalize(document);
         }
 
         return {
@@ -317,6 +262,98 @@ export class GroupSignatureService {
             remainingSigners: pendingCount,
             message: isReadyToFinalize ? "Seluruh penanda tangan selesai. Menunggu finalisasi Admin." : "Tanda tangan disimpan.",
         };
+    }
+
+    /**
+     * @private
+     * Cari signer pending. Bila tidak ada, deteksi retry idempotent (signer
+     * sudah SIGNED dengan signature final) atau lempar Forbidden.
+     *
+     * @returns {Promise<{signerRequest: object}|{alreadySignedResponse: object}>}
+     */
+    async _resolvePendingGroupSignerOrRetry(safeUserId, documentId) {
+        const signerRequest = await this.groupDocumentSignerRepository.findPendingByUserAndDoc(safeUserId, documentId);
+        if (signerRequest) return { signerRequest };
+
+        const existingRequest = await this.groupDocumentSignerRepository.findByUserAndDoc(safeUserId, documentId);
+        const existingSignature = existingRequest?.signatureGroup;
+
+        if (existingRequest?.status === "SIGNED" && existingSignature?.status === "final") {
+            const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
+
+            console.info(`[groupSignatureService] Group signer retry resolved as already signed: document=${documentId} user=${safeUserId}`);
+            metrics.incr("group_sign.already_signed", { documentId, userId: safeUserId });
+
+            return { alreadySignedResponse: this._buildAlreadySignedGroupResponse(existingSignature, pendingCount) };
+        }
+
+        throw CommonError.Forbidden("Anda tidak terdaftar sebagai penanda tangan atau sudah menandatangani.");
+    }
+
+    /**
+     * @private
+     * Bangun response retry untuk signer yang sudah menandatangani (final).
+     */
+    _buildAlreadySignedGroupResponse(existingSignature, pendingCount) {
+        const isReadyToFinalize = pendingCount === 0;
+        return {
+            ...existingSignature,
+            isComplete: false,
+            readyToFinalize: isReadyToFinalize,
+            remainingSigners: pendingCount,
+            alreadySigned: true,
+            message: isReadyToFinalize ? "Tanda tangan sudah tersimpan. Menunggu finalisasi Admin." : "Tanda tangan sudah tersimpan.",
+        };
+    }
+
+    /**
+     * @private
+     * Validasi state dokumen sebelum bisa ditandatangani.
+     */
+    _assertGroupDocumentSignable(document) {
+        if (!document) throw CommonError.NotFound();
+        // [FIX #8] Validasi document state.
+        if (!document.currentVersionId) {
+            throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
+        }
+        if (document.status !== "pending") {
+            throw CommonError.BadRequest("Dokumen tidak dalam status pending — tidak bisa ditandatangani.");
+        }
+    }
+
+    /**
+     * @private
+     * Notifikasi via WhatsApp ke SEMUA admin grup saat dokumen siap finalisasi.
+     * [M-6] Sebelumnya hanya 1 admin (findAdminByGroupId pertama). Sekarang
+     *   loop semua admin agar grup dengan multi-admin tidak "kehilangan" notif.
+     * [BE-7] Sebelumnya `for...of` dengan `await` sequential — admin grup
+     *   besar (10+ admin) bisa block signing flow 10-15 detik karena
+     *   WhatsApp API call ~500ms-2s per admin. Sekarang `Promise.allSettled`
+     *   parallel — semua kirim bersamaan, gagal salah satu tidak gagalkan
+     *   yang lain.
+     */
+    async _notifyAdminsReadyToFinalize(document) {
+        if (!this.notificationService) return;
+
+        const admins = await this.groupMemberRepository.findAllAdminsByGroupId(document.groupId);
+        if (admins.length === 0) {
+            console.warn(`[groupSignatureService] Tidak ada admin grup ${document.groupId} untuk dinotifikasi.`);
+        }
+        const results = await Promise.allSettled(
+            admins.map((admin) =>
+                this.notificationService.notifyAdminReadyToFinalize(
+                    admin.userId,
+                    document.title,
+                    admin.group?.name || "Grup"
+                )
+            )
+        );
+        // Log gagal individual — tidak block flow signing
+        results.forEach((r, idx) => {
+            if (r.status === "rejected") {
+                console.warn(`[groupSignatureService] Gagal notify admin ${admins[idx].userId}: ${r.reason?.message || r.reason}`);
+            }
+        });
     }
 
     /**

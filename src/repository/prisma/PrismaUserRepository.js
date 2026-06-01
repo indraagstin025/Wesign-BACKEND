@@ -14,7 +14,7 @@ class PrismaUserRepository extends UserRepository {
   constructor(prismaClient) {
     super();
     if (!prismaClient) {
-      throw new CommonError.InternalServerError("PrismaClient harus disediakan.");
+      throw CommonError.InternalServerError("PrismaClient harus disediakan.");
     }
     this.prisma = prismaClient;
   }

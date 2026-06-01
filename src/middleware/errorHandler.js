@@ -78,91 +78,110 @@ const _logError = (err, req) => {
   }
 };
 
-const errorHandler = (err, req, res, next) => {
-  _logError(err, req);
+const sendJsonSyntaxError = (err, res) => {
+  if (!(err instanceof SyntaxError && err.status === 400 && "body" in err)) return null;
+  return res.status(400).json({
+    status: "fail",
+    code: "INVALID_JSON_FORMAT",
+    message: "Format JSON yang dikirim tidak valid. Cek kembali tanda kurung atau koma.",
+  });
+};
 
-  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+const sendPrismaKnownRequestError = (err, res) => {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return null;
+
+  if (err.code === "P2002") {
+    const field = err.meta?.target ? err.meta.target.join(", ") : "Field";
+    return res.status(409).json({
+      status: "fail",
+      code: "DATA_CONFLICT",
+      message: `Data pada ${field} sudah terdaftar. Gunakan data lain.`,
+    });
+  }
+
+  if (err.code === "P2025") {
+    return res.status(404).json({
+      status: "fail",
+      code: "RESOURCE_NOT_FOUND",
+      message: "Data yang ingin diakses atau diubah tidak ditemukan.",
+    });
+  }
+
+  return res.status(400).json({
+    status: "fail",
+    code: "DATABASE_REQUEST_ERROR",
+    message: "Terjadi kesalahan dalam permintaan data ke database.",
+  });
+};
+
+const sendPrismaValidationError = (err, res) => {
+  if (!(err instanceof Prisma.PrismaClientValidationError)) return null;
+  return res.status(400).json({
+    status: "fail",
+    code: "INVALID_DATA_FORMAT",
+    message: "Format data atau filter yang dikirimkan tidak sesuai dengan kriteria sistem.",
+  });
+};
+
+const sendPrismaInitializationError = (err, res) => {
+  if (!(err instanceof Prisma.PrismaClientInitializationError)) return null;
+  return res.status(503).json({
+    status: "error",
+    code: "DATABASE_CONNECTION_ERROR",
+    message: "Gagal menghubungkan ke layanan database. Silakan coba beberapa saat lagi.",
+  });
+};
+
+const sendMulterError = (err, res) => {
+  if (!(err instanceof multer.MulterError)) return null;
+
+  if (err.code === "LIMIT_FILE_SIZE") {
     return res.status(400).json({
       status: "fail",
-      code: "INVALID_JSON_FORMAT",
-      message: "Format JSON yang dikirim tidak valid. Cek kembali tanda kurung atau koma.",
+      code: "LIMIT_FILE_SIZE",
+      message: `Ukuran file terlalu besar. Maksimal ${process.env.MAX_FILE_SIZE_MB || 5} MB.`,
     });
   }
 
-  if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    if (err.code === "P2002") {
-      const field = err.meta?.target ? err.meta.target.join(", ") : "Field";
-      return res.status(409).json({
-        status: "fail",
-        code: "DATA_CONFLICT",
-        message: `Data pada ${field} sudah terdaftar. Gunakan data lain.`,
-      });
-    }
+  return res.status(400).json({
+    status: "fail",
+    code: err.code,
+    message: err.message,
+  });
+};
 
-    if (err.code === "P2025") {
-      return res.status(404).json({
-        status: "fail",
-        code: "RESOURCE_NOT_FOUND",
-        message: "Data yang ingin diakses atau diubah tidak ditemukan.",
-      });
-    }
+const sendBaseError = (err, res) => {
+  if (!(err instanceof BaseError)) return null;
+  return res.status(err.statusCode).json({
+    status: err.status,
+    code: err.code,
+    message: err.message,
+  });
+};
 
-    // Default handling for other Prisma Known Errors
-    return res.status(400).json({
-      status: "fail",
-      code: "DATABASE_REQUEST_ERROR",
-      message: "Terjadi kesalahan dalam permintaan data ke database.",
-    });
-  }
-
-  if (err instanceof Prisma.PrismaClientValidationError) {
-    return res.status(400).json({
-      status: "fail",
-      code: "INVALID_DATA_FORMAT",
-      message: "Format data atau filter yang dikirimkan tidak sesuai dengan kriteria sistem.",
-    });
-  }
-
-  if (err instanceof Prisma.PrismaClientInitializationError) {
-    return res.status(503).json({
-      status: "error",
-      code: "DATABASE_CONNECTION_ERROR",
-      message: "Gagal menghubungkan ke layanan database. Silakan coba beberapa saat lagi.",
-    });
-  }
-
-  if (err instanceof multer.MulterError) {
-    if (err.code === "LIMIT_FILE_SIZE") {
-      return res.status(400).json({
-        status: "fail",
-        code: "LIMIT_FILE_SIZE",
-        message: `Ukuran file terlalu besar. Maksimal ${process.env.MAX_FILE_SIZE_MB || 5} MB.`,
-      });
-    }
-    return res.status(400).json({
-      status: "fail",
-      code: err.code,
-      message: err.message,
-    });
-  }
-
-  if (err instanceof BaseError) {
-    return res.status(err.statusCode).json({
-      status: err.status,
-      code: err.code,
-      message: err.message,
-    });
-  }
-
-  const errorMessage = process.env.NODE_ENV === "production" ? "Terjadi kesalahan internal pada server." : err.message;
+const sendInternalServerError = (err, res) => {
+  const errorMessage = process.env.NODE_ENV === "production"
+    ? "Terjadi kesalahan internal pada server."
+    : err.message;
 
   return res.status(500).json({
     status: "error",
     code: "INTERNAL_SERVER_ERROR",
     message: errorMessage,
-
     stack: process.env.NODE_ENV === "development" ? err.stack : undefined,
   });
+};
+
+const errorHandler = (err, req, res, next) => {
+  _logError(err, req);
+
+  return sendJsonSyntaxError(err, res)
+    || sendPrismaKnownRequestError(err, res)
+    || sendPrismaValidationError(err, res)
+    || sendPrismaInitializationError(err, res)
+    || sendMulterError(err, res)
+    || sendBaseError(err, res)
+    || sendInternalServerError(err, res);
 };
 
 export default errorHandler;

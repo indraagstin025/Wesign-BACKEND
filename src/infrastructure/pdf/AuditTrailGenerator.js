@@ -311,116 +311,9 @@ export class AuditTrailGenerator {
       page.drawText(signer.name || "Unknown Signer", { x: MARGIN, y: yPos, size: 12, font: fonts.bold, color: DARK });
 
       // Signature preview image (AUDIT-17) — right-aligned, aspect-ratio preserved
-      if (signer.signatureImageUrl) {
-        try {
-          // [BUG-AUDIT-IMG] Hanya parse data URI base64. URL https akan
-          // skip preview di sini — pdfService sekarang pre-resolve URL
-          // https ke data URI sebelum pass ke generator (lihat
-          // _resolvedDataUri di pdfService step 3 → step 4).
-          const url = signer.signatureImageUrl;
-          if (!url.startsWith("data:image/")) {
-            // Defensive: skip kalau bukan data URI — generator tidak fetch.
-            throw new Error("non-data-uri-skip");
-          }
-          // Strip prefix `data:image/{png|jpeg|jpg|...};base64,`
-          const imgData = url.replace(/^data:image\/[a-z+]+;base64,/, "");
-          const imgBytes = Buffer.from(imgData, "base64");
-          if (imgBytes.length === 0 || imgBytes.length >= 512 * 1024) {
-            throw new Error("invalid-size");
-          }
+      await this._tryDrawSignerSignaturePreview(pdfDoc, page, fonts, width, yPos, signer);
 
-          // Detect format dari magic bytes (sama pattern dengan pdfService).
-          let embedded;
-          if (imgBytes[0] === 0x89 && imgBytes[1] === 0x50 && imgBytes[2] === 0x4E && imgBytes[3] === 0x47) {
-            embedded = await pdfDoc.embedPng(imgBytes);
-          } else if (imgBytes[0] === 0xFF && imgBytes[1] === 0xD8 && imgBytes[2] === 0xFF) {
-            embedded = await pdfDoc.embedJpg(imgBytes);
-          } else {
-            // Fallback try PNG → JPG
-            try {
-              embedded = await pdfDoc.embedPng(imgBytes);
-            } catch {
-              embedded = await pdfDoc.embedJpg(imgBytes);
-            }
-          }
-
-          const { width: imgW, height: imgH } = embedded.size();
-          const imgRatio = imgW / imgH;
-
-          // Box max dimensions
-          const maxW = 90;
-          const maxH = 45;
-
-          // Scale to fit while preserving aspect ratio
-          let drawW, drawH;
-          if (imgRatio > maxW / maxH) {
-            drawW = maxW;
-            drawH = maxW / imgRatio;
-          } else {
-            drawH = maxH;
-            drawW = maxH * imgRatio;
-          }
-
-          const boxPad = 5;
-          const boxW = drawW + boxPad * 2;
-          const boxH = drawH + boxPad * 2;
-          const boxX = width - MARGIN - boxW - 5;
-          const boxY = yPos - boxH - 10;
-
-          // Label above
-          page.drawText("Signature:", { x: boxX, y: boxY + boxH + 5, size: 7, font: fonts.regular, color: GRAY });
-          // Border box
-          page.drawRectangle({
-            x: boxX, y: boxY, width: boxW, height: boxH,
-            borderColor: rgb(0.8, 0.8, 0.8), borderWidth: 0.5,
-            color: rgb(1, 1, 1),
-          });
-          // Image centered in box
-          page.drawImage(embedded, { x: boxX + boxPad, y: boxY + boxPad, width: drawW, height: drawH });
-        } catch (err) {
-          // Skip preview gracefully — log untuk diagnostic, jangan crash
-          // generator kalau 1 signer punya image bermasalah.
-          if (err?.message && err.message !== "non-data-uri-skip" && err.message !== "invalid-size") {
-            console.warn(`[AuditTrail] Skip preview signature ${signer.email || "unknown"}: ${err.message}`);
-          }
-        }
-      }
-
-      yPos -= 15;
-      page.drawText("Role: Signatory", { x: MARGIN, y: yPos, size: 9, font: fonts.bold, color: MEDIUM });
-      yPos -= 13;
-      page.drawText(`Email: ${signer.email || "-"}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
-
-      // AUDIT-16: Phone number
-      if (signer.phoneNumber) {
-        yPos -= 13;
-        page.drawText(`Phone number: ${signer.phoneNumber}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
-      }
-
-      // AUDIT-15: Verification checks
-      yPos -= 13;
-      const verification = signer.verificationMethod || "Email, Account Authentication";
-      page.drawText(`Verification checks: ${verification}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
-
-      yPos -= 13;
-      const METHOD_LABELS = {
-        canvas: 'Drawn (Canvas)',
-        typed: 'Typed (Text)',
-        upload: 'Uploaded (Image)',
-        qrcode: 'QR Code',
-        initial: 'Paraf (Initials)',
-        stamp: 'Stamp',
-        text: 'Text Annotation',
-        date: 'Date Field',
-        signature: 'Drawn (Canvas)',
-      };
-      const sigFormat = METHOD_LABELS[signer.method] || "Drawn (Canvas)";
-      page.drawText(`Signature format: ${sigFormat}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
-
-      if (signer.signerId) {
-        yPos -= 13;
-        page.drawText(`Signer Identifier: ${signer.signerId}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
-      }
+      yPos = this._drawSignerIdentity(page, fonts, yPos, signer);
 
       yPos -= 20;
       yPos = this._drawActionTable(page, fonts, yPos, width, [
@@ -430,6 +323,164 @@ export class AuditTrailGenerator {
     }
 
     this._drawPageFooter(page, fonts, data.documentId, width);
+    return yPos;
+  }
+
+  /**
+   * @private
+   * Embed gambar preview signature dari data URI base64. Mengembalikan
+   * embedded image atau `null`. Hanya menerima data URI (bukan https) —
+   * pdfService sudah pre-resolve URL https ke data URI sebelum pass ke sini.
+   * Throw error dengan pesan `non-data-uri-skip` / `invalid-size` untuk
+   * skip senyap.
+   */
+  async _embedSignaturePreviewImage(pdfDoc, signatureImageUrl) {
+    if (!signatureImageUrl) return null;
+
+    const url = signatureImageUrl;
+    if (!url.startsWith("data:image/")) {
+      // Defensive: skip kalau bukan data URI — generator tidak fetch.
+      throw new Error("non-data-uri-skip");
+    }
+    // Strip prefix `data:image/{png|jpeg|jpg|...};base64,`
+    const imgData = url.replace(/^data:image\/[a-z+]+;base64,/, "");
+    const imgBytes = Buffer.from(imgData, "base64");
+    if (imgBytes.length === 0 || imgBytes.length >= 512 * 1024) {
+      throw new Error("invalid-size");
+    }
+
+    // Detect format dari magic bytes (sama pattern dengan pdfService).
+    if (imgBytes[0] === 0x89 && imgBytes[1] === 0x50 && imgBytes[2] === 0x4E && imgBytes[3] === 0x47) {
+      return pdfDoc.embedPng(imgBytes);
+    }
+    if (imgBytes[0] === 0xFF && imgBytes[1] === 0xD8 && imgBytes[2] === 0xFF) {
+      return pdfDoc.embedJpg(imgBytes);
+    }
+    // Fallback try PNG → JPG
+    try {
+      return await pdfDoc.embedPng(imgBytes);
+    } catch {
+      return pdfDoc.embedJpg(imgBytes);
+    }
+  }
+
+  /**
+   * @private
+   * Hitung geometri box gambar (fit ke max 90x45, aspect-ratio preserved).
+   */
+  _getFittedImageBox(embedded, width, yPos) {
+    const { width: imgW, height: imgH } = embedded.size();
+    const imgRatio = imgW / imgH;
+
+    // Box max dimensions
+    const maxW = 90;
+    const maxH = 45;
+
+    // Scale to fit while preserving aspect ratio
+    let drawW, drawH;
+    if (imgRatio > maxW / maxH) {
+      drawW = maxW;
+      drawH = maxW / imgRatio;
+    } else {
+      drawH = maxH;
+      drawW = maxH * imgRatio;
+    }
+
+    const boxPad = 5;
+    const boxW = drawW + boxPad * 2;
+    const boxH = drawH + boxPad * 2;
+    const boxX = width - MARGIN - boxW - 5;
+    const boxY = yPos - boxH - 10;
+
+    return { drawW, drawH, boxW, boxH, boxX, boxY, boxPad };
+  }
+
+  /**
+   * @private
+   * Gambar label + border box + image preview signature.
+   */
+  _drawSignaturePreview(page, fonts, embedded, width, yPos) {
+    const { drawW, drawH, boxW, boxH, boxX, boxY, boxPad } = this._getFittedImageBox(embedded, width, yPos);
+
+    // Label above
+    page.drawText("Signature:", { x: boxX, y: boxY + boxH + 5, size: 7, font: fonts.regular, color: GRAY });
+    // Border box
+    page.drawRectangle({
+      x: boxX, y: boxY, width: boxW, height: boxH,
+      borderColor: rgb(0.8, 0.8, 0.8), borderWidth: 0.5,
+      color: rgb(1, 1, 1),
+    });
+    // Image centered in box
+    page.drawImage(embedded, { x: boxX + boxPad, y: boxY + boxPad, width: drawW, height: drawH });
+  }
+
+  /**
+   * @private
+   * Orchestrate embed + draw signature preview. Best-effort: kalau image
+   * bermasalah, skip preview tanpa menggagalkan audit trail.
+   */
+  async _tryDrawSignerSignaturePreview(pdfDoc, page, fonts, width, yPos, signer) {
+    if (!signer.signatureImageUrl) return;
+    try {
+      // [BUG-AUDIT-IMG] Hanya parse data URI base64. URL https akan
+      // skip preview di sini — pdfService sekarang pre-resolve URL
+      // https ke data URI sebelum pass ke generator (lihat
+      // _resolvedDataUri di pdfService step 3 → step 4).
+      const embedded = await this._embedSignaturePreviewImage(pdfDoc, signer.signatureImageUrl);
+      if (embedded) {
+        this._drawSignaturePreview(page, fonts, embedded, width, yPos);
+      }
+    } catch (err) {
+      // Skip preview gracefully — log untuk diagnostic, jangan crash
+      // generator kalau 1 signer punya image bermasalah.
+      if (err?.message && err.message !== "non-data-uri-skip" && err.message !== "invalid-size") {
+        console.warn(`[AuditTrail] Skip preview signature ${signer.email || "unknown"}: ${err.message}`);
+      }
+    }
+  }
+
+  /**
+   * @private
+   * Gambar metadata signer (role, email, phone, verification, format, id).
+   * @returns {number} yPos terbaru.
+   */
+  _drawSignerIdentity(page, fonts, yPos, signer) {
+    yPos -= 15;
+    page.drawText("Role: Signatory", { x: MARGIN, y: yPos, size: 9, font: fonts.bold, color: MEDIUM });
+    yPos -= 13;
+    page.drawText(`Email: ${signer.email || "-"}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
+
+    // AUDIT-16: Phone number
+    if (signer.phoneNumber) {
+      yPos -= 13;
+      page.drawText(`Phone number: ${signer.phoneNumber}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
+    }
+
+    // AUDIT-15: Verification checks
+    yPos -= 13;
+    const verification = signer.verificationMethod || "Email, Account Authentication";
+    page.drawText(`Verification checks: ${verification}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
+
+    yPos -= 13;
+    const METHOD_LABELS = {
+      canvas: 'Drawn (Canvas)',
+      typed: 'Typed (Text)',
+      upload: 'Uploaded (Image)',
+      qrcode: 'QR Code',
+      initial: 'Paraf (Initials)',
+      stamp: 'Stamp',
+      text: 'Text Annotation',
+      date: 'Date Field',
+      signature: 'Drawn (Canvas)',
+    };
+    const sigFormat = METHOD_LABELS[signer.method] || "Drawn (Canvas)";
+    page.drawText(`Signature format: ${sigFormat}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
+
+    if (signer.signerId) {
+      yPos -= 13;
+      page.drawText(`Signer Identifier: ${signer.signerId}`, { x: MARGIN, y: yPos, size: 9, font: fonts.regular, color: MEDIUM });
+    }
+
     return yPos;
   }
 

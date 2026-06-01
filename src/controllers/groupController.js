@@ -8,6 +8,26 @@ import GroupError from "../errors/GroupError.js";
 const ALLOWED_INVITATION_ROLES = ["member", "admin_group", "viewer"];
 const MAX_GROUP_NAME_LENGTH = 100;
 
+const normalizeUserAvatar = (user) => {
+  if (user) {
+    user.profilePictureUrl = formatAvatarUrl(user.profilePictureUrl);
+  }
+};
+
+const normalizeMemberAvatars = (members = []) => {
+  for (const member of members) {
+    normalizeUserAvatar(member.user);
+  }
+};
+
+const normalizeSignerRequestAvatars = (documents = []) => {
+  for (const doc of documents) {
+    for (const sr of doc.signerRequests || []) {
+      normalizeUserAvatar(sr.user);
+    }
+  }
+};
+
 /**
  * [BE-18] Single-pass avatar normalization untuk response getGroupById.
  *
@@ -17,30 +37,9 @@ const MAX_GROUP_NAME_LENGTH = 100;
  */
 function normalizeGroupAvatars(group) {
   if (!group) return;
-
-  if (group.admin) {
-    group.admin.profilePictureUrl = formatAvatarUrl(group.admin.profilePictureUrl);
-  }
-
-  if (group.members) {
-    for (const member of group.members) {
-      if (member.user) {
-        member.user.profilePictureUrl = formatAvatarUrl(member.user.profilePictureUrl);
-      }
-    }
-  }
-
-  if (group.documents) {
-    for (const doc of group.documents) {
-      if (doc.signerRequests) {
-        for (const sr of doc.signerRequests) {
-          if (sr.user) {
-            sr.user.profilePictureUrl = formatAvatarUrl(sr.user.profilePictureUrl);
-          }
-        }
-      }
-    }
-  }
+  normalizeUserAvatar(group.admin);
+  normalizeMemberAvatars(group.members);
+  normalizeSignerRequestAvatars(group.documents);
 }
 
 /**

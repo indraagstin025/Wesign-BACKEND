@@ -1,11 +1,11 @@
-import { fileURLToPath } from "url";
-import { dirname } from "path";
+import { fileURLToPath } from "node:url";
+import { dirname } from "node:path";
 import pkg from "pdf-lib";
 const { PDFDocument, PDFName, PDFNumber, PDFString, rgb, StandardFonts } = pkg;
 import QRCode from "qrcode";
-import crypto from "crypto";
-import path from "path";
-import fs from "fs";
+import crypto from "node:crypto";
+import path from "node:path";
+import fs from "node:fs";
 import { SignPdf } from "@signpdf/signpdf";
 import { P12Signer } from "@signpdf/signer-p12";
 import { plainAddPlaceholder } from "@signpdf/placeholder-plain";
@@ -55,6 +55,11 @@ import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js
 let cachedP12Buffer = null;
 const PDF_SIGNING_CONCURRENCY = Number(process.env.PDF_SIGNING_CONCURRENCY || 1);
 const limitPdfSigning = createAsyncLimiter(PDF_SIGNING_CONCURRENCY);
+const MAX_SIGNATURE_IMAGE_BYTES = 512 * 1024; // 512KB max per signature image
+
+// Deteksi format gambar via magic bytes.
+const isPngBytes = (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+const isJpegBytes = (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 
 function getP12Buffer() {
   if (cachedP12Buffer) return cachedP12Buffer;
@@ -130,6 +135,72 @@ export class PDFService {
     if (!certPassword) throw CommonError.InternalServerError("Konfigurasi Error: CERT_PASSWORD belum diset.");
 
     // 1. Load Data
+    const version = await this._loadPdfVersionForSigning(documentVersionId);
+    if (!signaturesToEmbed?.length) throw SignatureError.MissingSignatureData();
+
+    // 2. Load PDF
+    const pdfDoc = await this._loadPdfDocument(version, documentVersionId, pdfStartMemory);
+
+    // 3. Prepare + draw visual signatures.
+    const signaturesToEmbedWithImages = await this._prepareSignaturesWithImages(pdfDoc, signaturesToEmbed);
+    logMemoryUsage("pdf.sign.after-images", {
+      documentVersionId,
+      embeddedSignatureCount: signaturesToEmbedWithImages.filter(Boolean).length,
+    }, pdfStartMemory);
+
+    this._drawVisualSignatures(pdfDoc, signaturesToEmbedWithImages);
+
+    // 4. Build audit data + generate audit trail (pre-signing).
+    const buildAuditData = this._buildAuditDataFactory({
+      version,
+      pdfDoc,
+      signaturesToEmbed,
+      options,
+      dataUriById: this._buildSignatureDataUriMap(signaturesToEmbedWithImages),
+    });
+
+    const audit = await this._prepareAuditTrailBeforeSigning(pdfDoc, options, buildAuditData);
+    const accessCode = audit.accessCode;
+    let auditTrailBuffer = audit.auditTrailBuffer;
+    const auditMode = audit.auditMode;
+
+    logMemoryUsage("pdf.sign.after-audit", {
+      documentVersionId,
+      auditTrailBytes: auditTrailBuffer?.length || 0,
+      auditTrailMode: auditMode,
+    }, pdfStartMemory);
+
+    // 5. Digital Signing (Crypto)
+    const signedPdfBuffer = await this._signPdfBuffer(pdfDoc, certPassword, documentVersionId, pdfStartMemory);
+
+    // AUDIT-14/20: Untuk mode separate, generate audit trail SETELAH signing
+    // sehingga signedHash bisa diisi.
+    if (auditMode === "separate" && accessCode) {
+      auditTrailBuffer = await this._generateSeparateAuditTrailAfterSigning(signedPdfBuffer, buildAuditData, accessCode);
+    }
+
+    // 6. Upload signed PDF
+    const finalUrl = await this._uploadSignedPdf(version, signedPdfBuffer);
+
+    logMemoryUsage("pdf.sign.after-upload", {
+      documentVersionId,
+      signedBytes: signedPdfBuffer.length,
+      auditTrailBytes: auditTrailBuffer?.length || 0,
+    }, pdfStartMemory);
+
+    return {
+      signedFileBuffer: signedPdfBuffer,
+      publicUrl: finalUrl,
+      accessCode: accessCode,
+      auditTrailBuffer: auditTrailBuffer,
+    };
+  }
+
+  /**
+   * @private
+   * Load versi dokumen (variant light) untuk signing. [M-11]
+   */
+  async _loadPdfVersionForSigning(documentVersionId) {
     let version;
     try {
       // [M-11] Pakai variant light — pdfService hanya butuh url, hash, userId,
@@ -139,9 +210,14 @@ export class PDFService {
       throw CommonError.DatabaseError(`Gagal mengambil versi dokumen: ${err.message}`);
     }
     if (!version) throw DocumentError.NotFound(`Versi dokumen ID '${documentVersionId}' tidak ditemukan.`);
-    if (!signaturesToEmbed?.length) throw SignatureError.MissingSignatureData();
+    return version;
+  }
 
-    // 2. Load PDF
+  /**
+   * @private
+   * Download file + load ke PDFDocument. Map error encrypted ke domain error.
+   */
+  async _loadPdfDocument(version, documentVersionId, pdfStartMemory) {
     let pdfBuffer = await this.fileStorage.downloadFileAsBuffer(version.url);
     logMemoryUsage("pdf.sign.after-download", {
       documentVersionId,
@@ -150,106 +226,119 @@ export class PDFService {
       originalBytes: pdfBuffer.length,
     }, pdfStartMemory);
 
-    let pdfDoc;
     try {
-      pdfDoc = await PDFDocument.load(pdfBuffer);
+      const pdfDoc = await PDFDocument.load(pdfBuffer);
       pdfBuffer = null;
+      return pdfDoc;
     } catch (error) {
       pdfBuffer = null;
       if (error.message?.includes("is encrypted")) throw DocumentError.EncryptedFileNotAllowed("Dokumen terenkripsi");
       throw CommonError.InternalServerError(`Gagal memproses PDF: ${error.message}`);
     }
+  }
 
-    // 3. Prepare Visual Signatures.
-    // Memory note: process sequentially and cache by URL/data URI within one
-    // document, so repeated signatures do not fetch/decode/embed the same
-    // image multiple times.
-    const MAX_SIGNATURE_IMAGE_BYTES = 512 * 1024; // 512KB max per signature image
+  /**
+   * @private
+   * Ambil bytes gambar signature dari data URI atau HTTPS (lewat SSRF guard).
+   * @returns {Promise<Buffer|null>} null bila format tidak dikenali / fetch gagal / ditolak guard.
+   */
+  async _getSignatureImageBytes(url) {
+    if (url.startsWith("data:image/")) {
+      // Base64 data URL — extract bytes
+      const base64Data = url.replace(/^data:image\/[a-z+]+;base64,/, "");
+      return Buffer.from(base64Data, "base64");
+    }
 
+    if (url.startsWith("https://")) {
+      // [CR-5] Remote HTTPS URL — wajib lolos SSRF guard:
+      //   1. Protokol harus https (cegah file://, gopher://, dll)
+      //   2. Host harus di allowlist (Backblaze, Supabase, custom)
+      //   3. DNS resolution tidak boleh ke private IP (cegah metadata service / DNS rebinding)
+      //   4. Fetch dengan timeout 5 detik + size cap 1MB
+      try {
+        await assertSafeOutboundUrl(url);
+      } catch (err) {
+        console.warn(`[PDFService] URL ditolak SSRF guard: ${err.message}. Skipped.`);
+        return null;
+      }
+      try {
+        return await safeFetchBuffer(url, { timeoutMs: 5000, maxBytes: MAX_SIGNATURE_IMAGE_BYTES });
+      } catch (err) {
+        console.warn(`[PDFService] Gagal fetch image: ${err.message}. Skipped.`);
+        return null;
+      }
+    }
+
+    console.warn("[PDFService] Format signatureImageUrl tidak dikenali (harus data URI atau https://). Skipped.");
+    return null;
+  }
+
+  /**
+   * @private
+   * Embed bytes gambar ke pdfDoc. Return { embeddedImage, imageMime }.
+   */
+  async _embedSignatureImageBytes(pdfDoc, imageBytes) {
+    if (isPngBytes(imageBytes)) {
+      return { embeddedImage: await pdfDoc.embedPng(imageBytes), imageMime: "png" };
+    }
+    if (isJpegBytes(imageBytes)) {
+      return { embeddedImage: await pdfDoc.embedJpg(imageBytes), imageMime: "jpeg" };
+    }
+    // Coba PNG dulu, fallback ke JPG
+    try {
+      return { embeddedImage: await pdfDoc.embedPng(imageBytes), imageMime: "png" };
+    } catch {
+      return { embeddedImage: await pdfDoc.embedJpg(imageBytes), imageMime: "jpeg" };
+    }
+  }
+
+  /**
+   * @private
+   * Resolve satu signature image: cache lookup → get bytes → size check →
+   * embed → cache write. Return { embeddedImage, dataUri } atau null.
+   */
+  async _resolveSignatureImageForPdf(pdfDoc, signatureImageCache, sig) {
+    const url = sig.signatureImageUrl;
+    if (signatureImageCache.has(url)) return signatureImageCache.get(url);
+
+    let imageBytes = await this._getSignatureImageBytes(url);
+    if (!imageBytes) return null;
+
+    // Validasi ukuran image (mencegah DoS via image besar)
+    if (imageBytes.length > MAX_SIGNATURE_IMAGE_BYTES) {
+      console.warn(`[PDFService] Signature image terlalu besar (${(imageBytes.length / 1024).toFixed(0)}KB > 512KB). Skipped.`);
+      return null;
+    }
+
+    try {
+      const { embeddedImage, imageMime } = await this._embedSignatureImageBytes(pdfDoc, imageBytes);
+      // [BUG-AUDIT-IMG] Attach _resolvedDataUri supaya audit trail tidak
+      // perlu re-fetch URL https. AuditTrailGenerator hardcode parse
+      // data URI base64 (tidak support https), jadi kalau personal /
+      // package signing pakai saved asset dari Backblaze, audit trail
+      // tidak akan punya foto signature. Pre-resolve di sini biar single
+      // fetch dipakai untuk visual embed + audit preview.
+      const dataUri = `data:image/${imageMime};base64,${imageBytes.toString("base64")}`;
+      const resolvedImage = { embeddedImage, dataUri };
+      signatureImageCache.set(url, resolvedImage);
+      imageBytes = null;
+      return resolvedImage;
+    } catch (err) {
+      console.warn(`[PDFService] Gagal embed signature image: ${err.message}. Skipped.`);
+      return null;
+    }
+  }
+
+  /**
+   * @private
+   * Resolve + embed semua signature image.
+   * Memory note: process sequentially and cache by URL/data URI within one
+   * document, so repeated signatures do not fetch/decode/embed the same
+   * image multiple times.
+   */
+  async _prepareSignaturesWithImages(pdfDoc, signaturesToEmbed) {
     const signatureImageCache = new Map();
     const signaturesToEmbedWithImages = [];
-
-    const resolveSignatureImage = async (sig) => {
-      let imageBytes;
-      const url = sig.signatureImageUrl;
-      if (signatureImageCache.has(url)) return signatureImageCache.get(url);
-
-      if (url.startsWith('data:image/')) {
-        // Base64 data URL — extract bytes
-        const base64Data = url.replace(/^data:image\/[a-z+]+;base64,/, "");
-        imageBytes = Buffer.from(base64Data, "base64");
-      } else if (url.startsWith('https://')) {
-        // [CR-5] Remote HTTPS URL — wajib lolos SSRF guard:
-        //   1. Protokol harus https (cegah file://, gopher://, dll)
-        //   2. Host harus di allowlist (Backblaze, Supabase, custom)
-        //   3. DNS resolution tidak boleh ke private IP (cegah metadata service / DNS rebinding)
-        //   4. Fetch dengan timeout 5 detik + size cap 1MB
-        try {
-          await assertSafeOutboundUrl(url);
-        } catch (err) {
-          console.warn(`[PDFService] URL ditolak SSRF guard: ${err.message}. Skipped.`);
-          return null;
-        }
-
-        try {
-          imageBytes = await safeFetchBuffer(url, {
-            timeoutMs: 5000,
-            maxBytes: MAX_SIGNATURE_IMAGE_BYTES,
-          });
-        } catch (err) {
-          console.warn(`[PDFService] Gagal fetch image: ${err.message}. Skipped.`);
-          return null;
-        }
-      } else {
-        console.warn("[PDFService] Format signatureImageUrl tidak dikenali (harus data URI atau https://). Skipped.");
-        return null;
-      }
-
-      // Validasi ukuran image (mencegah DoS via image besar)
-      if (imageBytes.length > MAX_SIGNATURE_IMAGE_BYTES) {
-        console.warn(`[PDFService] Signature image terlalu besar (${(imageBytes.length / 1024).toFixed(0)}KB > 512KB). Skipped.`);
-        return null;
-      }
-
-      // Embed berdasarkan format (PNG atau JPEG)
-      try {
-        let embeddedImage;
-        let imageMime = "png";
-        // Check PNG magic bytes
-        if (imageBytes[0] === 0x89 && imageBytes[1] === 0x50 && imageBytes[2] === 0x4E && imageBytes[3] === 0x47) {
-          embeddedImage = await pdfDoc.embedPng(imageBytes);
-          imageMime = "png";
-        } 
-        // Check JPEG magic bytes (FF D8 FF)
-        else if (imageBytes[0] === 0xFF && imageBytes[1] === 0xD8 && imageBytes[2] === 0xFF) {
-          embeddedImage = await pdfDoc.embedJpg(imageBytes);
-          imageMime = "jpeg";
-        } else {
-          // Coba PNG dulu, fallback ke JPG
-          try {
-            embeddedImage = await pdfDoc.embedPng(imageBytes);
-            imageMime = "png";
-          } catch {
-            embeddedImage = await pdfDoc.embedJpg(imageBytes);
-            imageMime = "jpeg";
-          }
-        }
-        // [BUG-AUDIT-IMG] Attach _resolvedDataUri supaya audit trail tidak
-        // perlu re-fetch URL https. AuditTrailGenerator hardcode parse
-        // data URI base64 (tidak support https), jadi kalau personal /
-        // package signing pakai saved asset dari Backblaze, audit trail
-        // tidak akan punya foto signature. Pre-resolve di sini biar single
-        // fetch dipakai untuk visual embed + audit preview.
-        const dataUri = `data:image/${imageMime};base64,${imageBytes.toString("base64")}`;
-        const resolvedImage = { embeddedImage, dataUri };
-        signatureImageCache.set(url, resolvedImage);
-        imageBytes = null;
-        return resolvedImage;
-      } catch (err) {
-        console.warn(`[PDFService] Gagal embed signature image: ${err.message}. Skipped.`);
-        return null;
-      }
-    };
 
     for (const sig of signaturesToEmbed) {
       if (!sig.signatureImageUrl || !sig.width || !sig.height) {
@@ -257,20 +346,21 @@ export class PDFService {
         continue;
       }
 
-      const resolvedImage = await resolveSignatureImage(sig);
+      const resolvedImage = await this._resolveSignatureImageForPdf(pdfDoc, signatureImageCache, sig);
       signaturesToEmbedWithImages.push(resolvedImage
         ? { ...sig, embeddedImage: resolvedImage.embeddedImage, _resolvedDataUri: resolvedImage.dataUri }
         : null
       );
     }
     signatureImageCache.clear();
+    return signaturesToEmbedWithImages;
+  }
 
-    logMemoryUsage("pdf.sign.after-images", {
-      documentVersionId,
-      embeddedSignatureCount: signaturesToEmbedWithImages.filter(Boolean).length,
-    }, pdfStartMemory);
-
-    // Draw Visual Signatures
+  /**
+   * @private
+   * Gambar visual signature ke halaman PDF (fit image ke box + centering).
+   */
+  _drawVisualSignatures(pdfDoc, signaturesToEmbedWithImages) {
     for (const sig of signaturesToEmbedWithImages) {
       if (!sig) continue;
 
@@ -306,32 +396,29 @@ export class PDFService {
 
       createLockedStampAnnotation(pdfDoc, page, sig.embeddedImage, x, y, finalWidth, finalHeight);
     }
+  }
 
-    // 4. GENERATE AUDIT TRAIL
-    // Mode: "embedded" (default) = halaman di akhir PDF
-    //       "separate" = PDF terpisah (return auditTrailBuffer)
-    //       "none" = tanpa audit trail
-    let accessCode = null;
-    let auditTrailBuffer = null;
-    const auditMode = options.auditTrailMode || "embedded"; // "embedded" | "separate" | "none"
-
-    // [BUG-AUDIT-IMG] Build lookup map id -> resolved data URI dari hasil
-    // visual embed di step 3. AuditTrailGenerator butuh data URI base64
-    // (tidak support https), jadi kalau signatureImageUrl berupa URL
-    // Backblaze (saved asset di personal/package), kita pakai data URI
-    // yang sudah di-fetch + decode di step 3 supaya:
-    //   - Tidak duplicate fetch + SSRF guard.
-    //   - Audit trail dapat foto signature meski source URL https.
-    // Hoisted ke scope outer karena dipakai 2x: untuk audit embedded di
-    // step 4 dan untuk audit separate (re-build dengan signedHash) di
-    // step setelah signing.
+  /**
+   * @private
+   * Build map id -> resolved data URI dari hasil visual embed (step 3).
+   * [BUG-AUDIT-IMG] AuditTrailGenerator butuh data URI base64 (tidak support https).
+   */
+  _buildSignatureDataUriMap(signaturesToEmbedWithImages) {
     const dataUriById = new Map();
     for (const item of signaturesToEmbedWithImages) {
       if (item && item.id && item._resolvedDataUri) {
         dataUriById.set(item.id, item._resolvedDataUri);
       }
     }
+    return dataUriById;
+  }
 
+  /**
+   * @private
+   * Factory builder audit data — closure atas version/pdfDoc/signatures/
+   * options/dataUriById. accessCode & signedHash di-pass per panggilan.
+   */
+  _buildAuditDataFactory({ version, pdfDoc, signaturesToEmbed, options, dataUriById }) {
     const buildAuditSigner = (sig) => ({
       name: sig.signerName || "Unknown Signer",
       email: sig.signerEmail || "-",
@@ -348,7 +435,7 @@ export class PDFService {
       signatureImageUrl: dataUriById.get(sig.id) || sig.signatureImageUrl || null,
     });
 
-    const buildAuditData = ({ signedHash = null } = {}) => ({
+    return ({ signedHash = null, accessCode = null } = {}) => ({
       documentTitle: version.document?.title || "Untitled Document",
       documentId: version.document?.id || version.documentId,
       originalHash: version.hash || "-",
@@ -366,12 +453,25 @@ export class PDFService {
         .filter((sig) => (sig.category || 'signing') === 'signing')
         .map(buildAuditSigner),
     });
+  }
+
+  /**
+   * @private
+   * Generate access code + audit trail sebelum signing.
+   * Mode: "embedded" (default) = halaman di akhir PDF
+   *       "separate" = PDF terpisah (return auditTrailBuffer)
+   *       "none" = tanpa audit trail
+   * @returns {Promise<{accessCode: string|null, auditTrailBuffer: Buffer|null, auditMode: string}>}
+   */
+  async _prepareAuditTrailBeforeSigning(pdfDoc, options, buildAuditData) {
+    const auditMode = options.auditTrailMode || "embedded"; // "embedded" | "separate" | "none"
+    let accessCode = null;
+    let auditTrailBuffer = null;
 
     if (options.displayQrCode && options.verificationUrl && auditMode !== "none") {
       accessCode = crypto.randomBytes(3).toString("hex").toUpperCase();
 
-      const auditData = buildAuditData(); // signedHash null untuk embedded mode
-
+      const auditData = buildAuditData({ accessCode }); // signedHash null untuk embedded mode
       const auditGenerator = new AuditTrailGenerator();
 
       if (auditMode === "embedded") {
@@ -382,16 +482,17 @@ export class PDFService {
       }
     }
 
-    logMemoryUsage("pdf.sign.after-audit", {
-      documentVersionId,
-      auditTrailBytes: auditTrailBuffer?.length || 0,
-      auditTrailMode: auditMode,
-    }, pdfStartMemory);
+    return { accessCode, auditTrailBuffer, auditMode };
+  }
 
-    // 5. Digital Signing (Crypto)
+  /**
+   * @private
+   * Save visual PDF, tambah placeholder, lalu sign secara kriptografis.
+   */
+  async _signPdfBuffer(pdfDoc, certPassword, documentVersionId, pdfStartMemory) {
     let pdfVisualBytes = await pdfDoc.save({
       useObjectStreams: false, // JANGAN set ke true krena node-signpdf butuh struktur xref standar
-      addDefaultFonts: true 
+      addDefaultFonts: true
     });
     logMemoryUsage("pdf.sign.after-visual-save", {
       documentVersionId,
@@ -414,6 +515,7 @@ export class PDFService {
     const p12Buffer = getP12Buffer();
 
     let signedPdfBuffer;
+    const placeholderBytes = pdfWithPlaceholder.length;
     try {
       const p12Signer = new P12Signer(p12Buffer, { passphrase: certPassword });
       const signPdf = new SignPdf();
@@ -426,45 +528,39 @@ export class PDFService {
 
     logMemoryUsage("pdf.sign.after-crypto", {
       documentVersionId,
-      placeholderBytes: pdfWithPlaceholder.length,
+      placeholderBytes,
       signedBytes: signedPdfBuffer.length,
     }, pdfStartMemory);
 
-    // AUDIT-14/20: Untuk mode separate, generate audit trail SETELAH signing
-    // sehingga signedHash bisa diisi.
-    if (auditMode === "separate" && accessCode) {
-      const { Hasher } = await import("../infrastructure/hashing/Hasher.js");
-      const hasher = new Hasher();
-      const signedHash = hasher.sha256Hex(signedPdfBuffer);
+    return signedPdfBuffer;
+  }
 
-      // [BUG-AUDIT-IMG] Reuse buildAuditData (yang pakai dataUriById lookup)
-      // supaya foto signature tetap muncul di audit trail terpisah meski
-      // source URL https Backblaze. Sebelumnya inline rebuild di sini
-      // duplicate logic dan tidak kebagian fix.
-      const auditDataWithHash = buildAuditData({ signedHash });
+  /**
+   * @private
+   * Regenerate audit trail terpisah setelah signing, dengan signedHash terisi.
+   * [BUG-AUDIT-IMG] Reuse buildAuditData (yang pakai dataUriById lookup)
+   * supaya foto signature tetap muncul di audit trail terpisah meski
+   * source URL https Backblaze.
+   */
+  async _generateSeparateAuditTrailAfterSigning(signedPdfBuffer, buildAuditData, accessCode) {
+    const { Hasher } = await import("../infrastructure/hashing/Hasher.js");
+    const hasher = new Hasher();
+    const signedHash = hasher.sha256Hex(signedPdfBuffer);
 
-      const auditGenerator = new AuditTrailGenerator();
-      auditTrailBuffer = await auditGenerator.generateSeparate(auditDataWithHash);
-    }
+    const auditDataWithHash = buildAuditData({ signedHash, accessCode });
+    const auditGenerator = new AuditTrailGenerator();
+    return auditGenerator.generateSeparate(auditDataWithHash);
+  }
 
+  /**
+   * @private
+   * Upload signed PDF ke storage, return public URL.
+   */
+  async _uploadSignedPdf(version, signedPdfBuffer) {
     const documentOwnerId = version.userId;
     const ext = path.extname(version.document.title) || ".pdf";
     const uniqueName = `${crypto.randomBytes(16).toString("hex")}${ext}`;
     const signedPath = `signed-documents/${documentOwnerId}/${uniqueName}`;
-
-    const finalUrl = await this.fileStorage.uploadFile(signedPath, signedPdfBuffer, "application/pdf");
-
-    logMemoryUsage("pdf.sign.after-upload", {
-      documentVersionId,
-      signedBytes: signedPdfBuffer.length,
-      auditTrailBytes: auditTrailBuffer?.length || 0,
-    }, pdfStartMemory);
-
-    return {
-      signedFileBuffer: signedPdfBuffer,
-      publicUrl: finalUrl,
-      accessCode: accessCode,
-      auditTrailBuffer: auditTrailBuffer,
-    };
+    return this.fileStorage.uploadFile(signedPath, signedPdfBuffer, "application/pdf");
   }
 }

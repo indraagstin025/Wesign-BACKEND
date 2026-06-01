@@ -20,6 +20,7 @@ const REDIS_RT_USER_SET = "rt_user:";       // rt_user:<userId> → Set of activ
 const REDIS_RT_REVOKED_PREFIX = "rt_revoked:"; // rt_revoked:<token_string> → Token Reuse Detection
 const REFRESH_TOKEN_TTL = 7 * 24 * 60 * 60; // 7 Hari dalam detik (604800)
 const REVOKED_TOKEN_TTL = 8 * 24 * 60 * 60; // 8 Hari (sedikit lebih lama untuk detection window)
+const REFRESH_REUSE_GRACE_SECONDS = 10; // [H-10] window benign rotation race
 
 class PrismaAuthRepository extends AuthRepository {
   /**
@@ -220,122 +221,177 @@ class PrismaAuthRepository extends AuthRepository {
   async refreshToken(oldToken, fingerprint = {}) {
     try {
       // 1. Verifikasi JWT signature & expiry
-      let decoded;
-      try {
-        decoded = jwt.verify(oldToken, REFRESH_TOKEN_SECRET);
-      } catch (jwtError) {
-        if (jwtError.name === 'TokenExpiredError') {
-          throw AuthError.SessionExpired("Refresh token telah kadaluarsa. Silakan login kembali.");
-        }
-        throw AuthError.InvalidToken("Refresh token tidak valid.");
-      }
+      this._verifyRefreshJwt(oldToken);
 
       // 2. Cari token di DB
-      const storedToken = await this.prisma.refreshToken.findUnique({
-        where: { token: oldToken },
-        include: { user: true }
-      });
-
-      if (!storedToken) {
-        throw AuthError.InvalidToken("Refresh token tidak ditemukan. Silakan login kembali.");
-      }
+      const storedToken = await this._findStoredRefreshToken(oldToken);
 
       // 3. 🛡️ TOKEN REUSE DETECTION dengan GRACE PERIOD
-      //
-      // [H-10] Sebelumnya: setiap token revoked yang dipakai ulang langsung
-      //   revoke ALL sesi user — agresif untuk skenario benign multi-tab di
-      //   mana 2 tab refresh hampir bersamaan, salah satu lihat token revoked
-      //   dari tab lain dan ter-trigger.
-      //
-      //   Sekarang: cek `revokedAt` — kalau revoke baru terjadi dalam
-      //   GRACE_SECONDS terakhir, asumsikan benign rotation race. Re-issue
-      //   token dari `replacedById` (token baru yang sudah dibuat sebelumnya)
-      //   alih-alih revoke semua. Bila revoked > grace period → masih asumsi
-      //   theft, revoke semua sesuai pattern semula.
-      const GRACE_SECONDS = 10;
       if (storedToken.isRevoked) {
-        const revokedAt = storedToken.revokedAt;
-        const withinGrace = revokedAt && (Date.now() - new Date(revokedAt).getTime()) < GRACE_SECONDS * 1000;
-
-        if (withinGrace && storedToken.replacedById) {
-          // Benign reuse — kembalikan token replacement (yang sudah ada).
-          const replacement = await this.prisma.refreshToken.findUnique({
-            where: { id: storedToken.replacedById },
-            include: { user: true },
-          });
-          if (replacement && !replacement.isRevoked && replacement.expiresAt > new Date()) {
-            console.warn(`[AUTH] Benign refresh reuse dalam ${GRACE_SECONDS}s grace untuk user ${storedToken.userId} — re-issue dari replacement.`);
-            const user = replacement.user;
-            const newAccessToken = this._generateAccessToken(user);
-            return {
-              session: { access_token: newAccessToken, refresh_token: replacement.token, expires_in: 900 },
-              user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
-            };
-          }
-        }
-
-        // Reuse di luar grace period atau replacement tidak valid → token theft.
-        console.warn(`[SECURITY] Token reuse terdeteksi untuk user ${storedToken.userId} (di luar grace ${GRACE_SECONDS}s). Mencabut semua sesi.`);
-        await this.prisma.refreshToken.updateMany({
-          where: { userId: storedToken.userId, isRevoked: false },
-          data: { isRevoked: true, revokedAt: new Date() }
-        });
-        throw AuthError.InvalidToken(
-          "Aktivitas mencurigakan terdeteksi. Semua sesi telah dicabut untuk keamanan. Silakan login kembali."
-        );
+        return await this._handleRevokedRefreshToken(storedToken);
       }
 
-      // 3. ROTASI TOKEN — Atomic transaction.
-      //   [H-10] Track replacement chain (replacedById + revokedAt) agar
-      //   benign reuse di tab lain bisa dideteksi via grace period.
-      //
-      //   Catatan: Redis hanya dipakai sebagai cache for fast lookup di
-      //   loginUser. Source of truth untuk reuse detection adalah Postgres
-      //   (storedToken.isRevoked / revokedAt / replacedById). Sebelumnya
-      //   ada double-check ke Redis di sini yang bikin login fresh gagal
-      //   refresh kalau Redis miss (cache evict, restart, dll).
-      const user = storedToken.user;
-      const newAccessToken = this._generateAccessToken(user);
-      const newRefreshToken = this._generateRefreshToken(user);
-
-      await this.prisma.$transaction(async (tx) => {
-        // Create token baru DULU agar dapat ID-nya untuk replacedById.
-        const newRow = await tx.refreshToken.create({
-          data: {
-            token: newRefreshToken,
-            userId: user.id,
-            ipAddress: fingerprint.ip,
-            userAgent: fingerprint.userAgent,
-            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-          }
-        });
-
-        // Revoke token lama dengan timestamp + replacedById.
-        await tx.refreshToken.update({
-          where: { id: storedToken.id },
-          data: {
-            isRevoked: true,
-            revokedAt: new Date(),
-            replacedById: newRow.id,
-          }
-        });
-      });
-
-      // Sync Redis cache: tambah token baru, revoke yang lama.
-      // Best-effort — kalau Redis gagal, refresh tetap sukses karena
-      // Postgres adalah source of truth.
-      await this._saveRefreshTokenToRedis(newRefreshToken, user.id, fingerprint);
-      await this._revokeRefreshToken(oldToken, storedToken.userId);
-
-      return {
-        session: { access_token: newAccessToken, refresh_token: newRefreshToken, expires_in: 900 },
-        user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
-      };
+      // 4. ROTASI TOKEN normal
+      return await this._rotateRefreshToken(storedToken, oldToken, fingerprint);
     } catch (error) {
       if (error instanceof AuthError) throw error;
       console.error("Refresh Error:", error.message);
       throw AuthError.InvalidToken("Sesi berakhir. Silakan login kembali.");
     }
+  }
+
+  /**
+   * @private
+   * Verifikasi signature & expiry refresh JWT. Map error ke AuthError.
+   * @returns {object} decoded payload
+   */
+  _verifyRefreshJwt(oldToken) {
+    try {
+      return jwt.verify(oldToken, REFRESH_TOKEN_SECRET);
+    } catch (jwtError) {
+      if (jwtError.name === 'TokenExpiredError') {
+        throw AuthError.SessionExpired("Refresh token telah kadaluarsa. Silakan login kembali.");
+      }
+      throw AuthError.InvalidToken("Refresh token tidak valid.");
+    }
+  }
+
+  /**
+   * @private
+   * Ambil refresh token row + user dari DB. Throw bila tidak ditemukan.
+   */
+  async _findStoredRefreshToken(oldToken) {
+    const storedToken = await this.prisma.refreshToken.findUnique({
+      where: { token: oldToken },
+      include: { user: true }
+    });
+    if (!storedToken) {
+      throw AuthError.InvalidToken("Refresh token tidak ditemukan. Silakan login kembali.");
+    }
+    return storedToken;
+  }
+
+  /**
+   * @private
+   * True bila revokedAt masih dalam window grace (benign rotation race).
+   */
+  _isWithinRefreshReuseGrace(storedToken) {
+    const revokedAt = storedToken.revokedAt;
+    return Boolean(
+      revokedAt &&
+        (Date.now() - new Date(revokedAt).getTime()) < REFRESH_REUSE_GRACE_SECONDS * 1000,
+    );
+  }
+
+  /**
+   * @private
+   * Coba bangun session dari token replacement bila reuse masih benign.
+   * @returns {Promise<object|null>} response session atau null bila tidak applicable.
+   */
+  async _tryBuildReplacementRefreshSession(storedToken) {
+    if (!this._isWithinRefreshReuseGrace(storedToken) || !storedToken.replacedById) {
+      return null;
+    }
+
+    // Benign reuse — kembalikan token replacement (yang sudah ada).
+    const replacement = await this.prisma.refreshToken.findUnique({
+      where: { id: storedToken.replacedById },
+      include: { user: true },
+    });
+    if (!replacement || replacement.isRevoked || replacement.expiresAt <= new Date()) {
+      return null;
+    }
+
+    console.warn(`[AUTH] Benign refresh reuse dalam ${REFRESH_REUSE_GRACE_SECONDS}s grace untuk user ${storedToken.userId} — re-issue dari replacement.`);
+    const user = replacement.user;
+    const newAccessToken = this._generateAccessToken(user);
+    return {
+      session: { access_token: newAccessToken, refresh_token: replacement.token, expires_in: 900 },
+      user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
+    };
+  }
+
+  /**
+   * @private
+   * Handle token yang sudah revoked: benign reuse → replacement session,
+   * selain itu → token theft, cabut semua sesi user.
+   *
+   * [H-10] Sebelumnya: setiap token revoked yang dipakai ulang langsung
+   *   revoke ALL sesi user — agresif untuk skenario benign multi-tab di
+   *   mana 2 tab refresh hampir bersamaan, salah satu lihat token revoked
+   *   dari tab lain dan ter-trigger.
+   *
+   *   Sekarang: cek `revokedAt` — kalau revoke baru terjadi dalam
+   *   GRACE_SECONDS terakhir, asumsikan benign rotation race. Re-issue
+   *   token dari `replacedById` (token baru yang sudah dibuat sebelumnya)
+   *   alih-alih revoke semua. Bila revoked > grace period → masih asumsi
+   *   theft, revoke semua sesuai pattern semula.
+   */
+  async _handleRevokedRefreshToken(storedToken) {
+    const replacementSession = await this._tryBuildReplacementRefreshSession(storedToken);
+    if (replacementSession) return replacementSession;
+
+    // Reuse di luar grace period atau replacement tidak valid → token theft.
+    console.warn(`[SECURITY] Token reuse terdeteksi untuk user ${storedToken.userId} (di luar grace ${REFRESH_REUSE_GRACE_SECONDS}s). Mencabut semua sesi.`);
+    await this.prisma.refreshToken.updateMany({
+      where: { userId: storedToken.userId, isRevoked: false },
+      data: { isRevoked: true, revokedAt: new Date() }
+    });
+    throw AuthError.InvalidToken(
+      "Aktivitas mencurigakan terdeteksi. Semua sesi telah dicabut untuk keamanan. Silakan login kembali."
+    );
+  }
+
+  /**
+   * @private
+   * Rotasi token normal — Atomic transaction.
+   *   [H-10] Track replacement chain (replacedById + revokedAt) agar
+   *   benign reuse di tab lain bisa dideteksi via grace period.
+   *
+   *   Catatan: Redis hanya dipakai sebagai cache for fast lookup di
+   *   loginUser. Source of truth untuk reuse detection adalah Postgres
+   *   (storedToken.isRevoked / revokedAt / replacedById). Sebelumnya
+   *   ada double-check ke Redis di sini yang bikin login fresh gagal
+   *   refresh kalau Redis miss (cache evict, restart, dll).
+   */
+  async _rotateRefreshToken(storedToken, oldToken, fingerprint) {
+    const user = storedToken.user;
+    const newAccessToken = this._generateAccessToken(user);
+    const newRefreshToken = this._generateRefreshToken(user);
+
+    await this.prisma.$transaction(async (tx) => {
+      // Create token baru DULU agar dapat ID-nya untuk replacedById.
+      const newRow = await tx.refreshToken.create({
+        data: {
+          token: newRefreshToken,
+          userId: user.id,
+          ipAddress: fingerprint.ip,
+          userAgent: fingerprint.userAgent,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+        }
+      });
+
+      // Revoke token lama dengan timestamp + replacedById.
+      await tx.refreshToken.update({
+        where: { id: storedToken.id },
+        data: {
+          isRevoked: true,
+          revokedAt: new Date(),
+          replacedById: newRow.id,
+        }
+      });
+    });
+
+    // Sync Redis cache: tambah token baru, revoke yang lama.
+    // Best-effort — kalau Redis gagal, refresh tetap sukses karena
+    // Postgres adalah source of truth.
+    await this._saveRefreshTokenToRedis(newRefreshToken, user.id, fingerprint);
+    await this._revokeRefreshToken(oldToken, storedToken.userId);
+
+    return {
+      session: { access_token: newAccessToken, refresh_token: newRefreshToken, expires_in: 900 },
+      user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
+    };
   }
 
   async logoutUser(userId, token) {
