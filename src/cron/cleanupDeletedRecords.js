@@ -15,14 +15,48 @@
 const RETENTION_DAYS = 30;
 
 /**
- * @param {import('@prisma/client').PrismaClient} prisma
- * @param {object} fileStorage - Instance FileStorage untuk hapus file dari cloud
+ * Hitung batas retensi: record dengan deletedAt sebelum tanggal ini dianggap expired.
+ * @returns {Date}
  */
-export async function cleanupDeletedRecords(prisma, fileStorage) {
-  const cutoffDate = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000);
-  const summary = { documents: 0, files: 0, packages: 0 };
+function getCutoffDate() {
+  return new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000);
+}
 
-  // ── 1. Cleanup dokumen expired ────────────────────────────────────────
+/**
+ * Hapus file version + audit trail dari storage (best-effort).
+ * [M-10] Sebelumnya hanya hapus version.url; auditTrailUrl orphan di Backblaze.
+ *
+ * @param {Array<{versions: Array<{url: string|null, auditTrailUrl: string|null}>}>} expiredDocs
+ * @param {object} fileStorage
+ * @returns {Promise<number>} jumlah file yang berhasil dihapus
+ */
+async function deleteDocumentVersionFiles(expiredDocs, fileStorage) {
+  let filesDeleted = 0;
+  for (const doc of expiredDocs) {
+    for (const version of doc.versions) {
+      for (const filePath of [version.url, version.auditTrailUrl]) {
+        if (!filePath) continue;
+        try {
+          await fileStorage.deleteFile(filePath);
+          filesDeleted++;
+        } catch (err) {
+          console.warn(`[Cleanup] Gagal hapus file ${filePath}:`, err.message);
+        }
+      }
+    }
+  }
+  return filesDeleted;
+}
+
+/**
+ * Cleanup dokumen expired: hapus file storage lalu hard delete row.
+ *
+ * @param {import('@prisma/client').PrismaClient} prisma
+ * @param {object} fileStorage
+ * @param {Date} cutoffDate
+ * @returns {Promise<{documents: number, files: number}>}
+ */
+async function cleanupExpiredDocuments(prisma, fileStorage, cutoffDate) {
   try {
     const expiredDocs = await prisma.document.findMany({
       where: {
@@ -35,39 +69,35 @@ export async function cleanupDeletedRecords(prisma, fileStorage) {
 
     if (expiredDocs.length === 0) {
       console.log("[Cleanup] Tidak ada dokumen expired di trash.");
-    } else {
-      // Hapus file dari storage (best-effort) — termasuk audit trail PDF terpisah.
-      // [M-10] Sebelumnya hanya hapus version.url; auditTrailUrl orphan di Backblaze.
-      for (const doc of expiredDocs) {
-        for (const version of doc.versions) {
-          for (const filePath of [version.url, version.auditTrailUrl]) {
-            if (!filePath) continue;
-            try {
-              await fileStorage.deleteFile(filePath);
-              summary.files++;
-            } catch (err) {
-              console.warn(`[Cleanup] Gagal hapus file ${filePath}:`, err.message);
-            }
-          }
-        }
-      }
-
-      // Hard delete dokumen via raw query (bypass extension)
-      const docIds = expiredDocs.map((d) => d.id);
-      await prisma.$executeRaw`
-        DELETE FROM "public"."documents"
-        WHERE "id" = ANY(${docIds}::uuid[])
-      `;
-      summary.documents = expiredDocs.length;
-      console.log(
-        `[Cleanup] Hard deleted ${expiredDocs.length} dokumen (${summary.files} files) yang expired > ${RETENTION_DAYS} hari.`
-      );
+      return { documents: 0, files: 0 };
     }
+
+    const files = await deleteDocumentVersionFiles(expiredDocs, fileStorage);
+
+    // Hard delete dokumen via raw query (bypass extension)
+    const docIds = expiredDocs.map((d) => d.id);
+    await prisma.$executeRaw`
+      DELETE FROM "public"."documents"
+      WHERE "id" = ANY(${docIds}::uuid[])
+    `;
+    console.log(
+      `[Cleanup] Hard deleted ${expiredDocs.length} dokumen (${files} files) yang expired > ${RETENTION_DAYS} hari.`
+    );
+    return { documents: expiredDocs.length, files };
   } catch (err) {
     console.error("[Cleanup] Error saat cleanup dokumen:", err.message);
+    return { documents: 0, files: 0 };
   }
+}
 
-  // ── 2. Cleanup paket expired ──────────────────────────────────────────
+/**
+ * Cleanup paket expired: hard delete row.
+ *
+ * @param {import('@prisma/client').PrismaClient} prisma
+ * @param {Date} cutoffDate
+ * @returns {Promise<number>} jumlah paket yang dihapus
+ */
+async function cleanupExpiredPackages(prisma, cutoffDate) {
   try {
     // Bypass extension dengan raw query agar select kolom deleted_at terjamin.
     const expiredPackages = await prisma.$queryRaw`
@@ -77,24 +107,37 @@ export async function cleanupDeletedRecords(prisma, fileStorage) {
 
     if (expiredPackages.length === 0) {
       console.log("[Cleanup] Tidak ada paket expired di trash.");
-    } else {
-      const pkgIds = expiredPackages.map((p) => p.id);
-      await prisma.$executeRaw`
-        DELETE FROM "public"."signing_packages"
-        WHERE "id" = ANY(${pkgIds}::uuid[])
-      `;
-      summary.packages = expiredPackages.length;
-      console.log(
-        `[Cleanup] Hard deleted ${expiredPackages.length} paket yang expired > ${RETENTION_DAYS} hari.`
-      );
+      return 0;
     }
+
+    const pkgIds = expiredPackages.map((p) => p.id);
+    await prisma.$executeRaw`
+      DELETE FROM "public"."signing_packages"
+      WHERE "id" = ANY(${pkgIds}::uuid[])
+    `;
+    console.log(
+      `[Cleanup] Hard deleted ${expiredPackages.length} paket yang expired > ${RETENTION_DAYS} hari.`
+    );
+    return expiredPackages.length;
   } catch (err) {
     console.error("[Cleanup] Error saat cleanup paket:", err.message);
+    return 0;
   }
+}
+
+/**
+ * @param {import('@prisma/client').PrismaClient} prisma
+ * @param {object} fileStorage - Instance FileStorage untuk hapus file dari cloud
+ */
+export async function cleanupDeletedRecords(prisma, fileStorage) {
+  const cutoffDate = getCutoffDate();
+
+  const docs = await cleanupExpiredDocuments(prisma, fileStorage, cutoffDate);
+  const packages = await cleanupExpiredPackages(prisma, cutoffDate);
 
   return {
-    deleted: summary.documents,
-    filesDeleted: summary.files,
-    packagesDeleted: summary.packages,
+    deleted: docs.documents,
+    filesDeleted: docs.files,
+    packagesDeleted: packages,
   };
 }

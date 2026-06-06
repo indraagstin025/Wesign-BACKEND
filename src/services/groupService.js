@@ -378,7 +378,7 @@ export class GroupService {
 
     // Client-side sort untuk kriteria yang tidak bisa di-DB
     if (sortBy === 'status') {
-      const STATUS_ORDER = { pending: 0, draft: 1, completed: 2, archived: 3 };
+      const STATUS_ORDER = { pending: 0, finalizing: 1, draft: 2, completed: 3, archived: 4 };
       result.data.sort((a, b) => {
         const aOrder = STATUS_ORDER[a.status?.toLowerCase()] ?? 99;
         const bOrder = STATUS_ORDER[b.status?.toLowerCase()] ?? 99;

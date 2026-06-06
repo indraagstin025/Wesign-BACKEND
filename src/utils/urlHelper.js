@@ -1,8 +1,7 @@
 // src/utils/urlHelper.js
 import 'dotenv/config';
 
-// Hardcode bucket sesuai FileStorage Anda
-const SUPABASE_BUCKET = "avatar";
+const SUPABASE_BUCKET = process.env.SUPABASE_BUCKET_NAME || process.env.SUPABASE_BUCKET || "WESIGN";
 const SUPABASE_URL = process.env.SUPABASE_URL;
 
 /**
@@ -26,8 +25,9 @@ export const formatAvatarUrl = (path) => {
 
     // FIX: Deteksi jika URL ganda (Supabase Prefix + Google URL)
     // Contoh: https://xxx.supabase.co/.../avatar/https://lh3.googleusercontent.com/...
-    if (path.includes("/storage/v1/object/public/avatar/http")) {
-        const parts = path.split("/storage/v1/object/public/avatar/");
+    const publicObjectPrefix = "/storage/v1/object/public/";
+    if (path.includes(publicObjectPrefix) && path.includes("/http")) {
+        const parts = path.split(`${publicObjectPrefix}${SUPABASE_BUCKET}/`);
         // Ambil bagian terakhir yang merupakan URL asli
         return parts[parts.length - 1];
     }

@@ -10,6 +10,7 @@ const mockDashboardRepository = {
   findRecentSignatures: jest.fn(),
   findRecentGroupSignatures: jest.fn(),
   findRecentPackageSignatures: jest.fn(),
+  findPendingPackageSignatures: jest.fn(),
 };
 
 const mockGroupDocumentSignerRepository = {
@@ -21,6 +22,7 @@ describe("DashboardService", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockDashboardRepository.findPendingPackageSignatures.mockResolvedValue([]);
     service = new DashboardService(mockDashboardRepository, mockGroupDocumentSignerRepository);
   });
 
@@ -55,6 +57,7 @@ describe("DashboardService", () => {
       mockDashboardRepository.countAllStatuses.mockResolvedValue({
         draft: 2,
         pending: 3,
+        finalizing: 1,
         completed: 10,
       });
 
@@ -95,7 +98,7 @@ describe("DashboardService", () => {
       expect(result).toHaveProperty("activities");
       
       // Check Values
-      expect(result.counts).toEqual({ waiting: 2, process: 3, completed: 10 });
+      expect(result.counts).toEqual({ waiting: 2, process: 4, completed: 10 });
       expect(result.actions).toHaveLength(1);
       expect(result.activities).toHaveLength(1);
     });
@@ -163,6 +166,7 @@ describe("DashboardService", () => {
       mockDashboardRepository.countAllStatuses.mockResolvedValue({
         draft: 5,
         pending: 3,
+        finalizing: 2,
         completed: 20,
       });
 
@@ -170,7 +174,7 @@ describe("DashboardService", () => {
 
       expect(result).toEqual({
         waiting: 5,
-        process: 3,
+        process: 5,
         completed: 20,
       });
     });

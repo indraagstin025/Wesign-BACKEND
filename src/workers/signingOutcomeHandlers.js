@@ -47,6 +47,7 @@ async function invalidateAffectedCaches({ userId, isPackage = false }) {
  * @param {object} deps.documentRepository
  * @param {object} deps.signatureRepository - PrismaSignatureRepository (untuk personal accessCode update).
  * @param {object} [deps.groupSignatureRepository] - Untuk attach accessCode di group_finalize outcome.
+ * @param {object} [deps.groupDocumentWorkflowRepository] - Untuk outcome group_finalize atomik.
  * @param {object} [deps.packageRepository]   - Untuk finalize package per item (Phase 4d).
  * @param {object} [deps.auditService]      - Optional; bila ada, log SIGN_DOCUMENT_PERSONAL/GROUP/PACKAGE.
  */
@@ -56,6 +57,7 @@ export class SigningOutcomeHandlers {
     documentRepository,
     signatureRepository,
     groupSignatureRepository = null,
+    groupDocumentWorkflowRepository = null,
     packageRepository = null,
     auditService = null,
   }) {
@@ -65,6 +67,7 @@ export class SigningOutcomeHandlers {
     this.documentRepository = documentRepository;
     this.signatureRepository = signatureRepository || null;
     this.groupSignatureRepository = groupSignatureRepository || null;
+    this.groupDocumentWorkflowRepository = groupDocumentWorkflowRepository || null;
     this.packageRepository = packageRepository || null;
     this.auditService = auditService;
   }
@@ -105,31 +108,15 @@ export class SigningOutcomeHandlers {
    */
   async _handlePersonal(job, workerResult) {
     const payload = job.payloadJson || {};
-    const previousResult = job.resultJson || {};
     const documentVersionId = payload.documentVersionId;
     const firstSignatureId = payload.firstSignatureId || null;
 
-    if (!documentVersionId) {
-      throw CommonError.BadRequest("payload.documentVersionId wajib untuk personal signing.");
-    }
-    if (!workerResult?.signedFileHash) {
-      throw CommonError.InternalServerError("workerResult.signedFileHash wajib.");
-    }
+    this._assertPersonalOutcomePayload(payload, workerResult);
 
     // 1. Idempotent guard via resultJson.versionId (markCompleted sukses
     //    dari run sebelumnya tidak terjadi, tapi versi mungkin sudah dibuat).
-    if (previousResult.versionId) {
-      const existing = await this.versionRepository.findMetadataById(previousResult.versionId);
-      if (existing) {
-        const accessCode = await this._loadPersonalAccessCode(existing.documentId);
-        return this._buildPersonalResult({
-          workerResult,
-          payload,
-          version: existing,
-          accessCodeOverride: accessCode,
-        });
-      }
-    }
+    const reusePrev = await this._reusePersonalVersionFromPreviousResult(job, workerResult, payload);
+    if (reusePrev) return reusePrev;
 
     // 2. Idempotent guard via document state. P12 signing menghasilkan
     //    hash berbeda setiap attempt, jadi `findBySignedFileHash` tidak
@@ -137,52 +124,15 @@ export class SigningOutcomeHandlers {
     //    sudah `completed` dan punya `signedFileUrl`, artinya run
     //    sebelumnya sudah commit DB sukses tetapi `markCompleted` job
     //    gagal — reuse version aktif tanpa create baru.
-    const sourceVersion = await this.versionRepository.findMetadataById(documentVersionId);
-    if (!sourceVersion) {
-      throw CommonError.NotFound(`DocumentVersion ${documentVersionId} tidak ditemukan.`);
-    }
-    const documentNow = await this.documentRepository.findByIdSimple(sourceVersion.documentId);
-    if (
-      documentNow &&
-      documentNow.status === "completed" &&
-      documentNow.currentVersionId &&
-      documentNow.currentVersionId !== documentVersionId
-    ) {
-      const finalVersion = await this.versionRepository.findMetadataById(
-        documentNow.currentVersionId,
-      );
-      if (finalVersion) {
-        logger.info(
-          `[outcome.personal] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
-        );
-        const accessCode = await this._loadPersonalAccessCode(finalVersion.documentId);
-        return this._buildPersonalResult({
-          workerResult,
-          payload,
-          version: finalVersion,
-          accessCodeOverride: accessCode,
-        });
-      }
-    }
+    const { result: reuseCompleted, sourceVersion } =
+      await this._reusePersonalVersionFromCompletedDocument(job, documentVersionId, workerResult, payload);
+    if (reuseCompleted) return reuseCompleted;
 
     // 3. Idempotent guard via signedFileHash unique. Kalau hash sudah
     //    pernah jadi version (artinya retry attempt sebelumnya commit DB),
     //    reuse.
-    const existingVersion = await this.versionRepository.findBySignedFileHash?.(
-      workerResult.signedFileHash,
-    );
-    if (existingVersion) {
-      logger.info(
-        `[outcome.personal] reuse existing version by signedFileHash jobId=${job.id} versionId=${existingVersion.id}`,
-      );
-      const accessCode = await this._loadPersonalAccessCode(existingVersion.documentId);
-      return this._buildPersonalResult({
-        workerResult,
-        payload,
-        version: existingVersion,
-        accessCodeOverride: accessCode,
-      });
-    }
+    const reuseHash = await this._reusePersonalVersionFromSignedHash(job, workerResult, payload);
+    if (reuseHash) return reuseHash;
 
     // 4. Buat DocumentVersion baru.
     const newVersion = await this.versionRepository.create({
@@ -194,44 +144,119 @@ export class SigningOutcomeHandlers {
       auditTrailUrl: workerResult.auditTrailUrl || null,
     });
 
-    // 4. Pasang accessCode ke signature pertama (bila ada).
-    if (workerResult.accessCode && firstSignatureId && this.signatureRepository?.update) {
-      try {
-        await this.signatureRepository.update(firstSignatureId, {
-          accessCode: workerResult.accessCode,
-        });
-      } catch (err) {
-        logger.warn(
-          `[outcome.personal] gagal update accessCode signature ${firstSignatureId}: ${err.message}`,
-        );
-      }
-    }
+    // 5. Pasang accessCode ke signature pertama (bila ada).
+    await this._updatePersonalAccessCode(firstSignatureId, workerResult.accessCode);
 
-    // 5. Update Document.
+    // 6. Update Document.
     await this.documentRepository.update(sourceVersion.documentId, {
       currentVersionId: newVersion.id,
       status: "completed",
       signedFileUrl: workerResult.publicUrl,
     });
 
-    // 6. Audit (best-effort).
-    if (this.auditService?.log) {
-      try {
-        await this.auditService.log(
-          "SIGN_DOCUMENT_PERSONAL",
-          job.userId,
-          sourceVersion.documentId,
-          "Membubuhkan tanda tangan mandiri (via SigningJob).",
-        );
-      } catch (err) {
-        logger.warn(`[outcome.personal] audit log gagal: ${err.message}`);
-      }
-    }
+    // 7. Audit (best-effort).
+    await this._auditPersonalOutcome(job, sourceVersion);
 
-    // 7. Cache invalidation list dokumen.
+    // 8. Cache invalidation list dokumen.
     await invalidateAffectedCaches({ userId: job.userId });
 
     return this._buildPersonalResult({ workerResult, payload, version: newVersion });
+  }
+
+  /** @private Validasi payload + workerResult personal. */
+  _assertPersonalOutcomePayload(payload, workerResult) {
+    if (!payload.documentVersionId) {
+      throw CommonError.BadRequest("payload.documentVersionId wajib untuk personal signing.");
+    }
+    if (!workerResult?.signedFileHash) {
+      throw CommonError.InternalServerError("workerResult.signedFileHash wajib.");
+    }
+  }
+
+  /** @private Reuse version dari resultJson.versionId (run sebelumnya). */
+  async _reusePersonalVersionFromPreviousResult(job, workerResult, payload) {
+    const previousResult = job.resultJson || {};
+    if (!previousResult.versionId) return null;
+
+    const existing = await this.versionRepository.findMetadataById(previousResult.versionId);
+    if (!existing) return null;
+
+    const accessCode = await this._loadPersonalAccessCode(existing.documentId);
+    return this._buildPersonalResult({ workerResult, payload, version: existing, accessCodeOverride: accessCode });
+  }
+
+  /**
+   * @private
+   * Reuse version aktif kalau dokumen sumber sudah completed (DB commit
+   * sukses tapi markCompleted gagal di run sebelumnya).
+   * @returns {Promise<{result: object|null, sourceVersion: object}>}
+   */
+  async _reusePersonalVersionFromCompletedDocument(job, documentVersionId, workerResult, payload) {
+    const sourceVersion = await this.versionRepository.findMetadataById(documentVersionId);
+    if (!sourceVersion) {
+      throw CommonError.NotFound(`DocumentVersion ${documentVersionId} tidak ditemukan.`);
+    }
+
+    const documentNow = await this.documentRepository.findByIdSimple(sourceVersion.documentId);
+    if (
+      documentNow &&
+      documentNow.status === "completed" &&
+      documentNow.currentVersionId &&
+      documentNow.currentVersionId !== documentVersionId
+    ) {
+      const finalVersion = await this.versionRepository.findMetadataById(documentNow.currentVersionId);
+      if (finalVersion) {
+        logger.info(
+          `[outcome.personal] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
+        );
+        const accessCode = await this._loadPersonalAccessCode(finalVersion.documentId);
+        return {
+          result: this._buildPersonalResult({ workerResult, payload, version: finalVersion, accessCodeOverride: accessCode }),
+          sourceVersion,
+        };
+      }
+    }
+
+    return { result: null, sourceVersion };
+  }
+
+  /** @private Reuse version yang signedFileHash-nya sama (retry commit DB sebelumnya). */
+  async _reusePersonalVersionFromSignedHash(job, workerResult, payload) {
+    const existingVersion = await this.versionRepository.findBySignedFileHash?.(workerResult.signedFileHash);
+    if (!existingVersion) return null;
+
+    logger.info(
+      `[outcome.personal] reuse existing version by signedFileHash jobId=${job.id} versionId=${existingVersion.id}`,
+    );
+    const accessCode = await this._loadPersonalAccessCode(existingVersion.documentId);
+    return this._buildPersonalResult({ workerResult, payload, version: existingVersion, accessCodeOverride: accessCode });
+  }
+
+  /** @private Pasang accessCode ke signature pertama (best-effort). */
+  async _updatePersonalAccessCode(firstSignatureId, accessCode) {
+    if (!accessCode || !firstSignatureId || !this.signatureRepository?.update) return;
+    try {
+      await this.signatureRepository.update(firstSignatureId, { accessCode });
+    } catch (err) {
+      logger.warn(
+        `[outcome.personal] gagal update accessCode signature ${firstSignatureId}: ${err.message}`,
+      );
+    }
+  }
+
+  /** @private Audit log personal outcome (best-effort). */
+  async _auditPersonalOutcome(job, sourceVersion) {
+    if (!this.auditService?.log) return;
+    try {
+      await this.auditService.log(
+        "SIGN_DOCUMENT_PERSONAL",
+        job.userId,
+        sourceVersion.documentId,
+        "Membubuhkan tanda tangan mandiri (via SigningJob).",
+      );
+    } catch (err) {
+      logger.warn(`[outcome.personal] audit log gagal: ${err.message}`);
+    }
   }
 
   _buildPersonalResult({ workerResult, payload, version, accessCodeOverride = null }) {
@@ -295,79 +320,47 @@ export class SigningOutcomeHandlers {
    */
   async _handleGroupFinalize(job, workerResult) {
     const payload = job.payloadJson || {};
-    const previousResult = job.resultJson || {};
     const documentVersionId = payload.documentVersionId;
     const firstSignatureId = payload.firstSignatureId || null;
 
-    if (!job.documentId) {
-      throw CommonError.BadRequest("job.documentId wajib untuk group_finalize.");
-    }
-    if (!documentVersionId) {
-      throw CommonError.BadRequest("payload.documentVersionId wajib untuk group_finalize.");
-    }
-    if (!workerResult?.signedFileHash) {
-      throw CommonError.InternalServerError("workerResult.signedFileHash wajib.");
-    }
+    this._assertGroupFinalizeOutcomePayload(job, payload, workerResult);
 
     // 1. Idempotent guard via resultJson.versionId.
-    if (previousResult.versionId) {
-      const existing = await this.versionRepository.findMetadataById(previousResult.versionId);
-      if (existing) {
-        const accessCode = await this._loadGroupAccessCode(job.documentId);
-        return this._buildGroupFinalizeResult({
-          workerResult,
-          payload,
-          version: existing,
-          job,
-          accessCodeOverride: accessCode,
-        });
-      }
+    const reusePrev = await this._reuseGroupFinalizeFromPreviousResult(job, workerResult, payload);
+    if (reusePrev) return reusePrev;
+
+    if (this.groupDocumentWorkflowRepository?.finalizeGroupOutcomeAtomic) {
+      const outcome = await this.groupDocumentWorkflowRepository.finalizeGroupOutcomeAtomic({
+        documentId: job.documentId,
+        groupId: job.groupId,
+        userId: job.userId,
+        publicUrl: workerResult.publicUrl,
+        signedFileHash: workerResult.signedFileHash,
+        auditTrailUrl: workerResult.auditTrailUrl || null,
+        firstSignatureId,
+        accessCode: workerResult.accessCode || null,
+      });
+
+      await this._auditGroupFinalizeOutcome(job);
+      await invalidateAffectedCaches({ userId: job.userId });
+
+      return this._buildGroupFinalizeResult({
+        workerResult,
+        payload,
+        version: outcome.version,
+        job,
+        accessCodeOverride: outcome.accessCode,
+      });
     }
 
     // 2. Idempotent guard via document state. Sama dengan personal: P12
     //    hash bisa beda antar attempt, jadi kita lihat status dokumen.
-    const documentNow = await this.documentRepository.findByIdSimple(job.documentId);
-    if (
-      documentNow &&
-      documentNow.status === "completed" &&
-      documentNow.currentVersionId &&
-      documentNow.currentVersionId !== documentVersionId
-    ) {
-      const finalVersion = await this.versionRepository.findMetadataById(
-        documentNow.currentVersionId,
-      );
-      if (finalVersion) {
-        logger.info(
-          `[outcome.group_finalize] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
-        );
-        const accessCode = await this._loadGroupAccessCode(job.documentId);
-        return this._buildGroupFinalizeResult({
-          workerResult,
-          payload,
-          version: finalVersion,
-          job,
-          accessCodeOverride: accessCode,
-        });
-      }
-    }
+    const reuseCompleted = await this._reuseGroupFinalizeFromCompletedDocument(job, documentVersionId, workerResult, payload);
+    if (reuseCompleted) return reuseCompleted;
 
     // 3. Idempotent guard via signedFileHash.
-    const existingVersion = await this.versionRepository.findBySignedFileHash?.(
-      workerResult.signedFileHash,
-    );
-    if (existingVersion) {
-      logger.info(
-        `[outcome.group_finalize] reuse existing version by signedFileHash jobId=${job.id} versionId=${existingVersion.id}`,
-      );
-      const accessCode = await this._loadGroupAccessCode(job.documentId);
-      return this._buildGroupFinalizeResult({
-        workerResult,
-        payload,
-        version: existingVersion,
-        job,
-        accessCodeOverride: accessCode,
-      });
-    }
+    const reuseHash = await this._reuseGroupFinalizeFromSignedHash(job, workerResult, payload);
+    if (reuseHash) return reuseHash;
 
     // 4. Buat DocumentVersion baru.
     const newVersion = await this.versionRepository.create({
@@ -379,44 +372,111 @@ export class SigningOutcomeHandlers {
       auditTrailUrl: workerResult.auditTrailUrl || null,
     });
 
-    // 4. Pasang accessCode ke first group signature (bila ada).
-    if (workerResult.accessCode && firstSignatureId && this.groupSignatureRepository?.update) {
-      try {
-        await this.groupSignatureRepository.update(firstSignatureId, {
-          accessCode: workerResult.accessCode,
-        });
-      } catch (err) {
-        logger.warn(
-          `[outcome.group_finalize] gagal update accessCode signature ${firstSignatureId}: ${err.message}`,
-        );
-      }
-    }
+    // 5. Pasang accessCode ke first group signature (bila ada).
+    await this._updateGroupFinalizeAccessCode(firstSignatureId, workerResult.accessCode);
 
-    // 5. Update Document → status COMPLETED.
+    // 6. Update Document → status COMPLETED.
     await this.documentRepository.update(job.documentId, {
       currentVersionId: newVersion.id,
       status: "completed",
       signedFileUrl: workerResult.publicUrl,
     });
 
-    // 6. Audit log (best-effort).
-    if (this.auditService?.log) {
-      try {
-        await this.auditService.log(
-          "SIGN_DOCUMENT_GROUP",
-          job.userId,
-          job.documentId,
-          "Finalisasi dokumen grup (via SigningJob).",
-        );
-      } catch (err) {
-        logger.warn(`[outcome.group_finalize] audit log gagal: ${err.message}`);
-      }
-    }
+    // 7. Audit log (best-effort).
+    await this._auditGroupFinalizeOutcome(job);
 
-    // 7. Cache invalidation list dokumen.
+    // 8. Cache invalidation list dokumen.
     await invalidateAffectedCaches({ userId: job.userId });
 
     return this._buildGroupFinalizeResult({ workerResult, payload, version: newVersion, job });
+  }
+
+  /** @private Validasi payload + workerResult group finalize. */
+  _assertGroupFinalizeOutcomePayload(job, payload, workerResult) {
+    if (!job.documentId) {
+      throw CommonError.BadRequest("job.documentId wajib untuk group_finalize.");
+    }
+    if (!job.groupId) {
+      throw CommonError.BadRequest("job.groupId wajib untuk group_finalize.");
+    }
+    if (!payload.documentVersionId) {
+      throw CommonError.BadRequest("payload.documentVersionId wajib untuk group_finalize.");
+    }
+    if (!workerResult?.signedFileHash) {
+      throw CommonError.InternalServerError("workerResult.signedFileHash wajib.");
+    }
+  }
+
+  /** @private Reuse version dari resultJson.versionId (run sebelumnya). */
+  async _reuseGroupFinalizeFromPreviousResult(job, workerResult, payload) {
+    const previousResult = job.resultJson || {};
+    if (!previousResult.versionId) return null;
+
+    const existing = await this.versionRepository.findMetadataById(previousResult.versionId);
+    if (!existing) return null;
+
+    const accessCode = await this._loadGroupAccessCode(job.documentId);
+    return this._buildGroupFinalizeResult({ workerResult, payload, version: existing, job, accessCodeOverride: accessCode });
+  }
+
+  /** @private Reuse version aktif kalau dokumen sudah completed. */
+  async _reuseGroupFinalizeFromCompletedDocument(job, documentVersionId, workerResult, payload) {
+    const documentNow = await this.documentRepository.findByIdSimple(job.documentId);
+    if (
+      documentNow &&
+      documentNow.status === "completed" &&
+      documentNow.currentVersionId &&
+      documentNow.currentVersionId !== documentVersionId
+    ) {
+      const finalVersion = await this.versionRepository.findMetadataById(documentNow.currentVersionId);
+      if (finalVersion) {
+        logger.info(
+          `[outcome.group_finalize] reuse current version (document already completed) jobId=${job.id} versionId=${finalVersion.id}`,
+        );
+        const accessCode = await this._loadGroupAccessCode(job.documentId);
+        return this._buildGroupFinalizeResult({ workerResult, payload, version: finalVersion, job, accessCodeOverride: accessCode });
+      }
+    }
+    return null;
+  }
+
+  /** @private Reuse version yang signedFileHash-nya sama. */
+  async _reuseGroupFinalizeFromSignedHash(job, workerResult, payload) {
+    const existingVersion = await this.versionRepository.findBySignedFileHash?.(workerResult.signedFileHash);
+    if (!existingVersion) return null;
+
+    logger.info(
+      `[outcome.group_finalize] reuse existing version by signedFileHash jobId=${job.id} versionId=${existingVersion.id}`,
+    );
+    const accessCode = await this._loadGroupAccessCode(job.documentId);
+    return this._buildGroupFinalizeResult({ workerResult, payload, version: existingVersion, job, accessCodeOverride: accessCode });
+  }
+
+  /** @private Pasang accessCode ke first group signature (best-effort). */
+  async _updateGroupFinalizeAccessCode(firstSignatureId, accessCode) {
+    if (!accessCode || !firstSignatureId || !this.groupSignatureRepository?.update) return;
+    try {
+      await this.groupSignatureRepository.update(firstSignatureId, { accessCode });
+    } catch (err) {
+      logger.warn(
+        `[outcome.group_finalize] gagal update accessCode signature ${firstSignatureId}: ${err.message}`,
+      );
+    }
+  }
+
+  /** @private Audit log group finalize outcome (best-effort). */
+  async _auditGroupFinalizeOutcome(job) {
+    if (!this.auditService?.log) return;
+    try {
+      await this.auditService.log(
+        "SIGN_DOCUMENT_GROUP",
+        job.userId,
+        job.documentId,
+        "Finalisasi dokumen grup (via SigningJob).",
+      );
+    } catch (err) {
+      logger.warn(`[outcome.group_finalize] audit log gagal: ${err.message}`);
+    }
   }
 
   _buildGroupFinalizeResult({ workerResult, payload, version, job, accessCodeOverride = null }) {
@@ -473,6 +533,58 @@ export class SigningOutcomeHandlers {
    *       { packageId, status, success: [docIds], failed: [{ documentId, error }] }
    */
   async _handlePackage(job, extras = {}) {
+    this._assertPackageOutcomeReady(extras);
+    const runWorker = extras.runWorker;
+    const { items, packageId } = this._parsePackageOutcomePayload(job);
+
+    const success = [];
+    const failed = [];
+    const itemResults = [];
+
+    for (const item of items) {
+      const documentId = item.documentId;
+      try {
+        // Idempotent skip: dokumen mungkin sudah completed dari run sebelumnya.
+        if (await this._skipCompletedPackageItemIfNeeded(documentId, success, itemResults)) {
+          continue;
+        }
+
+        const storageKeys = this._buildPackageItemStorageKeys(job, documentId);
+        const itemResult = await this._runPackageItemWorker(runWorker, job, item, storageKeys);
+
+        // Atomic finalize per item (DocumentVersion + PackageDocument + Document).
+        await this._finalizePackageItem({ packageId, item, job, itemResult });
+
+        // Pasang accessCode ke first signature item (best-effort).
+        await this._updatePackageItemAccessCode(item, itemResult);
+
+        this._recordPackageItemSuccess({ success, itemResults, documentId, itemResult, storageKeys });
+      } catch (err) {
+        // Transient → throw supaya processor requeue seluruh job.
+        await this._handlePackageItemTransientFailure({ job, packageId, documentId, err, success, failed, itemResults });
+        // Permanent error → collect dan lanjut item berikutnya.
+        this._recordPackageItemPermanentFailure({ failed, itemResults, documentId, err });
+      }
+    }
+
+    // Update status package + audit + cache (best-effort).
+    const packageStatus = failed.length === 0 ? "completed" : "partial_failure";
+    await this._finalizePackageOutcomeStatus(job, packageId, packageStatus, success, failed);
+
+    // Hard fail kalau SEMUA item gagal — jangan tandai job completed.
+    this._throwIfAllPackageItemsFailed(packageId, packageStatus, success, failed);
+
+    return {
+      packageId,
+      status: packageStatus,
+      success,
+      failed,
+      items: itemResults,
+    };
+  }
+
+  /** @private Validasi dependency + extras package handler. */
+  _assertPackageOutcomeReady(extras) {
     if (!this.packageRepository) {
       throw CommonError.InternalServerError(
         "packageRepository belum di-inject di SigningOutcomeHandlers; package handler tidak bisa jalan.",
@@ -483,6 +595,10 @@ export class SigningOutcomeHandlers {
         "extras.runWorker wajib disediakan untuk package outcome handler.",
       );
     }
+  }
+
+  /** @private Parse + validasi payload package. @returns {{payload, items, packageId}} */
+  _parsePackageOutcomePayload(job) {
     const payload = job.payloadJson || {};
     const items = Array.isArray(payload.items) ? payload.items : [];
     const packageId = job.packageId || payload.packageId;
@@ -492,149 +608,163 @@ export class SigningOutcomeHandlers {
     if (items.length === 0) {
       throw CommonError.BadRequest("payload.items kosong; tidak ada dokumen untuk diproses.");
     }
+    return { payload, items, packageId };
+  }
 
-    const success = [];
-    const failed = [];
-    const itemResults = [];
+  /** @private Deterministic storage keys per item. */
+  _buildPackageItemStorageKeys(job, documentId) {
+    return {
+      signedPdfKey: `signed-documents/${job.userId}/jobs/${job.id}/${documentId}.pdf`,
+      auditTrailKey: `audit-trails/${job.userId}/jobs/${job.id}/${documentId}.pdf`,
+    };
+  }
 
-    for (const item of items) {
-      const documentId = item.documentId;
-      const documentVersionId = item.documentVersionId;
+  /**
+   * @private
+   * Idempotent skip: dokumen sudah completed dari run sebelumnya.
+   * @returns {Promise<boolean>} true bila item di-skip.
+   */
+  async _skipCompletedPackageItemIfNeeded(documentId, success, itemResults) {
+    const docNow = await this.documentRepository.findByIdSimple(documentId);
+    if (docNow && docNow.status === "completed") {
+      success.push(documentId);
+      itemResults.push({ documentId, alreadySigned: true });
+      return true;
+    }
+    return false;
+  }
+
+  /** @private Run worker thread untuk satu item. */
+  async _runPackageItemWorker(runWorker, job, item, storageKeys) {
+    return runWorker(
+      {
+        documentVersionId: item.documentVersionId,
+        signaturesToEmbed: item.signatures || [],
+        options: item.options || {},
+        storageKeys,
+      },
+      { jobId: `${job.id}:${item.documentId}` },
+    );
+  }
+
+  /** @private Atomic finalize per item (DocumentVersion + PackageDocument + Document). */
+  async _finalizePackageItem({ packageId, item, job, itemResult }) {
+    await this.packageRepository.finalizePackageItemDb({
+      packageId,
+      documentId: item.documentId,
+      oldVersionId: item.documentVersionId,
+      packageDocumentId: item.packageDocumentId,
+      newVersionData: {
+        userId: job.userId,
+        url: itemResult.publicUrl,
+        hash: itemResult.signedFileHash,
+        signedFileHash: itemResult.signedFileHash,
+        auditTrailUrl: itemResult.auditTrailUrl || null,
+      },
+      signedFileUrl: itemResult.publicUrl,
+    });
+  }
+
+  /** @private Pasang accessCode ke first signature item (best-effort). */
+  async _updatePackageItemAccessCode(item, itemResult) {
+    if (!itemResult.accessCode || !item.firstSignatureId || !this.packageRepository.updateSignature) return;
+    try {
+      await this.packageRepository.updateSignature(item.firstSignatureId, {
+        accessCode: itemResult.accessCode,
+      });
+    } catch (err) {
+      logger.warn(
+        `[outcome.package] gagal update accessCode signature ${item.firstSignatureId}: ${err.message}`,
+      );
+    }
+  }
+
+  /** @private Catat item sukses. */
+  _recordPackageItemSuccess({ success, itemResults, documentId, itemResult, storageKeys }) {
+    success.push(documentId);
+    itemResults.push({
+      documentId,
+      publicUrl: itemResult.publicUrl,
+      signedFileHash: itemResult.signedFileHash,
+      accessCode: itemResult.accessCode || null,
+      auditTrailUrl: itemResult.auditTrailUrl || null,
+      signedPdfKey: storageKeys.signedPdfKey,
+      auditTrailKey: storageKeys.auditTrailKey,
+    });
+  }
+
+  /**
+   * @private
+   * Item error transient → update package status partial_failure, invalidate
+   * cache, lalu throw supaya processor requeue seluruh job. Permanent → no-op
+   * (caller akan record permanent failure).
+   */
+  async _handlePackageItemTransientFailure({ job, packageId, documentId, err, success, failed, itemResults }) {
+    const mapped = mapWorkerError(err);
+    logger.warn(
+      `[outcome.package] item gagal jobId=${job.id} documentId=${documentId} code=${mapped.errorCode} transient=${mapped.transient}: ${err.message}`,
+    );
+
+    if (!mapped.transient) return;
+
+    // Transient per-item → throw supaya processor requeue seluruh job.
+    // Sukses sebelumnya tetap tersimpan (Document.status=completed)
+    // dan di retry akan di-skip via idempotent guard di awal loop.
+    //
+    // Update package status SEBELUM throw supaya UI tidak melihat
+    // package stuck di `draft`/`processing` ketika sebagian
+    // dokumen sudah completed. Status awal kita pasang
+    // `partial_failure` untuk merepresentasikan fakta sekarang;
+    // saat retry job sukses memproses sisa item, status akan
+    // di-update lagi ke `completed` di akhir loop.
+    if (success.length > 0 && this.packageRepository?.updatePackageStatus) {
       try {
-        // Idempotent skip: dokumen mungkin sudah completed dari run sebelumnya.
-        const docNow = await this.documentRepository.findByIdSimple(documentId);
-        if (docNow && docNow.status === "completed") {
-          success.push(documentId);
-          itemResults.push({ documentId, alreadySigned: true });
-          continue;
-        }
-
-        const storageKeys = {
-          signedPdfKey: `signed-documents/${job.userId}/jobs/${job.id}/${documentId}.pdf`,
-          auditTrailKey: `audit-trails/${job.userId}/jobs/${job.id}/${documentId}.pdf`,
-        };
-
-        // Run worker thread untuk satu item.
-        const itemResult = await extras.runWorker(
-          {
-            documentVersionId,
-            signaturesToEmbed: item.signatures || [],
-            options: item.options || {},
-            storageKeys,
-          },
-          { jobId: `${job.id}:${documentId}` },
-        );
-
-        // Atomic finalize per item (DocumentVersion + PackageDocument + Document).
-        await this.packageRepository.finalizePackageItemDb({
-          packageId,
-          documentId,
-          oldVersionId: documentVersionId,
-          packageDocumentId: item.packageDocumentId,
-          newVersionData: {
-            userId: job.userId,
-            url: itemResult.publicUrl,
-            hash: itemResult.signedFileHash,
-            signedFileHash: itemResult.signedFileHash,
-            auditTrailUrl: itemResult.auditTrailUrl || null,
-          },
-          signedFileUrl: itemResult.publicUrl,
-        });
-
-        // Pasang accessCode ke first signature item (best-effort).
-        if (itemResult.accessCode && item.firstSignatureId && this.packageRepository.updateSignature) {
-          try {
-            await this.packageRepository.updateSignature(item.firstSignatureId, {
-              accessCode: itemResult.accessCode,
-            });
-          } catch (err) {
-            logger.warn(
-              `[outcome.package] gagal update accessCode signature ${item.firstSignatureId}: ${err.message}`,
-            );
-          }
-        }
-
-        success.push(documentId);
-        itemResults.push({
-          documentId,
-          publicUrl: itemResult.publicUrl,
-          signedFileHash: itemResult.signedFileHash,
-          accessCode: itemResult.accessCode || null,
-          auditTrailUrl: itemResult.auditTrailUrl || null,
-          signedPdfKey: storageKeys.signedPdfKey,
-          auditTrailKey: storageKeys.auditTrailKey,
-        });
-      } catch (err) {
-        const mapped = mapWorkerError(err);
+        await this.packageRepository.updatePackageStatus(packageId, "partial_failure");
+      } catch (psErr) {
         logger.warn(
-          `[outcome.package] item gagal jobId=${job.id} documentId=${documentId} code=${mapped.errorCode} transient=${mapped.transient}: ${err.message}`,
+          `[outcome.package] gagal update package status pre-throw ${packageId}: ${psErr.message}`,
         );
-
-        // Transient per-item → throw supaya processor requeue seluruh job.
-        // Sukses sebelumnya tetap tersimpan (Document.status=completed)
-        // dan di retry akan di-skip via idempotent guard di awal loop.
-        if (mapped.transient) {
-          // Update package status SEBELUM throw supaya UI tidak melihat
-          // package stuck di `draft`/`processing` ketika sebagian
-          // dokumen sudah completed. Status awal kita pasang
-          // `partial_failure` untuk merepresentasikan fakta sekarang;
-          // saat retry job sukses memproses sisa item, status akan
-          // di-update lagi ke `completed` di akhir loop.
-          if (success.length > 0 && this.packageRepository?.updatePackageStatus) {
-            try {
-              await this.packageRepository.updatePackageStatus(
-                packageId,
-                "partial_failure",
-              );
-            } catch (psErr) {
-              logger.warn(
-                `[outcome.package] gagal update package status pre-throw ${packageId}: ${psErr.message}`,
-              );
-            }
-            // Cache invalidation pre-throw juga: tail-of-loop tidak akan
-            // tercapai karena throw, jadi list cache harus dibersihkan
-            // di sini supaya UI lihat partial_failure tanpa nunggu TTL.
-            await invalidateAffectedCaches({
-              userId: job.userId,
-              isPackage: true,
-            });
-          }
-
-          const transientErr = new Error(
-            `Item paket gagal transient: ${documentId} (${mapped.errorCode}): ${err.message}`,
-          );
-          transientErr.code = mapped.errorCode;
-          // Tandai supaya processor klasifikasi sebagai transient.
-          transientErr.transient = true;
-          // Lampirkan partial result untuk debug.
-          transientErr.packageResult = {
-            packageId,
-            status: "partial_failure",
-            success,
-            failed: [...failed, { documentId, error: err.message }],
-            items: itemResults,
-          };
-          throw transientErr;
-        }
-
-        failed.push({
-          documentId,
-          error: err.message,
-          errorCode: mapped.errorCode,
-        });
-        itemResults.push({ documentId, error: err.message, errorCode: mapped.errorCode });
-        // Permanent error → lanjut item berikutnya.
       }
+      // Cache invalidation pre-throw juga: tail-of-loop tidak akan
+      // tercapai karena throw, jadi list cache harus dibersihkan
+      // di sini supaya UI lihat partial_failure tanpa nunggu TTL.
+      await invalidateAffectedCaches({ userId: job.userId, isPackage: true });
     }
 
-    // Update status package.
-    const packageStatus = failed.length === 0 ? "completed" : "partial_failure";
+    const transientErr = new Error(
+      `Item paket gagal transient: ${documentId} (${mapped.errorCode}): ${err.message}`,
+    );
+    transientErr.code = mapped.errorCode;
+    // Tandai supaya processor klasifikasi sebagai transient.
+    transientErr.transient = true;
+    // Lampirkan partial result untuk debug.
+    transientErr.packageResult = {
+      packageId,
+      status: "partial_failure",
+      success,
+      failed: [...failed, { documentId, error: err.message }],
+      items: itemResults,
+    };
+    throw transientErr;
+  }
+
+  /** @private Catat item permanent failure (lanjut item berikutnya). */
+  _recordPackageItemPermanentFailure({ failed, itemResults, documentId, err }) {
+    const mapped = mapWorkerError(err);
+    failed.push({
+      documentId,
+      error: err.message,
+      errorCode: mapped.errorCode,
+    });
+    itemResults.push({ documentId, error: err.message, errorCode: mapped.errorCode });
+  }
+
+  /** @private Update status package + audit + cache invalidation (best-effort). */
+  async _finalizePackageOutcomeStatus(job, packageId, packageStatus, success, failed) {
     try {
       await this.packageRepository.updatePackageStatus(packageId, packageStatus);
     } catch (err) {
-      logger.warn(
-        `[outcome.package] gagal update package status ${packageId}: ${err.message}`,
-      );
+      logger.warn(`[outcome.package] gagal update package status ${packageId}: ${err.message}`);
     }
 
     // Audit log (best-effort).
@@ -653,10 +783,15 @@ export class SigningOutcomeHandlers {
 
     // Cache invalidation list paket + dokumen turunan.
     await invalidateAffectedCaches({ userId: job.userId, isPackage: true });
+  }
 
-    // Hard fail kalau SEMUA item gagal — jangan tandai job completed.
-    // Processor akan classify error ini transient/permanent (umumnya
-    // permanent karena ini bisnis error, bukan transient infra).
+  /**
+   * @private
+   * Hard fail kalau SEMUA item gagal — jangan tandai job completed.
+   * Processor akan classify error ini transient/permanent (umumnya
+   * permanent karena ini bisnis error, bukan transient infra).
+   */
+  _throwIfAllPackageItemsFailed(packageId, packageStatus, success, failed) {
     if (success.length === 0 && failed.length > 0) {
       const err = new Error(
         `Semua item paket gagal di-sign: ${failed.map((f) => f.documentId).join(", ")}`,
@@ -665,14 +800,6 @@ export class SigningOutcomeHandlers {
       err.packageResult = { packageId, status: packageStatus, success, failed };
       throw err;
     }
-
-    return {
-      packageId,
-      status: packageStatus,
-      success,
-      failed,
-      items: itemResults,
-    };
   }
 }
 

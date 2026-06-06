@@ -59,8 +59,8 @@ class SupabaseFileStorage {
     // Path tujuan: documents/USER_ID/file.pdf
     const filePath = `documents/${userId}/${uniqueFileName}`;
 
-    // [TAMBAHAN] Paksa mime type jadi application/pdf jika terdeteksi octet-stream
-    const contentType = file.mimetype === 'application/pdf' ? 'application/pdf' : 'application/pdf';
+    // Dokumen yang lolos pipeline upload selalu disimpan sebagai PDF.
+    const contentType = "application/pdf";
 
     return this.uploadFile(filePath, file.buffer, contentType);
   }

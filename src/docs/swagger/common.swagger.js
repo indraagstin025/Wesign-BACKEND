@@ -53,7 +53,7 @@
  *       required: false
  *       schema:
  *         type: string
- *         enum: [draft, pending, completed, archived]
+ *         enum: [draft, pending, finalizing, completed, archived]
  *
  *     DateFromParam:
  *       name: dateFrom

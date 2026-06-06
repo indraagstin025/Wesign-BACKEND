@@ -125,7 +125,7 @@ export class DashboardService {
     // Memetakan hasil dinamis repository ke format yang diharapkan UI
     return {
       waiting: counts.draft || 0,
-      process: counts.pending || 0,
+      process: (counts.pending || 0) + (counts.finalizing || 0),
       completed: counts.completed || 0,
     };
   }

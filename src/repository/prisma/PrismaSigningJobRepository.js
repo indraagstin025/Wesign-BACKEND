@@ -49,6 +49,20 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
     }
 
     try {
+      if (type === "group_finalize") {
+        return await this._createOrReuseGroupFinalizeJobAndMarkFinalizing({
+          type,
+          userId,
+          documentId,
+          groupId,
+          packageId,
+          idempotencyKey,
+          payloadFingerprint,
+          payloadJson,
+          maxAttempts,
+        });
+      }
+
       // Bila idempotencyKey ada, cek dulu existing untuk user yang sama.
       if (idempotencyKey) {
         const existing = await this.prisma.signingJob.findUnique({
@@ -104,6 +118,148 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
       if (error instanceof CommonError) throw error;
       throw CommonError.DatabaseError(`Gagal membuat signing job: ${error.message}`);
     }
+  }
+
+  async _createOrReuseGroupFinalizeJobAndMarkFinalizing(params) {
+    const {
+      type,
+      userId,
+      documentId,
+      groupId,
+      packageId,
+      idempotencyKey,
+      payloadFingerprint,
+      payloadJson,
+      maxAttempts,
+    } = params;
+
+    if (!documentId) throw CommonError.BadRequest("documentId wajib untuk group_finalize.");
+    if (groupId == null) throw CommonError.BadRequest("groupId wajib untuk group_finalize.");
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        if (idempotencyKey) {
+          const existing = await tx.signingJob.findUnique({
+            where: {
+              userId_idempotencyKey: {
+                userId,
+                idempotencyKey,
+              },
+            },
+          });
+          if (existing) {
+            this._assertSameFingerprint(existing, payloadFingerprint);
+            if (existing.status === "queued" || existing.status === "processing") {
+              await this._markGroupDocumentFinalizing(tx, existing.documentId);
+            }
+            return { job: existing, reused: true };
+          }
+        }
+
+        const job = await tx.signingJob.create({
+          data: {
+            type,
+            userId,
+            documentId,
+            groupId,
+            packageId,
+            idempotencyKey,
+            payloadFingerprint,
+            payloadJson,
+            maxAttempts,
+          },
+        });
+
+        await this._markGroupDocumentFinalizing(tx, documentId);
+
+        return { job, reused: false };
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002" &&
+        idempotencyKey
+      ) {
+        const existing = await this.prisma.signingJob.findUnique({
+          where: {
+            userId_idempotencyKey: {
+              userId,
+              idempotencyKey,
+            },
+          },
+        });
+        if (existing) {
+          this._assertSameFingerprint(existing, payloadFingerprint);
+          if (existing.status === "queued" || existing.status === "processing") {
+            await this.prisma.$transaction(async (tx) => {
+              await this._markGroupDocumentFinalizing(tx, existing.documentId);
+            });
+          }
+          return { job: existing, reused: true };
+        }
+      }
+      if (error instanceof CommonError) throw error;
+      throw CommonError.DatabaseError(`Gagal membuat signing job group finalize: ${error.message}`);
+    }
+  }
+
+  async _markGroupDocumentFinalizing(tx, documentId) {
+    if (!documentId) return;
+    const result = await tx.document.updateMany({
+      where: {
+        id: documentId,
+        status: "pending",
+      },
+      data: {
+        status: "finalizing",
+      },
+    });
+    if (result.count === 0) {
+      const doc = await tx.document.findUnique({
+        where: { id: documentId },
+        select: { status: true },
+      });
+      if (doc?.status === "finalizing" || doc?.status === "completed") return;
+      throw CommonError.Conflict(
+        `Dokumen tidak dapat masuk finalizing dari status '${doc?.status || "unknown"}'.`,
+      );
+    }
+  }
+
+  async _resetGroupDocumentToPendingForJob(tx, jobId) {
+    const job = await tx.signingJob.findUnique({
+      where: { id: jobId },
+      select: { type: true, documentId: true },
+    });
+    if (job?.type !== "group_finalize" || !job.documentId) return;
+
+    await tx.document.updateMany({
+      where: {
+        id: job.documentId,
+        status: "finalizing",
+      },
+      data: {
+        status: "pending",
+      },
+    });
+  }
+
+  async _setGroupDocumentFinalizingForJob(tx, jobId) {
+    const job = await tx.signingJob.findUnique({
+      where: { id: jobId },
+      select: { type: true, documentId: true },
+    });
+    if (job?.type !== "group_finalize" || !job.documentId) return;
+
+    await tx.document.updateMany({
+      where: {
+        id: job.documentId,
+        status: "pending",
+      },
+      data: {
+        status: "finalizing",
+      },
+    });
   }
 
   /**
@@ -287,23 +443,29 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
       throw CommonError.BadRequest("jobId dan workerId wajib diisi untuk markFailed.");
     }
     try {
-      const result = await this.prisma.signingJob.updateMany({
-        where: {
-          id: jobId,
-          status: "processing",
-          lockedBy: workerId,
-        },
-        data: {
-          status: "failed",
-          errorCode: errorCode || null,
-          errorMessage: errorMessage || null,
-          resultJson: resultJson,
-          failedAt: new Date(),
-          lockedAt: null,
-          lockedBy: null,
-        },
+      const count = await this.prisma.$transaction(async (tx) => {
+        const result = await tx.signingJob.updateMany({
+          where: {
+            id: jobId,
+            status: "processing",
+            lockedBy: workerId,
+          },
+          data: {
+            status: "failed",
+            errorCode: errorCode || null,
+            errorMessage: errorMessage || null,
+            resultJson: resultJson,
+            failedAt: new Date(),
+            lockedAt: null,
+            lockedBy: null,
+          },
+        });
+        if (result.count > 0) {
+          await this._resetGroupDocumentToPendingForJob(tx, jobId);
+        }
+        return result.count;
       });
-      return result.count > 0;
+      return count > 0;
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal mark failed signing job: ${error.message}`);
     }
@@ -343,17 +505,23 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
   async cancelQueued(jobId) {
     if (!jobId) throw CommonError.BadRequest("jobId wajib diisi untuk cancelQueued.");
     try {
-      const result = await this.prisma.signingJob.updateMany({
-        where: {
-          id: jobId,
-          status: "queued",
-        },
-        data: {
-          status: "cancelled",
-          cancelledAt: new Date(),
-        },
+      const count = await this.prisma.$transaction(async (tx) => {
+        const result = await tx.signingJob.updateMany({
+          where: {
+            id: jobId,
+            status: "queued",
+          },
+          data: {
+            status: "cancelled",
+            cancelledAt: new Date(),
+          },
+        });
+        if (result.count > 0) {
+          await this._resetGroupDocumentToPendingForJob(tx, jobId);
+        }
+        return result.count;
       });
-      return result.count > 0;
+      return count > 0;
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal cancel signing job: ${error.message}`);
     }
@@ -368,22 +536,28 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
   async manualRetry(jobId) {
     if (!jobId) throw CommonError.BadRequest("jobId wajib diisi untuk manualRetry.");
     try {
-      const result = await this.prisma.signingJob.updateMany({
-        where: {
-          id: jobId,
-          status: "failed",
-        },
-        data: {
-          status: "queued",
-          lockedAt: null,
-          lockedBy: null,
-          errorCode: null,
-          errorMessage: null,
-          failedAt: null,
-          attemptCount: 0,
-        },
+      const count = await this.prisma.$transaction(async (tx) => {
+        const result = await tx.signingJob.updateMany({
+          where: {
+            id: jobId,
+            status: "failed",
+          },
+          data: {
+            status: "queued",
+            lockedAt: null,
+            lockedBy: null,
+            errorCode: null,
+            errorMessage: null,
+            failedAt: null,
+            attemptCount: 0,
+          },
+        });
+        if (result.count > 0) {
+          await this._setGroupDocumentFinalizingForJob(tx, jobId);
+        }
+        return result.count;
       });
-      return result.count > 0;
+      return count > 0;
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal manual retry signing job: ${error.message}`);
     }

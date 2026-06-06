@@ -1,4 +1,4 @@
-import crypto from "crypto";
+import crypto from "node:crypto";
 import CommonError from "../errors/CommonError.js";
 import { get, set } from "../lib/cache.js";
 
@@ -18,6 +18,7 @@ import { get, set } from "../lib/cache.js";
  */
 const SIG_TYPE_CACHE_TTL_SECONDS = 60 * 60;
 const sigTypeCacheKey = (signatureId) => `sig:type:${signatureId}`;
+const VERIFICATION_TYPES = Object.freeze(["PERSONAL", "PACKAGE", "GROUP"]);
 
 /**
  * @file verificationService.js
@@ -233,28 +234,14 @@ export class VerificationService {
      */
     async searchUnlock(signatureId, inputCode) {
         const cachedType = await get(sigTypeCacheKey(signatureId));
-        if (cachedType) {
-            try {
-                const result = await this.unlockVerification(signatureId, cachedType, inputCode);
-                if (result) return result;
-            } catch (e) {
-                // FAIL FAST: Jika PIN salah (400) atau Terkunci (403), stop pencarian
-                if (e.statusCode === 400 || e.statusCode === 403) throw e;
-            }
-        }
+        const cachedResult = await this._tryUnlockWithType(signatureId, cachedType, inputCode);
+        if (cachedResult) return cachedResult;
 
-        for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
-            // Skip type yang sudah dicoba via cache
-            if (type === cachedType) continue;
-            try {
-                const result = await this.unlockVerification(signatureId, type, inputCode);
-                if (result) {
-                    await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
-                    return result;
-                }
-            } catch (e) {
-                // FAIL FAST: Jika PIN salah (400) atau Terkunci (403), stop pencarian
-                if (e.statusCode === 400 || e.statusCode === 403) throw e;
+        for (const type of this._typesExcept(cachedType)) {
+            const result = await this._tryUnlockWithType(signatureId, type, inputCode);
+            if (result) {
+                await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
+                return result;
             }
         }
         return null;
@@ -267,34 +254,49 @@ export class VerificationService {
      */
     async searchVerifyFile(signatureId, fileBuffer, accessCode = null) {
         const cachedType = await get(sigTypeCacheKey(signatureId));
-        if (cachedType) {
-            try {
-                const result = await this.verifyUploadedFile(signatureId, cachedType, fileBuffer, accessCode);
-                if (result) return result;
-            } catch (e) {
-                // Khusus Group: Handle error khusus jika belum finalized
-                if (cachedType === 'GROUP' && e.message && e.message.includes("belum difinalisasi")) {
-                    throw e;
-                }
-            }
-        }
+        const cachedResult = await this._tryVerifyFileWithType(signatureId, cachedType, fileBuffer, accessCode);
+        if (cachedResult) return cachedResult;
 
-        for (const type of ['PERSONAL', 'PACKAGE', 'GROUP']) {
-            if (type === cachedType) continue;
-            try {
-                const result = await this.verifyUploadedFile(signatureId, type, fileBuffer, accessCode);
-                if (result) {
-                    await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
-                    return result;
-                }
-            } catch (e) {
-                // Khusus Group: Handle error khusus jika belum finalized
-                if (type === 'GROUP' && e.message && e.message.includes("belum difinalisasi")) {
-                   throw e;
-                }
+        for (const type of this._typesExcept(cachedType)) {
+            const result = await this._tryVerifyFileWithType(signatureId, type, fileBuffer, accessCode);
+            if (result) {
+                await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
+                return result;
             }
         }
         return null;
+    }
+
+    _typesExcept(cachedType) {
+        return VERIFICATION_TYPES.filter((type) => type !== cachedType);
+    }
+
+    _isUnlockFailFastError(error) {
+        return error.statusCode === 400 || error.statusCode === 403;
+    }
+
+    _isGroupNotFinalizedError(type, error) {
+        return type === "GROUP" && error.message?.includes("belum difinalisasi");
+    }
+
+    async _tryUnlockWithType(signatureId, type, inputCode) {
+        if (!type) return null;
+        try {
+            return await this.unlockVerification(signatureId, type, inputCode);
+        } catch (error) {
+            if (this._isUnlockFailFastError(error)) throw error;
+            return null;
+        }
+    }
+
+    async _tryVerifyFileWithType(signatureId, type, fileBuffer, accessCode) {
+        if (!type) return null;
+        try {
+            return await this.verifyUploadedFile(signatureId, type, fileBuffer, accessCode);
+        } catch (error) {
+            if (this._isGroupNotFinalizedError(type, error)) throw error;
+            return null;
+        }
     }
 
     /**

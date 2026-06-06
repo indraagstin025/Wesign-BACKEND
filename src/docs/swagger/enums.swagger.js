@@ -10,6 +10,7 @@
  *       enum:
  *         - draft
  *         - pending
+ *         - finalizing
  *         - completed
  *         - archived
  *       description: |
@@ -17,6 +18,7 @@
  *
  *         - **draft**: Dokumen baru, belum di-upload atau belum siap untuk ditandatangani
  *         - **pending**: Dokumen di-upload dan menunggu proses signature (signer diminta menandatangani)
+ *         - **finalizing**: Job finalisasi dokumen sedang berjalan dan workflow signer dikunci
  *         - **completed**: Semua tanda tangan sudah diterima, dokumen final
  *         - **archived**: Dokumen sudah disimpan ke archive storage (readonly)
  *       example: "pending"

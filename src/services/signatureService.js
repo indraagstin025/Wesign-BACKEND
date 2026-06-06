@@ -1,6 +1,6 @@
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
-import crypto from "crypto";
+import crypto from "node:crypto";
 import { DOCUMENT_LIMITS } from "../config/constants.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
 import { buildVerificationUrl } from "../utils/urlHelper.js";
@@ -85,51 +85,15 @@ export class SignatureService {
    */
   async addPersonalSignature(userId, documentVersionId, signatures, auditData, options, req = null, extras = {}) {
     // [SS-1] Validasi semua signatureImageUrl sebelum proses
-    for (const sig of signatures) {
-      this._validateSignatureImageUrl(sig.signatureImageUrl);
-    }
+    this._validatePersonalSignatureImages(signatures);
 
-    const user = await this.userService.findById(userId);
-    if (!user) {
-      throw CommonError.NotFound("User tidak ditemukan.");
-    }
-
-    // [SS-2] Pakai konstanta, bukan hardcoded magic number
-    const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
-    const documentVersion = await this.versionRepository.findById(documentVersionId);
-    if (!documentVersion) {
-      throw SignatureError.NotFound("Versi dokumen tidak ditemukan.");
-    }
-
-    // Security: Verifikasi kepemilikan dokumen
-    const document = documentVersion.document;
-    if (!document || String(document.userId) !== String(userId)) {
-      throw CommonError.Forbidden("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
-    }
+    const { user, documentVersion, document } = await this._loadPersonalSigningContext(userId, documentVersionId);
 
     if (document.status === "completed") {
-      const finalVersion = document.currentVersionId
-        ? await this.versionRepository.findMetadataById(document.currentVersionId)
-        : null;
-      const finalUrl = document.signedFileUrl || finalVersion?.url || null;
-      const accessCode = await this.signatureRepository.findFinalAccessCodeByDocumentId?.(document.id);
-
-      console.info(`[signatureService] Personal signing retry resolved as already completed: document=${document.id}`);
-      metrics.incr("personal_sign.already_completed", { documentId: document.id });
-
-      return {
-        versionId: finalVersion?.id || document.currentVersionId || documentVersion.id,
-        url: finalUrl,
-        accessCode: accessCode || null,
-        auditTrailUrl: finalVersion?.auditTrailUrl || null,
-        alreadySigned: true,
-      };
+      return this._buildAlreadyCompletedPersonalResponse(document, documentVersion);
     }
 
-    const currentVersionCount = await this.versionRepository.countByDocumentId(documentVersion.documentId);
-    if (currentVersionCount >= versionLimit) {
-      throw SignatureError.BadRequest(`Batas revisi dokumen tercapai (${versionLimit}).`);
-    }
+    await this._assertPersonalVersionLimit(documentVersion);
 
     // ── Phase 4: dual-path branching ──────────────────────────────────
     const wantsJob = extras.signingMode
@@ -141,76 +105,26 @@ export class SignatureService {
       // job existing tanpa membuat signature row baru. Mencegah double
       // signature row pada submit ulang yang umum (double-click,
       // network retry, dll).
-      if (extras.idempotencyKey && this.signingJobService?.findByIdempotencyKey) {
-        const existing = await this.signingJobService.findByIdempotencyKey(
-          userId,
-          extras.idempotencyKey,
-        );
-        if (existing) {
-          // Strict scope check: type WAJIB "personal" dan documentId
-          // WAJIB cocok. Kalau existing job ternyata bertipe
-          // package/group_finalize atau merujuk dokumen lain, key
-          // sudah dipakai untuk request berbeda — throw 409.
-          if (
-            existing.type !== "personal" ||
-            String(existing.documentId || "") !== String(document.id || "")
-          ) {
-            throw CommonError.Conflict(
-              "Idempotency-Key sudah pernah dipakai untuk request yang berbeda. " +
-                "Gunakan key baru untuk submit ulang.",
-            );
-          }
-          // Validasi fingerprint untuk mencegah key reuse silent untuk
-          // payload berbeda dengan target dokumen yang sama
-          // (mis. signature count berubah).
-          const incomingFingerprint = this._buildPersonalFingerprintForRequest({
-            document,
-            documentVersionId,
-            signatures,
-            options,
-          });
-          this._assertFingerprintMatch(existing, incomingFingerprint);
-          return {
-            jobId: existing.id,
-            status: existing.status,
-            reused: true,
-            mode: "job",
-          };
-        }
-      }
+      const existingJobResponse = await this._resolveExistingPersonalSigningJob({
+        userId,
+        document,
+        documentVersionId,
+        signatures,
+        options,
+        idempotencyKey: extras.idempotencyKey,
+      });
+      if (existingJobResponse) return existingJobResponse;
     }
 
     // [SP-1] Batch create signatures — 1 round-trip instead of N
-    const signatureDataArray = signatures.map((sig) => ({
-      documentVersionId,
-      userId,
-      signatureImageUrl: sig.signatureImageUrl,
-      pageNumber: sig.pageNumber,
-      positionX: sig.positionX,
-      positionY: sig.positionY,
-      width: sig.width,
-      height: sig.height,
-      method: sig.method || "canvas",
-      category: sig.category || "signing",
-      metadata: sig.metadata || null,
-      ipAddress: auditData.ipAddress,
-      userAgent: auditData.userAgent,
-    }));
-
+    const signatureDataArray = this._buildPersonalSignatureRows(signatures, documentVersionId, userId, auditData);
     const createdSignatures = await this.signatureRepository.createMany(signatureDataArray);
     const firstSignatureId = createdSignatures[0].id;
 
     // [L-3] Pakai helper terpusat
     const verificationUrl = buildVerificationUrl(firstSignatureId);
 
-    const signaturesForPdf = signatures.map((sig, index) => ({
-      ...sig,
-      id: createdSignatures[index].id,
-      signerName: user.name,
-      signerEmail: user.email,
-      ipAddress: auditData.ipAddress,
-      signedAt: new Date(),
-    }));
+    const signaturesForPdf = this._buildPersonalSignaturesForPdf(signatures, createdSignatures, user, auditData);
 
     if (wantsJob) {
       const jobResp = await this._enqueuePersonalSigningJob({
@@ -231,14 +145,7 @@ export class SignatureService {
       // saja kita buat tidak dipakai oleh job manapun → cleanup
       // supaya tidak ada orphan rows di DB.
       if (jobResp.reused) {
-        try {
-          const createdIds = createdSignatures.map((s) => s.id);
-          await this.signatureRepository.deleteManyByIds(createdIds);
-        } catch (cleanupErr) {
-          console.warn(
-            `[signatureService] cleanup signature orphan setelah race lose gagal: ${cleanupErr.message}`,
-          );
-        }
+        await this._cleanupPersonalSignatureRowsAfterJobRace(createdSignatures);
       }
       return jobResp;
     }
@@ -255,6 +162,170 @@ export class SignatureService {
       options,
       req,
     });
+  }
+
+  /**
+   * @private
+   * [SS-1] Validasi semua signatureImageUrl sebelum proses.
+   */
+  _validatePersonalSignatureImages(signatures) {
+    for (const sig of signatures) {
+      this._validateSignatureImageUrl(sig.signatureImageUrl);
+    }
+  }
+
+  /**
+   * @private
+   * Load user + version + document, assert keberadaan dan ownership.
+   * @returns {Promise<{user: object, documentVersion: object, document: object}>}
+   */
+  async _loadPersonalSigningContext(userId, documentVersionId) {
+    const user = await this.userService.findById(userId);
+    if (!user) {
+      throw CommonError.NotFound("User tidak ditemukan.");
+    }
+
+    const documentVersion = await this.versionRepository.findById(documentVersionId);
+    if (!documentVersion) {
+      throw SignatureError.NotFound("Versi dokumen tidak ditemukan.");
+    }
+
+    // Security: Verifikasi kepemilikan dokumen
+    const document = documentVersion.document;
+    if (!document || String(document.userId) !== String(userId)) {
+      throw CommonError.Forbidden("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
+    }
+
+    return { user, documentVersion, document };
+  }
+
+  /**
+   * @private
+   * Retry shortcut: dokumen sudah completed → return final result existing.
+   */
+  async _buildAlreadyCompletedPersonalResponse(document, documentVersion) {
+    const finalVersion = document.currentVersionId
+      ? await this.versionRepository.findMetadataById(document.currentVersionId)
+      : null;
+    const finalUrl = document.signedFileUrl || finalVersion?.url || null;
+    const accessCode = await this.signatureRepository.findFinalAccessCodeByDocumentId?.(document.id);
+
+    console.info(`[signatureService] Personal signing retry resolved as already completed: document=${document.id}`);
+    metrics.incr("personal_sign.already_completed", { documentId: document.id });
+
+    return {
+      versionId: finalVersion?.id || document.currentVersionId || documentVersion.id,
+      url: finalUrl,
+      accessCode: accessCode || null,
+      auditTrailUrl: finalVersion?.auditTrailUrl || null,
+      alreadySigned: true,
+    };
+  }
+
+  /**
+   * @private
+   * [SS-2] Cek batas revisi dokumen.
+   */
+  async _assertPersonalVersionLimit(documentVersion) {
+    const versionLimit = DOCUMENT_LIMITS.MAX_VERSION_LIMIT;
+    const currentVersionCount = await this.versionRepository.countByDocumentId(documentVersion.documentId);
+    if (currentVersionCount >= versionLimit) {
+      throw SignatureError.BadRequest(`Batas revisi dokumen tercapai (${versionLimit}).`);
+    }
+  }
+
+  /**
+   * @private
+   * Resolve job existing berdasarkan Idempotency-Key. Return response reuse
+   * atau null bila tidak ada/idempotency tidak aktif.
+   */
+  async _resolveExistingPersonalSigningJob({ userId, document, documentVersionId, signatures, options, idempotencyKey }) {
+    if (!idempotencyKey || !this.signingJobService?.findByIdempotencyKey) return null;
+
+    const existing = await this.signingJobService.findByIdempotencyKey(userId, idempotencyKey);
+    if (!existing) return null;
+
+    // Strict scope check: type WAJIB "personal" dan documentId WAJIB cocok.
+    // Kalau existing job ternyata bertipe package/group_finalize atau
+    // merujuk dokumen lain, key sudah dipakai untuk request berbeda → 409.
+    if (
+      existing.type !== "personal" ||
+      String(existing.documentId || "") !== String(document.id || "")
+    ) {
+      throw CommonError.Conflict(
+        "Idempotency-Key sudah pernah dipakai untuk request yang berbeda. " +
+          "Gunakan key baru untuk submit ulang.",
+      );
+    }
+
+    // Validasi fingerprint untuk mencegah key reuse silent untuk payload
+    // berbeda dengan target dokumen yang sama (mis. signature count berubah).
+    const incomingFingerprint = this._buildPersonalFingerprintForRequest({
+      document,
+      documentVersionId,
+      signatures,
+      options,
+    });
+    this._assertFingerprintMatch(existing, incomingFingerprint);
+
+    return {
+      jobId: existing.id,
+      status: existing.status,
+      reused: true,
+      mode: "job",
+    };
+  }
+
+  /**
+   * @private
+   * [SP-1] Build array signature row untuk batch create.
+   */
+  _buildPersonalSignatureRows(signatures, documentVersionId, userId, auditData) {
+    return signatures.map((sig) => ({
+      documentVersionId,
+      userId,
+      signatureImageUrl: sig.signatureImageUrl,
+      pageNumber: sig.pageNumber,
+      positionX: sig.positionX,
+      positionY: sig.positionY,
+      width: sig.width,
+      height: sig.height,
+      method: sig.method || "canvas",
+      category: sig.category || "signing",
+      metadata: sig.metadata || null,
+      ipAddress: auditData.ipAddress,
+      userAgent: auditData.userAgent,
+    }));
+  }
+
+  /**
+   * @private
+   * Bangun signatures untuk PDF embedding (gabungkan id hasil create + signer info).
+   */
+  _buildPersonalSignaturesForPdf(signatures, createdSignatures, user, auditData) {
+    return signatures.map((sig, index) => ({
+      ...sig,
+      id: createdSignatures[index].id,
+      signerName: user.name,
+      signerEmail: user.email,
+      ipAddress: auditData.ipAddress,
+      signedAt: new Date(),
+    }));
+  }
+
+  /**
+   * @private
+   * Cleanup orphan signature rows saat kalah race idempotent enqueue.
+   */
+  async _cleanupPersonalSignatureRowsAfterJobRace(createdSignatures) {
+    try {
+      const createdIds = createdSignatures.map((s) => s.id);
+      await this.signatureRepository.deleteManyByIds(createdIds);
+    } catch (cleanupErr) {
+      console.warn(
+        `[signatureService] cleanup signature orphan setelah race lose gagal: ${cleanupErr.message}`,
+      );
+    }
   }
 
   /**

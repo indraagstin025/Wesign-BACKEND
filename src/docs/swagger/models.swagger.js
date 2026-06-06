@@ -124,9 +124,9 @@
  *           description: Judul dokumen
  *         status:
  *           type: string
- *           enum: [draft, pending, completed, archived]
+ *           enum: [draft, pending, finalizing, completed, archived]
  *           example: "pending"
- *           description: Status dokumen (draft=belum upload, pending=waiting signature, dll)
+ *           description: Status dokumen (draft=belum upload, pending=waiting signature, finalizing=job finalisasi berjalan, dll)
  *         type:
  *           type: string
  *           example: "Contract"

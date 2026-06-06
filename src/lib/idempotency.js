@@ -1,4 +1,4 @@
-import crypto from "crypto";
+import crypto from "node:crypto";
 import CommonError from "../errors/CommonError.js";
 import { getClient } from "./cache.js";
 import { metrics } from "./networkReliabilityMetrics.js";
@@ -18,7 +18,7 @@ const stableStringify = (value) => {
     return `[${value.map(stableStringify).join(",")}]`;
   }
   return `{${Object.keys(value)
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
     .join(",")}}`;
 };
