@@ -70,8 +70,10 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
 
     /**
      * @route   POST /api/group-signatures
-     * @desc    [ADMIN] Finalisasi tanda tangan grup (Burn to PDF).
-     * Ini menggantikan route lama '/api/signatures/group'.
+     * @desc    [LEGACY ALIAS] Finalisasi tanda tangan grup.
+     * Alias sementara untuk endpoint utama:
+     * POST /api/groups/:groupId/documents/:documentId/finalize.
+     * Tetap job-only dan tetap wajib Idempotency-Key.
      * @access  Private
      *
      * Phase 4: header `Idempotency-Key` (atau `X-Idempotency-Key`) wajib diisi.

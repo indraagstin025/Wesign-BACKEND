@@ -47,6 +47,7 @@ async function invalidateAffectedCaches({ userId, isPackage = false }) {
  * @param {object} deps.documentRepository
  * @param {object} deps.signatureRepository - PrismaSignatureRepository (untuk personal accessCode update).
  * @param {object} [deps.groupSignatureRepository] - Untuk attach accessCode di group_finalize outcome.
+ * @param {object} [deps.groupDocumentWorkflowRepository] - Untuk outcome group_finalize atomik.
  * @param {object} [deps.packageRepository]   - Untuk finalize package per item (Phase 4d).
  * @param {object} [deps.auditService]      - Optional; bila ada, log SIGN_DOCUMENT_PERSONAL/GROUP/PACKAGE.
  */
@@ -56,6 +57,7 @@ export class SigningOutcomeHandlers {
     documentRepository,
     signatureRepository,
     groupSignatureRepository = null,
+    groupDocumentWorkflowRepository = null,
     packageRepository = null,
     auditService = null,
   }) {
@@ -65,6 +67,7 @@ export class SigningOutcomeHandlers {
     this.documentRepository = documentRepository;
     this.signatureRepository = signatureRepository || null;
     this.groupSignatureRepository = groupSignatureRepository || null;
+    this.groupDocumentWorkflowRepository = groupDocumentWorkflowRepository || null;
     this.packageRepository = packageRepository || null;
     this.auditService = auditService;
   }
@@ -326,6 +329,30 @@ export class SigningOutcomeHandlers {
     const reusePrev = await this._reuseGroupFinalizeFromPreviousResult(job, workerResult, payload);
     if (reusePrev) return reusePrev;
 
+    if (this.groupDocumentWorkflowRepository?.finalizeGroupOutcomeAtomic) {
+      const outcome = await this.groupDocumentWorkflowRepository.finalizeGroupOutcomeAtomic({
+        documentId: job.documentId,
+        groupId: job.groupId,
+        userId: job.userId,
+        publicUrl: workerResult.publicUrl,
+        signedFileHash: workerResult.signedFileHash,
+        auditTrailUrl: workerResult.auditTrailUrl || null,
+        firstSignatureId,
+        accessCode: workerResult.accessCode || null,
+      });
+
+      await this._auditGroupFinalizeOutcome(job);
+      await invalidateAffectedCaches({ userId: job.userId });
+
+      return this._buildGroupFinalizeResult({
+        workerResult,
+        payload,
+        version: outcome.version,
+        job,
+        accessCodeOverride: outcome.accessCode,
+      });
+    }
+
     // 2. Idempotent guard via document state. Sama dengan personal: P12
     //    hash bisa beda antar attempt, jadi kita lihat status dokumen.
     const reuseCompleted = await this._reuseGroupFinalizeFromCompletedDocument(job, documentVersionId, workerResult, payload);
@@ -368,6 +395,9 @@ export class SigningOutcomeHandlers {
   _assertGroupFinalizeOutcomePayload(job, payload, workerResult) {
     if (!job.documentId) {
       throw CommonError.BadRequest("job.documentId wajib untuk group_finalize.");
+    }
+    if (!job.groupId) {
+      throw CommonError.BadRequest("job.groupId wajib untuk group_finalize.");
     }
     if (!payload.documentVersionId) {
       throw CommonError.BadRequest("payload.documentVersionId wajib untuk group_finalize.");

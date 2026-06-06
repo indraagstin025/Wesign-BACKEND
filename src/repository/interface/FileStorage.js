@@ -1,6 +1,6 @@
 import path from "path";
 // Pastikan path ini benar mengarah ke file config Anda
-import supabaseAdmin from "../../config/supabaseAdmin.js";
+import supabaseAdmin, { supabaseBucket } from "../../config/supabaseAdmin.js";
 
 /**
  * @description Abstraksi untuk operasi penyimpanan file PROFIL PENGGUNA.
@@ -14,7 +14,7 @@ class FileStorage {
     // [PERBAIKAN] Gunakan 'supabaseAdmin' (sesuai nama import di atas)
     this.supabase = supabaseAdmin;
 
-    this.bucketName = "avatar";
+    this.bucketName = supabaseBucket || process.env.SUPABASE_BUCKET || "WESIGN";
   }
 
   /**
@@ -48,7 +48,7 @@ class FileStorage {
   }
 
   /**
-   * Upload foto profil ke bucket 'avatar'.
+   * Upload foto profil ke bucket Supabase dari env.
    */
   async uploadProfilePicture(file, userId) {
     if (!file) throw new Error("File untuk diunggah tidak ditemukan.");

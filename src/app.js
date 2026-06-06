@@ -48,6 +48,7 @@ import { PrismaGroupRepository } from "./repository/prisma/PrismaGroupRepository
 import { PrismaGroupMemberRepository } from "./repository/prisma/PrismaGroupMemberRepository.js";
 import { PrismaGroupInvitationRepository } from "./repository/prisma/PrismaGroupInvitationRepository.js";
 import { PrismaGroupDocumentSignerRepository } from "./repository/prisma/PrismaGroupDocumentSignerRepository.js";
+import { PrismaGroupDocumentWorkflowRepository } from "./repository/prisma/PrismaGroupDocumentWorkflowRepository.js";
 import { PrismaPackageRepository } from "./repository/prisma/PrismaPackageRepository.js";
 import { PrismaHistoryRepository } from "./repository/prisma/PrismaHistoryRepository.js";
 import { PrismaAuditLogRepository } from "./repository/prisma/PrismaAuditLogRepository.js";
@@ -274,6 +275,7 @@ const groupRepository = new PrismaGroupRepository(prisma);
 const groupMemberRepository = new PrismaGroupMemberRepository(prisma);
 const groupInvitationRepository = new PrismaGroupInvitationRepository(prisma);
 const groupDocumentSignerRepository = new PrismaGroupDocumentSignerRepository(prisma);
+const groupDocumentWorkflowRepository = new PrismaGroupDocumentWorkflowRepository(prisma);
 const packageRepository = new PrismaPackageRepository(prisma);
 const dashboardRepository = new PrismaDashboardRepository(prisma);
 const historyRepository = new PrismaHistoryRepository(prisma);
@@ -349,6 +351,7 @@ const groupDocumentUseCases = new GroupDocumentUseCases({
   notificationService,
   io,
   signingJobService,
+  groupDocumentWorkflowRepository,
 });
 
 const groupService = new GroupService(groupRepository, groupMemberRepository, groupInvitationRepository, io, userService, groupDocumentSignerRepository);

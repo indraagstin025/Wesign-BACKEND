@@ -23,8 +23,10 @@ export const USER_QUOTAS = {
 
 export const DOCUMENT_STATUS = {
   PENDING: "pending",
+  FINALIZING: "finalizing",
   COMPLETED: "completed",
   DRAFT: "draft",
+  ARCHIVED: "archived",
 };
 
 export const DOCUMENT_TYPES = {

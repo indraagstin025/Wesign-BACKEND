@@ -454,6 +454,7 @@ enum SigningJobStatus {
 enum DocumentStatus {
   draft
   pending
+  finalizing
   completed
   archived
 
