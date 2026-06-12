@@ -1,6 +1,11 @@
 import { jest } from "@jest/globals";
 
+jest.mock("../../src/services/groupCacheService.js", () => ({
+  invalidateGroupDocumentMutationCache: jest.fn().mockResolvedValue(undefined),
+}));
+
 import { SigningOutcomeHandlers } from "../../src/workers/signingOutcomeHandlers.js";
+import { invalidateGroupDocumentMutationCache } from "../../src/services/groupCacheService.js";
 
 describe("SigningOutcomeHandlers group_finalize", () => {
   it("GD-19: memakai finalizeGroupOutcomeAtomic dan tidak menulis outcome terpisah", async () => {
@@ -75,6 +80,7 @@ describe("SigningOutcomeHandlers group_finalize", () => {
     expect(versionRepository.create).not.toHaveBeenCalled();
     expect(documentRepository.update).not.toHaveBeenCalled();
     expect(groupSignatureRepository.update).not.toHaveBeenCalled();
+    expect(invalidateGroupDocumentMutationCache).toHaveBeenCalledWith(1);
     expect(result).toEqual(expect.objectContaining({
       documentId: "doc-1",
       groupId: 1,

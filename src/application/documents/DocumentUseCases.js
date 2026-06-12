@@ -1,6 +1,7 @@
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
 import {
+  DOCUMENT_LIMITS,
   DOCUMENT_STATUS,
   DOCUMENT_TYPES,
   USER_ALLOWED_DOCUMENT_TYPES,
@@ -81,7 +82,10 @@ export class DocumentUseCases {
     this.userService = userService;
     this.groupMemberRepository = groupMemberRepository;
     this.auditService = auditService;
-    this.uploadPipeline = uploadPipeline || new FileUploadPipeline({ fileStorage });
+    this.uploadPipeline = uploadPipeline || new FileUploadPipeline({
+      fileStorage,
+      maxFileSize: DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE,
+    });
     this.storageCleaner = storageCleaner || new StorageCleaner({ fileStorage });
     this.accessGuard = accessGuard || new DocumentAccessGuard({ groupMemberRepository });
     this.realtimeEmitter = realtimeEmitter || new RealtimeEmitter({ io });

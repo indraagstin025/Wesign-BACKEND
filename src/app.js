@@ -18,6 +18,7 @@ import { initSocket } from "./socket/socketHandler.js";
 import { trafficLogger, flushTrafficLoggerOnShutdown } from "./middleware/trafficLogger.js";
 import { initCache, closeCache } from "./lib/cache.js";
 import logger from "./utils/logger.js";
+import requestIdMiddleware from "./middleware/requestIdMiddleware.js";
 
 // [Redis Phase 3] Pre-init cache SEBELUM rate-limiter modules di-import
 //   (rate-limit-redis butuh client siap saat instantiation). Top-level await
@@ -117,6 +118,7 @@ const app = express();
 // [PENTING] Trust Proxy ditaruh paling atas agar mendeteksi HTTPS dari Railway/Cloudflare
 app.set("trust proxy", 1);
 
+app.use(requestIdMiddleware);
 app.use(securityMiddleware);
 app.use(requestFingerprint);
 

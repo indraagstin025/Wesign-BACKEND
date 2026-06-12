@@ -349,9 +349,9 @@
  *
  *     MaxUploadFileSize:
  *       type: integer
- *       description: Maximum file upload size dalam bytes (50MB)
- *       enum: [52428800]
- *       example: 52428800
+ *       description: Maximum file upload size default untuk dokumen personal/group dalam bytes (10MB). Package upload memakai limit terpisah 50MB per file.
+ *       enum: [10485760]
+ *       example: 10485760
  *
  *     MaxBatchSize:
  *       type: integer

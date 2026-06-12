@@ -1,6 +1,7 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
-import { parseGroupId, safeJsonParse } from "../utils/validationUtils.js";
+import { parseGroupId, parsePagination, safeJsonParse } from "../utils/validationUtils.js";
+import { formatAvatarUrl } from "../utils/urlHelper.js";
 import GroupError from "../errors/GroupError.js";
 import {
   getIdempotencyKey,
@@ -11,6 +12,14 @@ import {
 } from "../lib/idempotency.js";
 
 const MAX_TITLE_LENGTH = 200;
+
+const normalizeSignerAvatars = (document) => {
+  for (const signerRequest of document?.signerRequests || []) {
+    if (signerRequest.user) {
+      signerRequest.user.profilePictureUrl = formatAvatarUrl(signerRequest.user.profilePictureUrl);
+    }
+  }
+};
 
 /**
  * Controller untuk menangani operasional dokumen di dalam Grup.
@@ -145,6 +154,24 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
     }),
 
     /**
+     * Mengambil detail satu dokumen grup tanpa payload detail grup penuh.
+     */
+    getGroupDocumentDetail: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const { documentId } = req.params;
+      const userId = req.user?.id;
+      const includeSignatureImages = req.query.includeSignatureImages === "true";
+
+      const document = await groupDocumentService.getGroupDocumentDetail(groupId, documentId, userId, {
+        includeSignatureImages,
+      });
+
+      normalizeSignerAvatars(document);
+
+      return sendSuccess(res, "Detail dokumen grup berhasil diambil.", document);
+    }),
+
+    /**
      * Finalisasi proses tanda tangan grup.
      */
     finalizeDocument: asyncHandler(async (req, res) => {
@@ -189,8 +216,7 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
     getDeletedGroupDocuments: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 10;
+      const { page, limit } = parsePagination(req.query);
 
       const result = await groupDocumentService.getDeletedGroupDocuments(groupId, userId, { page, limit });
       return sendSuccess(res, "Dokumen terhapus grup berhasil diambil.", result);

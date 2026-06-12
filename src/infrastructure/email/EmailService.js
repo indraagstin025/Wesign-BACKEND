@@ -1,3 +1,10 @@
+import { withNetworkRetry } from "../../utils/networkRetry.js";
+
+const RESEND_API_URL = "https://api.resend.com/emails";
+const EMAIL_TIMEOUT_MS = Number.parseInt(process.env.EMAIL_TIMEOUT_MS || "10000", 10);
+const EMAIL_MAX_ATTEMPTS = Number.parseInt(process.env.EMAIL_MAX_ATTEMPTS || "3", 10);
+
+
 /**
  * @module EmailService
  * @description Service untuk mengirim email transaksional via Resend API.
@@ -11,13 +18,6 @@
  * - RESEND_API_KEY: API key dari dashboard Resend
  * - RESEND_FROM_EMAIL: Alamat pengirim (harus verified domain atau onboarding@resend.dev)
  */
-
-import { withNetworkRetry } from "../../utils/networkRetry.js";
-
-const RESEND_API_URL = "https://api.resend.com/emails";
-const EMAIL_TIMEOUT_MS = Number.parseInt(process.env.EMAIL_TIMEOUT_MS || "10000", 10);
-const EMAIL_MAX_ATTEMPTS = Number.parseInt(process.env.EMAIL_MAX_ATTEMPTS || "3", 10);
-
 export class EmailService {
   constructor() {
     this.apiKey = process.env.RESEND_API_KEY;

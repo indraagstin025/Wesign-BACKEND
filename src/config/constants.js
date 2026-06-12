@@ -3,8 +3,15 @@
  * @description Nilai-nilai konfigurasi sistem (limit, ukuran file, dll) yang terpusat.
  */
 
+const MB = 1024 * 1024;
+
 export const DOCUMENT_LIMITS = {
-  MAX_FILE_SIZE: 50 * 1024 * 1024,
+  // Alias lama untuk upload dokumen tunggal. Secara kontrak saat ini
+  // dokumen personal dan group maksimal 10 MB; package punya limit terpisah.
+  MAX_FILE_SIZE: 10 * MB,
+  PERSONAL_MAX_FILE_SIZE: 10 * MB,
+  GROUP_MAX_FILE_SIZE: 10 * MB,
+  PACKAGE_MAX_FILE_SIZE: 50 * MB,
 
   MAX_VERSION_LIMIT: 20,
 

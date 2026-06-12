@@ -177,18 +177,7 @@ export class PrismaPackageRepository extends PackageRepository {
       const hasAccess = await this.prisma.signingPackage.findFirst({
         where: {
           id: packageId,
-          OR: [
-            { userId: userId },
-            {
-              documents: {
-                some: {
-                  signatures: {
-                    some: { signerId: userId }
-                  }
-                }
-              }
-            }
-          ]
+          userId: userId,
         },
         select: { id: true },
       });
@@ -323,21 +312,11 @@ export class PrismaPackageRepository extends PackageRepository {
         });
       }
 
-      // Fallback for older Prisma: createMany + findMany (2 round-trips, still better than N)
-      await this.prisma.packageSignature.createMany({
-        data: sanitized,
-      });
-
-      // Fetch back the created records by matching packageDocumentId + signerId
-      return await this.prisma.packageSignature.findMany({
-        where: {
-          OR: signaturesData.map((s) => ({
-            packageDocumentId: s.packageDocumentId,
-            signerId: s.signerId,
-          })),
-        },
-        orderBy: { createdAt: "asc" },
-      });
+      // Fallback for older Prisma: create rows inside one transaction so the
+      // caller receives exactly the records created for this request.
+      return await this.prisma.$transaction(
+        sanitized.map((data) => this.prisma.packageSignature.create({ data }))
+      );
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal menyimpan data tanda tangan paket: ${error.message}`);
     }

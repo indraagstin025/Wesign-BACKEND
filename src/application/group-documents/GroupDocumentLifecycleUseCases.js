@@ -33,6 +33,7 @@ export class GroupDocumentLifecycleUseCases {
 
       await this._notifyNewSigners({ groupId, userId, signerUserIds, title });
       this._emitNewDocument(groupId, newDoc, title);
+      await ctx._invalidateGroupDocumentMutationCache(groupId);
       return newDoc;
     }
 
@@ -65,6 +66,7 @@ export class GroupDocumentLifecycleUseCases {
 
     await this._notifyNewSigners({ groupId, userId, signerUserIds, title });
     this._emitNewDocument(groupId, newDoc, title);
+    await ctx._invalidateGroupDocumentMutationCache(groupId);
     return newDoc;
   }
 
@@ -93,6 +95,7 @@ export class GroupDocumentLifecycleUseCases {
       }
 
       this._emitAssignedDocument(groupId, updatedDoc, document.title);
+      await ctx._invalidateGroupDocumentMutationCache(groupId);
       return updatedDoc;
     }
 
@@ -133,6 +136,7 @@ export class GroupDocumentLifecycleUseCases {
 
     const updatedDoc = await ctx.documentRepository.update(documentId, dataToUpdate);
     this._emitAssignedDocument(groupId, updatedDoc, document.title);
+    await ctx._invalidateGroupDocumentMutationCache(groupId);
     return updatedDoc;
   }
 
@@ -150,6 +154,7 @@ export class GroupDocumentLifecycleUseCases {
       });
 
       this._emitRemovedDocument(groupId, documentId, document.title);
+      await ctx._invalidateGroupDocumentMutationCache(groupId);
       return result;
     }
 
@@ -164,6 +169,7 @@ export class GroupDocumentLifecycleUseCases {
     });
 
     this._emitRemovedDocument(groupId, documentId, document.title);
+    await ctx._invalidateGroupDocumentMutationCache(groupId);
     return result;
   }
 
@@ -181,7 +187,50 @@ export class GroupDocumentLifecycleUseCases {
       message: `Dokumen "${document.title}" telah dihapus.`,
     });
 
+    await ctx._invalidateGroupDocumentMutationCache(document.groupId);
+
     return { message: "Dokumen berhasil dihapus." };
+  }
+
+  async getGroupDocumentDetail(groupId, documentId, userId, { includeSignatureImages = false } = {}) {
+    const ctx = this.context;
+    const member = await ctx.groupMemberRepository.findByGroupAndUser(groupId, userId);
+    if (!member) {
+      throw CommonError.Forbidden("Anda bukan anggota grup ini.");
+    }
+
+    const signatureGroupInclude = includeSignatureImages
+      ? true
+      : {
+          select: {
+            id: true,
+            status: true,
+            signedAt: true,
+            signerId: true,
+            pageNumber: true,
+            positionX: true,
+            positionY: true,
+            width: true,
+            height: true,
+            method: true,
+          },
+        };
+
+    const document = await ctx.documentRepository.findGroupDocumentById(documentId, groupId, {
+      include: {
+        currentVersion: true,
+        owner: { select: { id: true, name: true } },
+        signerRequests: {
+          include: {
+            user: { select: { id: true, name: true, profilePictureUrl: true } },
+            signatureGroup: signatureGroupInclude,
+          },
+        },
+      },
+    });
+
+    if (!document) throw DocumentError.NotFound(documentId);
+    return document;
   }
 
   async getDeletedGroupDocuments(groupId, userId, { page = 1, limit = 10 } = {}) {
@@ -219,6 +268,8 @@ export class GroupDocumentLifecycleUseCases {
       document: { id: documentId, title: doc.title },
       message: `Dokumen "${doc.title}" telah dipulihkan.`,
     });
+
+    await ctx._invalidateGroupDocumentMutationCache(groupId);
 
     return restored;
   }

@@ -1,6 +1,7 @@
 import CommonError from "../errors/CommonError.js";
 import { validateSignatureImageUrl } from "../domain/SignatureValidator.js";
 import { metrics } from "../lib/networkReliabilityMetrics.js";
+import logger from "../utils/logger.js";
 
 /**
  * @file groupSignatureService.js
@@ -281,7 +282,7 @@ export class GroupSignatureService {
         if (existingRequest?.status === "SIGNED" && existingSignature?.status === "final") {
             const pendingCount = await this.groupDocumentSignerRepository.countPendingSigners(documentId);
 
-            console.info(`[groupSignatureService] Group signer retry resolved as already signed: document=${documentId} user=${safeUserId}`);
+            logger.info(`[groupSignatureService] Group signer retry resolved as already signed: document=${documentId} user=${safeUserId}`);
             metrics.incr("group_sign.already_signed", { documentId, userId: safeUserId });
 
             return { alreadySignedResponse: this._buildAlreadySignedGroupResponse(existingSignature, pendingCount) };
@@ -337,7 +338,7 @@ export class GroupSignatureService {
 
         const admins = await this.groupMemberRepository.findAllAdminsByGroupId(document.groupId);
         if (admins.length === 0) {
-            console.warn(`[groupSignatureService] Tidak ada admin grup ${document.groupId} untuk dinotifikasi.`);
+            logger.warn(`[groupSignatureService] Tidak ada admin grup ${document.groupId} untuk dinotifikasi.`);
         }
         const results = await Promise.allSettled(
             admins.map((admin) =>
@@ -351,7 +352,7 @@ export class GroupSignatureService {
         // Log gagal individual — tidak block flow signing
         results.forEach((r, idx) => {
             if (r.status === "rejected") {
-                console.warn(`[groupSignatureService] Gagal notify admin ${admins[idx].userId}: ${r.reason?.message || r.reason}`);
+                logger.warn(`[groupSignatureService] Gagal notify admin ${admins[idx].userId}: ${r.reason?.message || r.reason}`);
             }
         });
     }
@@ -365,7 +366,7 @@ export class GroupSignatureService {
         try {
             this.io.to(`group_${groupId}`).emit(event, data);
         } catch (err) {
-            console.warn(`[groupSignatureService] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
+            logger.warn(`[groupSignatureService] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
         }
     }
 

@@ -26,6 +26,7 @@ export class GroupDocumentSignerUseCases {
       }
 
       this._emitSignerUpdate(groupId, documentId);
+      await ctx._invalidateGroupDocumentMutationCache(groupId);
       return updatedDoc;
     }
 
@@ -56,6 +57,7 @@ export class GroupDocumentSignerUseCases {
     const updatedDoc = await ctx.documentRepository.update(documentId, { status: newStatus });
 
     this._emitSignerUpdate(groupId, documentId);
+    await ctx._invalidateGroupDocumentMutationCache(groupId);
     return updatedDoc;
   }
 

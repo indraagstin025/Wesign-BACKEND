@@ -225,7 +225,7 @@ export class PrismaGroupRepository extends GroupRepository {
         oldest:  { createdAt: "asc" },
         az:      { title: "asc" },
         za:      { title: "desc" },
-        // status di-sort client-side setelah fetch (tidak ada kolom numerik di DB)
+        // status memakai urutan bisnis custom di bawah, lalu baru di-page.
         status:  { createdAt: "desc" },
         // signers: sort by jumlah signer (relation count) di DB level
         signers: { signerRequests: { _count: "desc" } },
@@ -248,6 +248,41 @@ export class PrismaGroupRepository extends GroupRepository {
               method: true,
             },
           };
+
+      if (sortBy === "status") {
+        const statusOrder = { pending: 0, finalizing: 1, draft: 2, completed: 3, archived: 4 };
+        const allData = await this.prisma.document.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          include: {
+            currentVersion: true,
+            owner: { select: { id: true, name: true } },
+            signerRequests: {
+              include: {
+                user: { select: { id: true, name: true, profilePictureUrl: true } },
+                signatureGroup: signatureGroupInclude,
+              },
+            },
+          },
+        });
+
+        allData.sort((a, b) => {
+          const aOrder = statusOrder[a.status?.toLowerCase()] ?? 99;
+          const bOrder = statusOrder[b.status?.toLowerCase()] ?? 99;
+          if (aOrder !== bOrder) return aOrder - bOrder;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        });
+
+        return {
+          data: allData.slice(skip, skip + limit),
+          meta: {
+            total: allData.length,
+            page,
+            limit,
+            totalPages: Math.ceil(allData.length / limit),
+          },
+        };
+      }
 
       const [data, total] = await this.prisma.$transaction([
         this.prisma.document.findMany({

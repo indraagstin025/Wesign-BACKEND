@@ -23,16 +23,20 @@ import CommonError from "../errors/CommonError.js";
 import logger from "../utils/logger.js";
 import { mapWorkerError } from "../errors/workerErrorMapper.js";
 import { invalidatePattern } from "../lib/cache.js";
+import { invalidateGroupDocumentMutationCache } from "../services/groupCacheService.js";
 
 /**
  * @private
  * Invalidate cache list yang terdampak ketika worker menyelesaikan
  * signing. Best-effort; cache miss tidak boleh menggagalkan outcome.
  */
-async function invalidateAffectedCaches({ userId, isPackage = false }) {
+async function invalidateAffectedCaches({ userId, groupId = null, isPackage = false }) {
   if (!userId) return;
   try {
     await invalidatePattern(`docs:list:${userId}:*`);
+    if (groupId) {
+      await invalidateGroupDocumentMutationCache(groupId);
+    }
     if (isPackage) {
       await invalidatePattern(`pkgs:list:${userId}:*`);
     }
@@ -342,7 +346,7 @@ export class SigningOutcomeHandlers {
       });
 
       await this._auditGroupFinalizeOutcome(job);
-      await invalidateAffectedCaches({ userId: job.userId });
+      await invalidateAffectedCaches({ userId: job.userId, groupId: job.groupId });
 
       return this._buildGroupFinalizeResult({
         workerResult,
@@ -386,7 +390,7 @@ export class SigningOutcomeHandlers {
     await this._auditGroupFinalizeOutcome(job);
 
     // 8. Cache invalidation list dokumen.
-    await invalidateAffectedCaches({ userId: job.userId });
+    await invalidateAffectedCaches({ userId: job.userId, groupId: job.groupId });
 
     return this._buildGroupFinalizeResult({ workerResult, payload, version: newVersion, job });
   }

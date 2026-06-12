@@ -262,9 +262,9 @@
  *             properties:
  *               role:
  *                 type: string
- *                 enum: [member, admin, viewer, editor]
+ *                 enum: [member, admin_group, viewer]
  *                 example: "member"
- *                 description: Role untuk member yang menerima undangan
+ *                 description: Role untuk anggota yang menerima undangan
  *     responses:
  *       201:
  *         description: Link undangan berhasil dibuat
@@ -539,7 +539,7 @@
  *               file:
  *                 type: string
  *                 format: binary
- *                 description: File PDF dokumen (max 50MB)
+ *                 description: File PDF dokumen group (max 10MB)
  *               signerUserIds:
  *                 type: string
  *                 example: '["user_1", "user_2"]'
@@ -635,6 +635,60 @@
  *         description: Server error
  *
  * /api/groups/{groupId}/documents/{documentId}:
+ *   get:
+ *     tags:
+ *       - Groups
+ *     summary: Detail satu dokumen grup
+ *     description: Mengambil detail satu dokumen grup tanpa memuat payload detail grup penuh.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - name: groupId
+ *         in: path
+ *         required: true
+ *         schema:
+ *           type: integer
+ *         example: 1
+ *       - name: documentId
+ *         in: path
+ *         required: true
+ *         schema:
+ *           type: string
+ *         example: "doc_789"
+ *       - name: includeSignatureImages
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: boolean
+ *           default: false
+ *         description: Jika true, response menyertakan signature image untuk kebutuhan signing page.
+ *     responses:
+ *       200:
+ *         description: Detail dokumen grup berhasil diambil
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 message:
+ *                   type: string
+ *                   example: "Detail dokumen grup berhasil diambil."
+ *                 data:
+ *                   type: object
+ *       400:
+ *         description: Format ID tidak valid
+ *       401:
+ *         description: Token tidak valid
+ *       403:
+ *         description: User bukan anggota grup
+ *       404:
+ *         description: Dokumen tidak ditemukan di grup
+ *       500:
+ *         description: Server error
+ *
  *   delete:
  *     tags:
  *       - Groups

@@ -2,7 +2,20 @@ import crypto from "crypto";
 import GroupError from "../errors/GroupError.js";
 import CommonError from "../errors/CommonError.js";
 import { USER_QUOTAS } from "../config/constants.js";
-import { cacheAside, invalidate, invalidatePattern } from "../lib/cache.js";
+import { cacheAside } from "../lib/cache.js";
+import logger from "../utils/logger.js";
+import {
+  GROUP_DOCUMENTS_TTL_SECONDS,
+  GROUP_MEMBERS_TTL_SECONDS,
+  GROUP_SUMMARY_TTL_SECONDS,
+  GROUPS_USER_LIST_TTL_SECONDS,
+  groupDocumentsKey,
+  groupMembersKey,
+  groupSummaryKey,
+  groupsUserListKey,
+  invalidateGroupCache,
+  invalidateGroupsUserListCache,
+} from "./groupCacheService.js";
 
 /**
  * [Redis P3-1] Group cache.
@@ -21,23 +34,12 @@ import { cacheAside, invalidate, invalidatePattern } from "../lib/cache.js";
  *
  * Untuk getAllUserGroups, key per-user `groups:user:{userId}:list` TTL 60 detik.
  */
-const GROUP_SUMMARY_TTL_SECONDS = 3 * 60;
-const GROUP_MEMBERS_TTL_SECONDS = 60;
-const GROUPS_USER_LIST_TTL_SECONDS = 60;
-
 const _hashGroupFilters = (filters) =>
   crypto
     .createHash("md5")
     .update(JSON.stringify(filters))
     .digest("hex")
     .slice(0, 8);
-
-const _groupSummaryKey = (groupId) => `group:${groupId}:summary`;
-const _groupMembersKey = (groupId, page, limit, filters) =>
-  `group:${groupId}:members:p${page}:l${limit}:f${_hashGroupFilters(filters)}`;
-const _groupAllKeysPattern = (groupId) => `group:${groupId}:*`;
-const _groupsUserListKey = (userId) => `groups:user:${userId}:list`;
-const _groupsUserListPattern = () => `groups:user:*:list`;
 
 /**
  * Service class for handling business logic related to Groups, Members, and Invitations.
@@ -116,7 +118,7 @@ export class GroupService {
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
     const summary = await cacheAside(
-      _groupSummaryKey(groupId),
+      groupSummaryKey(groupId),
       async () => {
         const group = await this.groupRepository.findSummaryById(groupId);
         if (!group) throw GroupError.NotFound(groupId);
@@ -154,7 +156,7 @@ export class GroupService {
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
     return cacheAside(
-      _groupMembersKey(groupId, page, limit, { search }),
+      groupMembersKey(groupId, page, limit, _hashGroupFilters({ search })),
       () => this.groupMemberRepository.findMembersByGroupId(groupId, { page, limit, search }),
       GROUP_MEMBERS_TTL_SECONDS,
     );
@@ -167,7 +169,7 @@ export class GroupService {
    */
   async _invalidateGroupCache(groupId) {
     if (!groupId) return;
-    await invalidatePattern(_groupAllKeysPattern(groupId));
+    await invalidateGroupCache(groupId);
   }
 
   /**
@@ -178,7 +180,7 @@ export class GroupService {
    *   tidak tahu siapa saja member yang affected (selain insert/remove user).
    */
   async _invalidateGroupsListCache() {
-    await invalidatePattern(_groupsUserListPattern());
+    await invalidateGroupsUserListCache();
   }
 
   /**
@@ -274,7 +276,7 @@ export class GroupService {
       try {
         await this.groupDocumentSignerRepository.deletePendingSignersByGroupAndUser(groupId, userIdToRemove);
       } catch (err) {
-        console.warn(`[groupService.removeMember] Gagal cleanup pending signers user ${userIdToRemove}:`, err.message);
+        logger.warn(`[groupService.removeMember] Gagal cleanup pending signers user ${userIdToRemove}: ${err.message}`);
       }
     }
 
@@ -341,7 +343,7 @@ export class GroupService {
    */
   async getAllUserGroups(userId) {
     return cacheAside(
-      _groupsUserListKey(userId),
+      groupsUserListKey(userId),
       async () => {
         const memberships = await this.groupMemberRepository.findAllByUserId(userId, {
           include: { group: { include: { _count: { select: { members: true, documents: true } }, admin: { select: { userStatus: true } } } } },
@@ -374,19 +376,11 @@ export class GroupService {
     const member = await this.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
-    const result = await this.groupRepository.findDocumentsByGroupId(groupId, { page, limit, search, status, sortBy, includeSignatureImages });
-
-    // Client-side sort untuk kriteria yang tidak bisa di-DB
-    if (sortBy === 'status') {
-      const STATUS_ORDER = { pending: 0, finalizing: 1, draft: 2, completed: 3, archived: 4 };
-      result.data.sort((a, b) => {
-        const aOrder = STATUS_ORDER[a.status?.toLowerCase()] ?? 99;
-        const bOrder = STATUS_ORDER[b.status?.toLowerCase()] ?? 99;
-        return aOrder - bOrder;
-      });
-    }
-
-    return result;
+    return cacheAside(
+      groupDocumentsKey(groupId, page, limit, _hashGroupFilters({ search, status, sortBy, includeSignatureImages })),
+      () => this.groupRepository.findDocumentsByGroupId(groupId, { page, limit, search, status, sortBy, includeSignatureImages }),
+      GROUP_DOCUMENTS_TTL_SECONDS,
+    );
   }
 
   _emitToGroup(groupId, event, data) {
@@ -394,7 +388,7 @@ export class GroupService {
     try {
       this.io.to(`group_${groupId}`).emit(event, data);
     } catch (err) {
-      console.warn(`[groupService] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
+      logger.warn(`[groupService] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
     }
   }
 }

@@ -3,7 +3,8 @@ import { body, param } from "express-validator";
 import authMiddleware from "../middleware/authMiddleware.js";
 import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
 import { validate } from "../middleware/validate.js";
-import { uploadDocument } from "../middleware/uploadMiddleware.js";
+import { uploadGroupDocument } from "../middleware/uploadMiddleware.js";
+import { documentUploadRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 /**
  * @description Membuat routes Express untuk fitur Grup.
@@ -98,7 +99,7 @@ export default (groupController, groupDocumentController) => {
         "/:groupId/invitations",
         [
             param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
-            body("role").isIn(["admin_group", "member", "signer", "viewer"]).withMessage("Role tidak valid."),
+            body("role").isIn(["admin_group", "member", "viewer"]).withMessage("Role tidak valid."),
         ],
         validate,
         groupController.createInvitation
@@ -139,7 +140,8 @@ export default (groupController, groupDocumentController) => {
         "/:groupId/documents/upload",
         [
             param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
-            uploadDocument.single("file"),
+            documentUploadRateLimiter,
+            uploadGroupDocument.single("file"),
             body("title").notEmpty().withMessage("Judul dokumen wajib diisi."),
         ],
         validate,
@@ -164,6 +166,16 @@ export default (groupController, groupDocumentController) => {
         ],
         validate,
         groupDocumentController.unassignDocumentFromGroup
+    );
+
+    router.get(
+        "/:groupId/documents/:documentId",
+        [
+            param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
+            param("documentId").isUUID().withMessage("ID Dokumen tidak valid."),
+        ],
+        validate,
+        groupDocumentController.getGroupDocumentDetail
     );
 
     router.delete(

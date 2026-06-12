@@ -14,10 +14,14 @@ jest.mock("../../src/utils/pdfValidator.js", () => ({
   isPdfEncrypted: jest.fn().mockResolvedValue(false),
   isPdfImageOnly: jest.fn().mockResolvedValue(false),
 }));
+jest.mock("../../src/services/groupCacheService.js", () => ({
+  invalidateGroupDocumentMutationCache: jest.fn().mockResolvedValue(undefined),
+}));
 
 import { GroupDocumentService } from "../../src/services/groupDocumentService.js";
 import CommonError from "../../src/errors/CommonError.js";
 import DocumentError from "../../src/errors/DocumentError.js";
+import { invalidateGroupDocumentMutationCache } from "../../src/services/groupCacheService.js";
 
 describe("GroupDocumentService.updateGroupDocumentSigners", () => {
   let service;
@@ -344,6 +348,41 @@ describe("GroupDocumentService.updateGroupDocumentSigners", () => {
     expect(mockGroupSignatureRepository.findAllByVersionId).not.toHaveBeenCalled();
   });
 
+  it("GD-21: member grup bisa mengambil detail satu dokumen grup", async () => {
+    const documentDetail = {
+      id: documentId,
+      groupId,
+      title: "Dokumen",
+      signerRequests: [],
+    };
+    mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "member" });
+    mockDocumentRepository.findGroupDocumentById.mockResolvedValue(documentDetail);
+
+    const result = await service.getGroupDocumentDetail(groupId, documentId, adminUserId);
+
+    expect(result).toEqual(documentDetail);
+    expect(mockDocumentRepository.findGroupDocumentById).toHaveBeenCalledWith(
+      documentId,
+      groupId,
+      expect.objectContaining({
+        include: expect.objectContaining({
+          currentVersion: true,
+          signerRequests: expect.any(Object),
+        }),
+      }),
+    );
+  });
+
+  it("GD-21: non-member tidak boleh mengambil detail dokumen grup", async () => {
+    mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue(null);
+
+    await expect(
+      service.getGroupDocumentDetail(groupId, documentId, "outsider-1")
+    ).rejects.toBeInstanceOf(CommonError);
+
+    expect(mockDocumentRepository.findGroupDocumentById).not.toHaveBeenCalled();
+  });
+
   it("GD-07: memakai createGroupDocumentAtomic saat workflow repository tersedia", async () => {
     const workflowRepository = {
       createGroupDocumentAtomic: jest.fn().mockResolvedValue({ id: documentId, title: "Dokumen" }),
@@ -368,6 +407,7 @@ describe("GroupDocumentService.updateGroupDocumentSigners", () => {
     }));
     expect(mockVersionRepository.findGroupByHash).not.toHaveBeenCalled();
     expect(mockNotificationService.notifySigners).toHaveBeenCalledWith(["u1"], "Dokumen", "Tim QA");
+    expect(invalidateGroupDocumentMutationCache).toHaveBeenCalledWith(groupId);
   });
 
   it("GD-07: membersihkan file upload jika createGroupDocumentAtomic gagal", async () => {
@@ -468,6 +508,7 @@ describe("GroupDocumentService.updateGroupDocumentSigners", () => {
     expect(mockGroupDocumentSignerRepository.replacePendingSigners).not.toHaveBeenCalled();
     expect(mockDocumentRepository.update).not.toHaveBeenCalled();
     expect(mockNotificationService.notifySigners).toHaveBeenCalledWith(["u2"], "Dokumen", "Tim QA");
+    expect(invalidateGroupDocumentMutationCache).toHaveBeenCalledWith(groupId);
   });
 
   it("GD-11: kegagalan notifikasi tidak membatalkan write utama", async () => {
@@ -572,6 +613,7 @@ describe("GroupDocumentService.updateGroupDocumentSigners", () => {
       groupId,
       idempotencyKey: "idem-queue-1",
     }));
+    expect(invalidateGroupDocumentMutationCache).toHaveBeenCalledWith(groupId);
     expect(mockPdfService.generateSignedPdf).not.toHaveBeenCalled();
   });
 });

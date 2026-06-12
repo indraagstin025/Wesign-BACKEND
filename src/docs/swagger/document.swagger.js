@@ -32,7 +32,7 @@
  *               documentFile:
  *                 type: string
  *                 format: binary
- *                 description: File dokumen (PDF/DOC, max 50MB)
+ *                 description: File dokumen personal (PDF/DOC, max 10MB)
  *     responses:
  *       201:
  *         description: Dokumen berhasil dibuat

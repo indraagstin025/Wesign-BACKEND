@@ -255,14 +255,26 @@
  *       500:
  *         description: Server error
  *
- * /api/group-signatures/finalize:
+ * /api/group-signatures:
  *   post:
  *     tags:
  *       - Group Signatures
- *     summary: Finalisasi dokumen grup
- *     description: Admin/owner grup menyelesaikan dokumen grup (semua tanda tangan selesai)
+ *     summary: "[Deprecated] Legacy alias finalisasi dokumen grup"
+ *     deprecated: true
+ *     description: >
+ *       Alias lama untuk finalisasi dokumen grup. Gunakan endpoint canonical
+ *       `POST /api/groups/{groupId}/documents/{documentId}/finalize`.
+ *       Endpoint legacy ini tetap job-only dan wajib menyertakan header
+ *       `Idempotency-Key`.
  *     security:
  *       - cookieAuth: []
+ *     parameters:
+ *       - in: header
+ *         name: Idempotency-Key
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Kunci idempotensi unik untuk request finalisasi.
  *     requestBody:
  *       required: true
  *       content:
@@ -282,8 +294,8 @@
  *                 example: "doc_456"
  *                 description: ID dokumen yang akan difinalisasi
  *     responses:
- *       200:
- *         description: Dokumen grup berhasil difinalisasi
+ *       202:
+ *         description: Permintaan finalisasi diterima dan diproses sebagai job
  *         content:
  *           application/json:
  *             schema:
@@ -297,13 +309,15 @@
  *                 data:
  *                   type: object
  *                   properties:
- *                     url:
+ *                     jobId:
  *                       type: string
- *                       format: uri
- *                       description: URL dokumen yang sudah difinalisasi
- *                     accessCode:
+ *                       description: ID job finalisasi
+ *                     status:
  *                       type: string
- *                       description: PIN keamanan untuk akses dokumen
+ *                       example: "queued"
+ *                     mode:
+ *                       type: string
+ *                       example: "job"
  *       400:
  *         description: Group ID atau Document ID tidak valid
  *       401:

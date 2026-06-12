@@ -1,6 +1,7 @@
 import BaseError from "../errors/BaseError.js";
 import multer from "multer";
 import { Prisma } from "@prisma/client";
+import { DOCUMENT_LIMITS } from "../config/constants.js";
 
 /**
  * [BE-26] Structured JSON logging untuk error.
@@ -54,6 +55,7 @@ const _logError = (err, req) => {
   const payload = {
     timestamp: new Date().toISOString(),
     level,
+    requestId: req.requestId,
     method: req.method,
     path: req.originalUrl,
     userId: req.user?.id,
@@ -78,13 +80,18 @@ const _logError = (err, req) => {
   }
 };
 
+const withRequestId = (res, payload) => {
+  const requestId = res.locals?.requestId;
+  return requestId ? { ...payload, requestId } : payload;
+};
+
 const sendJsonSyntaxError = (err, res) => {
   if (!(err instanceof SyntaxError && err.status === 400 && "body" in err)) return null;
-  return res.status(400).json({
+  return res.status(400).json(withRequestId(res, {
     status: "fail",
     code: "INVALID_JSON_FORMAT",
     message: "Format JSON yang dikirim tidak valid. Cek kembali tanda kurung atau koma.",
-  });
+  }));
 };
 
 const sendPrismaKnownRequestError = (err, res) => {
@@ -92,71 +99,83 @@ const sendPrismaKnownRequestError = (err, res) => {
 
   if (err.code === "P2002") {
     const field = err.meta?.target ? err.meta.target.join(", ") : "Field";
-    return res.status(409).json({
+    return res.status(409).json(withRequestId(res, {
       status: "fail",
       code: "DATA_CONFLICT",
       message: `Data pada ${field} sudah terdaftar. Gunakan data lain.`,
-    });
+    }));
   }
 
   if (err.code === "P2025") {
-    return res.status(404).json({
+    return res.status(404).json(withRequestId(res, {
       status: "fail",
       code: "RESOURCE_NOT_FOUND",
       message: "Data yang ingin diakses atau diubah tidak ditemukan.",
-    });
+    }));
   }
 
-  return res.status(400).json({
+  return res.status(400).json(withRequestId(res, {
     status: "fail",
     code: "DATABASE_REQUEST_ERROR",
     message: "Terjadi kesalahan dalam permintaan data ke database.",
-  });
+  }));
 };
 
 const sendPrismaValidationError = (err, res) => {
   if (!(err instanceof Prisma.PrismaClientValidationError)) return null;
-  return res.status(400).json({
+  return res.status(400).json(withRequestId(res, {
     status: "fail",
     code: "INVALID_DATA_FORMAT",
     message: "Format data atau filter yang dikirimkan tidak sesuai dengan kriteria sistem.",
-  });
+  }));
 };
 
 const sendPrismaInitializationError = (err, res) => {
   if (!(err instanceof Prisma.PrismaClientInitializationError)) return null;
-  return res.status(503).json({
+  return res.status(503).json(withRequestId(res, {
     status: "error",
     code: "DATABASE_CONNECTION_ERROR",
     message: "Gagal menghubungkan ke layanan database. Silakan coba beberapa saat lagi.",
-  });
+  }));
+};
+
+const sendUploadError = (err, res) => {
+  if (!err.isUploadError) return null;
+
+  return res.status(err.statusCode || 400).json(withRequestId(res, {
+    status: err.status || "fail",
+    code: err.code || "UPLOAD_ERROR",
+    message: err.message || "Upload gagal diproses.",
+  }));
 };
 
 const sendMulterError = (err, res) => {
   if (!(err instanceof multer.MulterError)) return null;
 
   if (err.code === "LIMIT_FILE_SIZE") {
-    return res.status(400).json({
+    const personalLimitMb = Math.round(DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE / (1024 * 1024));
+    const packageLimitMb = Math.round(DOCUMENT_LIMITS.PACKAGE_MAX_FILE_SIZE / (1024 * 1024));
+    return res.status(400).json(withRequestId(res, {
       status: "fail",
       code: "LIMIT_FILE_SIZE",
-      message: `Ukuran file terlalu besar. Maksimal ${process.env.MAX_FILE_SIZE_MB || 5} MB.`,
-    });
+      message: `Ukuran file terlalu besar. Maksimal ${personalLimitMb} MB untuk dokumen personal/group dan ${packageLimitMb} MB untuk package.`,
+    }));
   }
 
-  return res.status(400).json({
+  return res.status(400).json(withRequestId(res, {
     status: "fail",
     code: err.code,
     message: err.message,
-  });
+  }));
 };
 
 const sendBaseError = (err, res) => {
   if (!(err instanceof BaseError)) return null;
-  return res.status(err.statusCode).json({
+  return res.status(err.statusCode).json(withRequestId(res, {
     status: err.status,
     code: err.code,
     message: err.message,
-  });
+  }));
 };
 
 const sendInternalServerError = (err, res) => {
@@ -164,12 +183,12 @@ const sendInternalServerError = (err, res) => {
     ? "Terjadi kesalahan internal pada server."
     : err.message;
 
-  return res.status(500).json({
+  return res.status(500).json(withRequestId(res, {
     status: "error",
     code: "INTERNAL_SERVER_ERROR",
     message: errorMessage,
     stack: process.env.NODE_ENV === "development" ? err.stack : undefined,
-  });
+  }));
 };
 
 const errorHandler = (err, req, res, next) => {
@@ -179,6 +198,7 @@ const errorHandler = (err, req, res, next) => {
     || sendPrismaKnownRequestError(err, res)
     || sendPrismaValidationError(err, res)
     || sendPrismaInitializationError(err, res)
+    || sendUploadError(err, res)
     || sendMulterError(err, res)
     || sendBaseError(err, res)
     || sendInternalServerError(err, res);

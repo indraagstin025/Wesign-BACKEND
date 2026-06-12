@@ -1,11 +1,10 @@
 import multer from 'multer';
+import { DOCUMENT_LIMITS } from '../config/constants.js';
 
 // 1. Konfigurasi Storage (Wajib MemoryStorage karena Service butuh Buffer)
 const storage = multer.memoryStorage();
 
-// 2. Batasan Ukuran File GLOBAL (default 50 MB, override via env MAX_FILE_SIZE_MB)
-const MAX_SIZE_MB = parseInt(process.env.MAX_FILE_SIZE_MB) || 50;
-const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024;
+const toSizeLabel = (bytes) => `${Math.round(bytes / (1024 * 1024))}MB`;
 
 /**
  * ==========================================
@@ -54,11 +53,11 @@ const pdfFileFilter = (req, file, cb) => {
 /**
  * Helper: Membuat Instance Multer Asli
  */
-const createMulterRaw = (filterFn) => {
+const createMulterRaw = (filterFn, maxFileSizeBytes) => {
     return multer({
         storage: storage,
         limits: {
-            fileSize: MAX_SIZE_BYTES, // Limit Fisik Server (60MB)
+            fileSize: maxFileSizeBytes,
         },
         fileFilter: filterFn,
     });
@@ -69,29 +68,30 @@ const createMulterRaw = (filterFn) => {
  * MAGIC WRAPPER (Solusi Error .single is not a function)
  * ==========================================
  */
-const withErrorHandling = (multerInstance) => {
+const normalizeUploadError = (err, maxFileSizeBytes) => {
+    if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+            err.message = `Ukuran file terlalu besar. Batas maksimum adalah ${toSizeLabel(maxFileSizeBytes)}.`;
+        }
+    } else if (!err.code) {
+        err.code = 'UPLOAD_ERROR';
+    }
+
+    err.status = 'fail';
+    err.statusCode = 400;
+    err.isUploadError = true;
+    err.maxFileSizeBytes = maxFileSizeBytes;
+    return err;
+};
+
+const withErrorHandling = (multerInstance, maxFileSizeBytes) => {
     return {
         single: (fieldName) => (req, res, next) => {
             const upload = multerInstance.single(fieldName);
 
             upload(req, res, (err) => {
-                if (err instanceof multer.MulterError) {
-                    if (err.code === 'LIMIT_FILE_SIZE') {
-                        // Error ini hanya muncul jika file > 60MB (Limit Server)
-                        return res.status(400).json({
-                            status: 'fail',
-                            message: `Ukuran file terlalu besar. Batas maksimum server adalah ${MAX_SIZE_MB}MB.`
-                        });
-                    }
-                    return res.status(400).json({
-                        status: 'fail',
-                        message: `Upload Error: ${err.message}`
-                    });
-                } else if (err) {
-                    return res.status(400).json({
-                        status: 'fail',
-                        message: err.message
-                    });
+                if (err) {
+                    return next(normalizeUploadError(err, maxFileSizeBytes));
                 }
                 next();
             });
@@ -99,7 +99,9 @@ const withErrorHandling = (multerInstance) => {
         array: (fieldName, maxCount) => (req, res, next) => {
             const upload = multerInstance.array(fieldName, maxCount);
             upload(req, res, (err) => {
-                if (err) return res.status(400).json({ status: 'fail', message: err.message });
+                if (err) {
+                    return next(normalizeUploadError(err, maxFileSizeBytes));
+                }
                 next();
             });
         }
@@ -111,11 +113,19 @@ const withErrorHandling = (multerInstance) => {
  * EXPORTS (Middleware Siap Pakai)
  * ==========================================
  */
-const uploadDocRaw = createMulterRaw(documentFileFilter);
-const uploadImgRaw = createMulterRaw(imageFileFilter);
-const uploadPdfRaw = createMulterRaw(pdfFileFilter);
+const uploadPersonalDocRaw = createMulterRaw(documentFileFilter, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
+const uploadGroupDocRaw = createMulterRaw(documentFileFilter, DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE);
+const uploadPackageDocRaw = createMulterRaw(documentFileFilter, DOCUMENT_LIMITS.PACKAGE_MAX_FILE_SIZE);
+const uploadImgRaw = createMulterRaw(imageFileFilter, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
+const uploadPdfRaw = createMulterRaw(pdfFileFilter, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
 
-export const uploadDocument = withErrorHandling(uploadDocRaw);
-export const uploadImage = withErrorHandling(uploadImgRaw);
-export const uploadPdfForVerification = withErrorHandling(uploadPdfRaw);
-export const uploadDocumentsArray = withErrorHandling(uploadDocRaw).array("documentFiles", 5);
+export const uploadPersonalDocument = withErrorHandling(uploadPersonalDocRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
+export const uploadGroupDocument = withErrorHandling(uploadGroupDocRaw, DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE);
+export const uploadPackageDocument = withErrorHandling(uploadPackageDocRaw, DOCUMENT_LIMITS.PACKAGE_MAX_FILE_SIZE);
+
+// Backward compatibility untuk import lama. Default dokumen tunggal = personal/group 10 MB.
+export const uploadDocument = uploadPersonalDocument;
+export const uploadImage = withErrorHandling(uploadImgRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
+export const uploadPdfForVerification = withErrorHandling(uploadPdfRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
+export const uploadPackageDocumentsArray = uploadPackageDocument.array("documentFiles", 5);
+export const uploadDocumentsArray = uploadPackageDocumentsArray;

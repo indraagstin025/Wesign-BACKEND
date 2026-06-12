@@ -3,6 +3,7 @@ import CommonError from "../../errors/CommonError.js";
 import { DOCUMENT_STATUS } from "../../config/constants.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
+import logger from "../../utils/logger.js";
 
 export class GroupDocumentFinalizationUseCases {
   constructor(context) {
@@ -13,7 +14,7 @@ export class GroupDocumentFinalizationUseCases {
     const ctx = this.context;
     const { auditTrailMode = "embedded", idempotencyKey = null, signingMode = null } = options;
     if (signingMode === "sync") {
-      console.warn("[GroupDocumentUseCases] signingMode=sync diabaikan; group finalize sekarang queue-only.");
+      logger.warn("[GroupDocumentUseCases] signingMode=sync diabaikan; group finalize sekarang queue-only.");
     }
 
     const document = await ctx.documentRepository.findGroupDocumentById(documentId, groupId, {
@@ -25,7 +26,9 @@ export class GroupDocumentFinalizationUseCases {
     await ctx.groupDocumentPolicy.assertCanFinalize(document, userId);
 
     if (document.status === DOCUMENT_STATUS.COMPLETED) {
-      return this._buildAlreadyCompletedResponse({ document, documentId, groupId });
+      const response = await this._buildAlreadyCompletedResponse({ document, documentId, groupId });
+      await ctx._invalidateGroupDocumentMutationCache(groupId);
+      return response;
     }
 
     const pendingCount = await ctx.groupDocumentSignerRepository.countPendingSigners(documentId);
@@ -52,7 +55,7 @@ export class GroupDocumentFinalizationUseCases {
       signerEmail: signature.signer?.email || "-",
     }));
 
-    return this._enqueueGroupFinalizeJob({
+    const enqueueResult = await this._enqueueGroupFinalizeJob({
       groupId,
       documentId,
       userId,
@@ -63,6 +66,8 @@ export class GroupDocumentFinalizationUseCases {
       auditTrailMode,
       idempotencyKey,
     });
+    await ctx._invalidateGroupDocumentMutationCache(groupId);
+    return enqueueResult;
   }
 
   async _buildAlreadyCompletedResponse({ document, documentId, groupId }) {
@@ -70,7 +75,7 @@ export class GroupDocumentFinalizationUseCases {
     const accessCode = await ctx.groupSignatureRepository.findFinalAccessCodeByDocumentId?.(documentId);
     const finalUrl = document.signedFileUrl || document.currentVersion?.url || null;
 
-    console.info(`[GroupDocumentUseCases] Group finalize retry resolved as already completed: document=${documentId}`);
+    logger.info(`[GroupDocumentUseCases] Group finalize retry resolved as already completed: document=${documentId}`);
     metrics.incr("group_finalize.already_completed", { documentId, groupId: String(groupId) });
 
     return {

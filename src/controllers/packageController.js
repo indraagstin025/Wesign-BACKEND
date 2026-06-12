@@ -20,6 +20,13 @@ const getRealIpAddress = (req) => {
   return req.ip || req.connection.remoteAddress;
 };
 
+const MAX_PACKAGE_PAGE_LIMIT = 50;
+
+const parsePositiveInt = (value, fallback) => {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
+
 /**
  * Membuat instance PackageController dengan dependency injection.
  * @param {import('../services/packageService.js').PackageService} packageService - Instance logika bisnis untuk paket dokumen.
@@ -121,8 +128,8 @@ export const createPackageController = (packageService) => {
      */
     getAllPackages: asyncHandler(async (req, res, next) => {
       const userId = req.user?.id;
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 5;
+      const page = parsePositiveInt(req.query.page, 1);
+      const limit = Math.min(parsePositiveInt(req.query.limit, 5), MAX_PACKAGE_PAGE_LIMIT);
       const status = req.query.status || null;
       const search = req.query.search || null;
 

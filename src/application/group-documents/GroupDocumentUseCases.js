@@ -1,4 +1,5 @@
 import CommonError from "../../errors/CommonError.js";
+import { DOCUMENT_LIMITS } from "../../config/constants.js";
 import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
 import { GroupDocumentPolicy } from "../../domain/GroupDocumentPolicy.js";
 import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeline.js";
@@ -9,6 +10,8 @@ import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
 import { GroupDocumentLifecycleUseCases } from "./GroupDocumentLifecycleUseCases.js";
 import { GroupDocumentSignerUseCases } from "./GroupDocumentSignerUseCases.js";
 import { GroupDocumentFinalizationUseCases } from "./GroupDocumentFinalizationUseCases.js";
+import { invalidateGroupDocumentMutationCache } from "../../services/groupCacheService.js";
+import logger from "../../utils/logger.js";
 
 /**
  * Facade kompatibilitas untuk controller lama.
@@ -47,7 +50,10 @@ export class GroupDocumentUseCases {
     this.notificationService = notificationService;
     this.fileStorage = fileStorage;
     this.userService = userService;
-    this.uploadPipeline = uploadPipeline || new FileUploadPipeline({ fileStorage });
+    this.uploadPipeline = uploadPipeline || new FileUploadPipeline({
+      fileStorage,
+      maxFileSize: DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE,
+    });
     this.storageCleaner = storageCleaner || new StorageCleaner({ fileStorage });
     this.accessGuard = accessGuard || new DocumentAccessGuard({ groupMemberRepository });
     this.groupDocumentPolicy = groupDocumentPolicy || new GroupDocumentPolicy({ groupMemberRepository });
@@ -85,6 +91,10 @@ export class GroupDocumentUseCases {
     return this.lifecycleUseCases.deleteGroupDocument(...args);
   }
 
+  getGroupDocumentDetail(...args) {
+    return this.lifecycleUseCases.getGroupDocumentDetail(...args);
+  }
+
   getDeletedGroupDocuments(...args) {
     return this.lifecycleUseCases.getDeletedGroupDocuments(...args);
   }
@@ -99,6 +109,10 @@ export class GroupDocumentUseCases {
 
   async _safeDeleteUploadedFile(filePath) {
     return this.storageCleaner.safeDelete(filePath);
+  }
+
+  async _invalidateGroupDocumentMutationCache(groupId) {
+    return invalidateGroupDocumentMutationCache(groupId);
   }
 
   async _verifyAccess(document, userId, errorMessage) {
@@ -127,7 +141,7 @@ export class GroupDocumentUseCases {
     try {
       this.realtimeEmitter.emitToGroup(groupId, event, data);
     } catch (err) {
-      console.warn(`[GroupDocumentUseCases] realtime emit gagal: ${err?.message || err}`);
+      logger.warn(`[GroupDocumentUseCases] realtime emit gagal: ${err?.message || err}`);
     }
   }
 
@@ -136,7 +150,7 @@ export class GroupDocumentUseCases {
     try {
       await this.notificationService.notifySigners(userIds, title, groupName);
     } catch (err) {
-      console.warn(`[GroupDocumentUseCases] notifySigners gagal: ${err?.message || err}`);
+      logger.warn(`[GroupDocumentUseCases] notifySigners gagal: ${err?.message || err}`);
     }
   }
 }

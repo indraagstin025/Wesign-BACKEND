@@ -85,17 +85,20 @@ export class FileUploadPipeline {
   }
 
   async upload(userId, file) {
+    if (!file || !file.buffer || file.size === 0) {
+      throw CommonError.BadRequest("File dokumen tidak valid atau kosong.");
+    }
+    if (file.size > this.maxFileSize) {
+      const labelMb = Math.round(this.maxFileSize / (1024 * 1024));
+      throw CommonError.BadRequest(`Ukuran file melebihi batas (${labelMb} MB).`);
+    }
+
     // [BE-6] Hitung hash dulu supaya bisa pakai sebagai cache key di validate.
     //   Hashing ringan (~10-30ms untuk file 1-10MB), pdf parsing sebelumnya
     //   ~150-300ms — net positive bila cache hit.
     const hash = this.hasher.sha256Hex(file.buffer);
 
     await this.validate(file, hash);
-
-    if (file.size > this.maxFileSize) {
-      const labelMb = Math.round(this.maxFileSize / (1024 * 1024));
-      throw CommonError.BadRequest(`Ukuran file melebihi batas (${labelMb} MB).`);
-    }
 
     const filePath = await this.fileStorage.uploadDocument(file, userId);
 

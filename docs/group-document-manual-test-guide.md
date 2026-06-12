@@ -585,7 +585,86 @@ where document_id = '<document-id>'
 order by created_at desc;
 ```
 
-## 11. Checklist Lulus Manual Test
+## 11. Manual Test Hardening Tambahan
+
+### 11.1 Request ID / Correlation ID
+
+Kirim request dengan header:
+
+```http
+X-Request-Id: manual-group-test-001
+```
+
+Expected:
+
+- Response mengembalikan header `X-Request-Id: manual-group-test-001`.
+- Jika response error, body error berisi `requestId`.
+- Log error backend memiliki `requestId` yang sama.
+
+Ulangi tanpa header `X-Request-Id`.
+
+Expected:
+
+- Backend membuat UUID baru.
+- Header `X-Request-Id` tetap muncul di response.
+
+### 11.2 Rate Limit Upload Group
+
+Kirim request upload group berulang cepat ke:
+
+```http
+POST /api/groups/:groupId/documents/upload
+```
+
+Expected:
+
+- Setelah melewati batas limiter, response menjadi `429`.
+- Upload personal dan group sama-sama melewati `documentUploadRateLimiter`.
+
+### 11.3 Limit Ukuran Upload
+
+Upload file PDF lebih dari 10 MB ke group document.
+
+Expected:
+
+- Response `400`.
+- Pesan menyebut batas maksimum 10 MB.
+
+Upload file package lebih dari 10 MB tetapi kurang dari 50 MB pada flow package.
+
+Expected:
+
+- Flow package masih menerima file selama tidak melewati 50 MB.
+
+### 11.4 Endpoint Detail Dokumen Group Ringan
+
+API:
+
+```http
+GET /api/groups/:groupId/documents/:documentId
+Authorization: Bearer <member-token>
+```
+
+Expected:
+
+- Response `200`.
+- Response hanya berisi detail satu dokumen, bukan semua `members` dan semua `documents` dari grup.
+- Non-member mendapat `403`.
+
+### 11.5 Cache Invalidation Group Document
+
+Langkah:
+
+1. Buka halaman detail group di dua browser berbeda.
+2. Upload atau restore dokumen group dari browser pertama.
+3. Refresh atau trigger refetch di browser kedua.
+
+Expected:
+
+- Summary/list dokumen berubah sesuai mutation terbaru.
+- Tidak terlihat data stale lebih dari TTL pendek list dokumen.
+
+## 12. Checklist Lulus Manual Test
 
 Tandai manual test lulus jika:
 
@@ -602,3 +681,5 @@ Tandai manual test lulus jika:
 - Worker sukses mengubah dokumen ke `completed`.
 - Final version, `signedFileUrl`, `signedFileHash`, dan `accessCode` tersimpan.
 - Endpoint legacy `/api/group-signatures` tetap job-only.
+- Response error mengandung `requestId` dan header `X-Request-Id`.
+- Endpoint detail dokumen group ringan tidak memuat payload detail group penuh.

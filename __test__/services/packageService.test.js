@@ -32,6 +32,7 @@ describe("PackageService", () => {
   let mockAuditService;
   let mockUserService;
   let mockFileStorage;
+  let mockUploadPipeline;
 
   beforeEach(() => {
     mockPackageRepository = {
@@ -39,6 +40,8 @@ describe("PackageService", () => {
       findPackageById: jest.fn(),
       findAllPackages: jest.fn(),
       createPackageSignatures: jest.fn(),
+      deleteSignaturesByIds: jest.fn(),
+      finalizePackageItemDb: jest.fn(),
       updateSignature: jest.fn(),
       updatePackageDocumentVersion: jest.fn(),
       updatePackageStatus: jest.fn(),
@@ -73,9 +76,17 @@ describe("PackageService", () => {
     };
 
     mockFileStorage = {
+      uploadFile: jest.fn(),
       uploadDocument: jest.fn(),
       deleteFile: jest.fn(),
       getSignedUrl: jest.fn(),
+    };
+
+    mockUploadPipeline = {
+      upload: jest.fn(async (_uid, file) => ({
+        hash: `hash-${file.originalname}`,
+        filePath: `uploads/${file.originalname}`,
+      })),
     };
 
     service = new PackageService({
@@ -86,6 +97,7 @@ describe("PackageService", () => {
       auditService: mockAuditService,
       userService: mockUserService,
       fileStorage: mockFileStorage,
+      uploadPipeline: mockUploadPipeline,
     });
   });
 
@@ -259,6 +271,7 @@ describe("PackageService", () => {
       expect(mockPackageRepository.createPackageWithDocuments).toHaveBeenCalledWith(
         userId,
         title,
+        "General",
         ["v-1"]
       );
       expect(result).toEqual({ id: "pkg-1", title });
@@ -282,12 +295,10 @@ describe("PackageService", () => {
     beforeEach(() => {
       // Stub _processDocumentUpload — validasi file & hashing diuji terpisah
       // di DocumentAccessGuard.test.js.
-      jest
-        .spyOn(service, "_processDocumentUpload")
-        .mockImplementation(async (_uid, f) => ({
-          hash: `hash-${f.originalname}`,
-          filePath: `uploads/${f.originalname}`,
-        }));
+      mockUploadPipeline.upload.mockImplementation(async (_uid, f) => ({
+        hash: `hash-${f.originalname}`,
+        filePath: `uploads/${f.originalname}`,
+      }));
     });
 
     it("Harus throw BadRequest jika melebihi limit", async () => {
@@ -407,7 +418,7 @@ describe("PackageService", () => {
       const files = [makeFile("valid.pdf"), makeFile("locked.pdf"), makeFile("scan.pdf")];
 
       // Spy _processDocumentUpload: valid.pdf sukses, locked.pdf & scan.pdf gagal validasi
-      service._processDocumentUpload
+      mockUploadPipeline.upload
         .mockResolvedValueOnce({ hash: "hash-valid", filePath: "uploads/valid.pdf" })
         .mockRejectedValueOnce(
           Object.assign(new Error("File PDF terproteksi password tidak diperbolehkan."), {
@@ -475,31 +486,49 @@ describe("PackageService", () => {
   // ==========================================================================
   describe("getAllPackages", () => {
     it("Harus map hasil repository ke shape ringkas", async () => {
-      mockPackageRepository.findAllPackages.mockResolvedValue([
-        {
-          id: "pkg-1",
-          title: "A",
-          label: "General",
-          status: "draft",
-          createdAt: new Date("2025-01-01"),
-          _count: { documents: 2 },
-          documents: [{ docVersion: { document: { title: "Doc 1" } } }],
+      mockPackageRepository.findAllPackages.mockResolvedValue({
+        data: [
+          {
+            id: "pkg-1",
+            title: "A",
+            label: "General",
+            status: "draft",
+            createdAt: new Date("2025-01-01"),
+            documentCount: 2,
+            signedCount: 1,
+            previewDoc: "Doc 1",
+          },
+        ],
+        meta: {
+          total: 1,
+          page: 1,
+          limit: 5,
+          totalPages: 1,
         },
-      ]);
+      });
 
       const result = await service.getAllPackages("user-1");
 
-      expect(result).toEqual([
-        {
-          id: "pkg-1",
-          title: "A",
-          label: "General",
-          status: "draft",
-          createdAt: expect.any(Date),
-          documentCount: 2,
-          previewDoc: "Doc 1",
+      expect(result).toEqual({
+        data: [
+          {
+            id: "pkg-1",
+            title: "A",
+            label: "General",
+            status: "draft",
+            createdAt: expect.any(Date),
+            documentCount: 2,
+            signedCount: 1,
+            previewDoc: "Doc 1",
+          },
+        ],
+        meta: {
+          total: 1,
+          page: 1,
+          limit: 5,
+          totalPages: 1,
         },
-      ]);
+      });
     });
   });
 
@@ -551,11 +580,17 @@ describe("PackageService", () => {
       mockPackageRepository.createPackageSignatures.mockResolvedValue([
         { id: "psig-1" },
       ]);
+      mockPackageRepository.deleteSignaturesByIds.mockResolvedValue({ count: 1 });
+      mockPackageRepository.finalizePackageItemDb.mockResolvedValue({
+        newVersionId: "v-2",
+      });
       mockPdfService.generateSignedPdf.mockResolvedValue({
         signedFileBuffer: Buffer.from("signed"),
         publicUrl: "signed/v-1.pdf",
         accessCode: "ABCD",
+        auditTrailBuffer: Buffer.from("audit"),
       });
+      mockFileStorage.uploadFile.mockResolvedValue("audit/v-1.pdf");
       mockVersionRepository.create.mockResolvedValue({ id: "v-2" });
     });
 
@@ -777,4 +812,3 @@ describe("PackageService", () => {
     });
   });
 });
-

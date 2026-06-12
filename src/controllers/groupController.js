@@ -1,12 +1,17 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import { formatAvatarUrl } from "../utils/urlHelper.js";
-import { parseGroupId } from "../utils/validationUtils.js";
+import { parseGroupId, parsePagination } from "../utils/validationUtils.js";
 import GroupError from "../errors/GroupError.js";
+import { DOCUMENT_STATUS } from "../config/constants.js";
 
 // [FIX #28] Whitelist role yang diperbolehkan untuk invitation.
 const ALLOWED_INVITATION_ROLES = ["member", "admin_group", "viewer"];
 const MAX_GROUP_NAME_LENGTH = 100;
+const GROUP_MEMBERS_DEFAULT_LIMIT = 20;
+const GROUP_DOCUMENTS_DEFAULT_LIMIT = 5;
+const ALLOWED_GROUP_DOCUMENT_SORT_BY = ["newest", "oldest", "az", "za", "status", "signers"];
+const ALLOWED_GROUP_DOCUMENT_STATUSES = Object.values(DOCUMENT_STATUS);
 
 const normalizeUserAvatar = (user) => {
   if (user) {
@@ -41,6 +46,43 @@ function normalizeGroupAvatars(group) {
   normalizeMemberAvatars(group.members);
   normalizeSignerRequestAvatars(group.documents);
 }
+
+const parseGroupPagination = (query, defaultLimit) => {
+  const source = query || {};
+  const hasLimit = source.limit !== undefined && source.limit !== null && source.limit !== "";
+  return parsePagination({
+    ...source,
+    limit: hasLimit ? source.limit : defaultLimit,
+  });
+};
+
+const normalizeOptionalSearch = (value) => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+};
+
+const parseGroupDocumentStatusFilter = (value) => {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const status = value.trim().toLowerCase();
+  if (!ALLOWED_GROUP_DOCUMENT_STATUSES.includes(status)) {
+    throw GroupError.BadRequest(
+      `Status dokumen tidak valid. Harus salah satu dari: ${ALLOWED_GROUP_DOCUMENT_STATUSES.join(", ")}.`
+    );
+  }
+  return status;
+};
+
+const parseGroupDocumentSortBy = (value) => {
+  if (typeof value !== "string" || !value.trim()) return "newest";
+  const sortBy = value.trim().toLowerCase();
+  if (!ALLOWED_GROUP_DOCUMENT_SORT_BY.includes(sortBy)) {
+    throw GroupError.BadRequest(
+      `Sort dokumen tidak valid. Harus salah satu dari: ${ALLOWED_GROUP_DOCUMENT_SORT_BY.join(", ")}.`
+    );
+  }
+  return sortBy;
+};
 
 /**
  * Membuat instance GroupController dengan dependency injection.
@@ -134,9 +176,8 @@ export const createGroupController = (groupService) => {
     getGroupMembers: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 20;
-      const search = req.query.search?.trim() || null;
+      const { page, limit } = parseGroupPagination(req.query, GROUP_MEMBERS_DEFAULT_LIMIT);
+      const search = normalizeOptionalSearch(req.query.search);
 
       const result = await groupService.getGroupMembers(groupId, userId, { page, limit, search });
 
@@ -255,11 +296,10 @@ export const createGroupController = (groupService) => {
     getGroupDocuments: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 5;
-      const search = req.query.search || null;
-      const status = req.query.status || null;
-      const sortBy = req.query.sortBy || 'newest';
+      const { page, limit } = parseGroupPagination(req.query, GROUP_DOCUMENTS_DEFAULT_LIMIT);
+      const search = normalizeOptionalSearch(req.query.search);
+      const status = parseGroupDocumentStatusFilter(req.query.status);
+      const sortBy = parseGroupDocumentSortBy(req.query.sortBy);
       const includeSignatureImages = req.query.includeSignatureImages === "true";
 
       const result = await groupService.getGroupDocuments(groupId, userId, { page, limit, search, status, sortBy, includeSignatureImages });
