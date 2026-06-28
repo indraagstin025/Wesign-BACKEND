@@ -1,5 +1,5 @@
 import jwt from "jsonwebtoken";
-import prisma from "../config/prismaClient.js";
+import { getPrisma } from "../config/prismaClient.js";
 import AuthError from "../errors/AuthError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { cacheAside } from "../lib/cache.js";
@@ -13,19 +13,21 @@ if (!ACCESS_TOKEN_SECRET) {
 /**
  * [BE-15] Cache key untuk user lookup di authMiddleware.
  *
- * Setiap request authenticated → 1 query `prisma.user.findUnique` untuk
- * verifikasi user masih ada + ambil status. Sebelumnya tidak ada cache,
- * jadi user aktif yang spam navigation = ratusan query identik.
+ * [PERF] Menggunakan key yang sama dengan userService.getMyProfile
+ * (`user:profile:{userId}`) supaya hanya ada 1 cache entry per user.
+ * Sebelumnya authMiddleware dan userService masing-masing punya cache key
+ * sendiri (`auth:user:` vs `user:profile:`), yang menyebabkan 2 Redis
+ * round-trip per authenticated request.
  *
- * Sekarang cache 5 menit. Trade-off: status change (suspend/disable)
- * tidak immediately effective — max 5 menit lag. Acceptable untuk
- * most cases. Untuk action critical, panggil `invalidateAuthUserCache(userId)`.
+ * Field set: superset (semua field yang dibutuhkan authMiddleware DAN
+ * profile endpoint). authMiddleware hanya baca id/email/name/isSuperAdmin/
+ * userStatus; sisanya di-cache untuk dipakai userService tanpa DB query ulang.
  *
- * Key pattern: `auth:user:{userId}`
- * TTL: 300 detik (5 menit)
+ * TTL: 300 detik (5 menit). Trade-off: status change (suspend/disable)
+ * tidak immediately effective — max 5 menit lag.
  */
 const AUTH_CACHE_TTL_SECONDS = 5 * 60;
-const authUserCacheKey = (userId) => `auth:user:${userId}`;
+const profileCacheKey = (userId) => `user:profile:${userId}`;
 
 /**
  * Helper untuk invalidate cache user di authMiddleware.
@@ -39,10 +41,8 @@ const authUserCacheKey = (userId) => `auth:user:${userId}`;
  */
 export const invalidateAuthUserCache = async (userId) => {
   if (!userId) return;
-  // Lazy import untuk hindari circular & supaya bila cache.js belum init
-  // (misalnya di test env), fungsi ini tetap aman.
   const { invalidate } = await import("../lib/cache.js");
-  await invalidate(authUserCacheKey(userId));
+  await invalidate(profileCacheKey(userId));
 };
 
 /**
@@ -65,19 +65,26 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
     const decoded = jwt.verify(token, ACCESS_TOKEN_SECRET);
 
     // 4. Cari user di Database (dengan cache 5 menit — [BE-15]).
-    //    Cache miss → fetch dari DB, masuk cache. Cache hit → langsung pakai.
-    //    Bila Redis tidak tersedia, `cacheAside` fallback langsung call fn().
+    //    [PERF] Pakai key `user:profile:{userId}` yang sama dengan
+    //    userService.getMyProfile. Satu cache entry = satu Redis GET.
     const user = await cacheAside(
-      authUserCacheKey(decoded.userId),
+      profileCacheKey(decoded.userId),
       () =>
-        prisma.user.findUnique({
+        getPrisma().user.findUnique({
           where: { id: decoded.userId },
           select: {
             id: true,
             email: true,
             name: true,
+            phoneNumber: true,
+            title: true,
+            address: true,
+            profilePictureUrl: true,
             isSuperAdmin: true,
             userStatus: true,
+            premiumUntil: true,
+            createdAt: true,
+            updatedAt: true,
           },
         }),
       AUTH_CACHE_TTL_SECONDS,
@@ -92,7 +99,7 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
       throw AuthError.InvalidCredentials(`Akun Anda telah ${user.userStatus === "SUSPENDED" ? "di-suspend" : "di-disable"}. Hubungi admin untuk informasi lebih lanjut.`);
     }
 
-    // 5. Attach user ke Request
+    // 5. Attach user ke Request (minimal fields untuk auth)
     req.user = {
       id: user.id,
       email: user.email,
@@ -100,6 +107,10 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
       role: user.isSuperAdmin ? "super_admin" : "basic_user",
       userStatus: user.userStatus || "FREE",
     };
+
+    // [PERF] Attach full profile untuk downstream controller (e.g. /users/me)
+    // supaya tidak perlu Redis GET ulang untuk key yang sama.
+    req.userProfile = user;
 
     next();
   } catch (error) {

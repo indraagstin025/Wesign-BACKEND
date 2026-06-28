@@ -48,6 +48,13 @@ export default (documentController) => {
   router.post("/trash/:documentId/restore", authMiddleware, documentController.restoreMyDocument);
 
   /**
+   * @route   DELETE /api/documents/trash/:documentId
+   * @desc    Hapus permanen dokumen dari trash.
+   * @access  Private
+   */
+  router.delete("/trash/:documentId", authMiddleware, documentController.hardDeleteMyDocument);
+
+  /**
    * @route   GET /api/documents/:documentId/versions
    * @desc    Mengambil semua riwayat versi dari sebuah dokumen.
    * @access  Private

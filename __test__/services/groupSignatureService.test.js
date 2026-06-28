@@ -1,82 +1,87 @@
-/**
- * Unit Tests for GroupSignatureService
- *
- * @file groupSignatureService.test.js
- * @description Tests for GroupSignatureService methods:
- *  - saveDraft: Upsert draft tanda tangan group
- *  - updateDraftPosition: Update posisi draft (drag/resize)
- *  - deleteDraft: Hapus draft
- *  - signDocument: User menandatangani dokumen group
- *  - getVerificationDetails: Cek QR Code dengan PIN lock
- *  - unlockVerification: Buka kunci dengan PIN + rate limiting
- *  - verifyUploadedFile: Verifikasi file upload
- */
+import { jest } from "@jest/globals";
+import { GroupDocumentSignatureUseCases } from "../../src/application/group-documents/GroupDocumentSignatureUseCases.js";
 
-import { GroupSignatureService } from "../../src/services/groupSignatureService.js";
-import CommonError from "../../src/errors/CommonError.js";
-import crypto from "crypto";
-
-describe("GroupSignatureService", () => {
-  let groupSignatureService;
+describe("GroupDocumentSignatureUseCases", () => {
+  let service;
   let mockGroupSignatureRepository;
   let mockGroupDocumentSignerRepository;
   let mockDocumentRepository;
   let mockVersionRepository;
   let mockGroupMemberRepository;
-  let mockPdfService;
   let mockAuditService;
+  let mockNotificationService;
+  let mockIo;
 
   beforeEach(() => {
-    // Mock repositories dan services
     mockGroupSignatureRepository = {
-      findById: jest.fn(),
       findBySignerAndVersion: jest.fn(),
-      findAllByVersionId: jest.fn(),
+      findOwnershipById: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      updateConditional: jest.fn(),
       delete: jest.fn(),
+      deleteDrafts: jest.fn(),
+      signWithTransaction: jest.fn(),
     };
 
     mockGroupDocumentSignerRepository = {
       findPendingByUserAndDoc: jest.fn(),
-      updateStatusToSigned: jest.fn(),
+      findByUserAndDoc: jest.fn(),
+      updateSignatureId: jest.fn(),
       countPendingSigners: jest.fn(),
+      updateStatusToRejected: jest.fn(),
     };
 
     mockDocumentRepository = {
-      findById: jest.fn(),
       findByIdSimple: jest.fn(),
+      update: jest.fn(),
     };
 
     mockVersionRepository = {
       findById: jest.fn(),
     };
 
-    mockGroupMemberRepository = {};
-
-    mockPdfService = {
-      generateSignedPdf: jest.fn(),
+    mockGroupMemberRepository = {
+      findByGroupAndUser: jest.fn(),
+      findAllAdminsByGroupId: jest.fn(),
     };
 
     mockAuditService = {
       log: jest.fn(),
     };
 
-    groupSignatureService = new GroupSignatureService(mockGroupSignatureRepository, mockGroupDocumentSignerRepository, mockDocumentRepository, mockVersionRepository, mockGroupMemberRepository, mockPdfService, mockAuditService);
+    mockNotificationService = {
+      notifyAdminReadyToFinalize: jest.fn(),
+    };
+
+    mockIo = {
+      to: jest.fn().mockReturnThis(),
+      emit: jest.fn(),
+    };
+
+    service = new GroupDocumentSignatureUseCases({
+      groupSignatureRepository: mockGroupSignatureRepository,
+      groupDocumentSignerRepository: mockGroupDocumentSignerRepository,
+      documentRepository: mockDocumentRepository,
+      versionRepository: mockVersionRepository,
+      groupMemberRepository: mockGroupMemberRepository,
+      auditService: mockAuditService,
+      io: mockIo,
+      notificationService: mockNotificationService,
+    });
   });
 
   afterEach(() => {
     jest.clearAllMocks();
   });
 
-  // =====================================================
-  // TEST: saveDraft
-  // =====================================================
+  // ==========================================================================
+  // saveDraft
+  // ==========================================================================
   describe("saveDraft", () => {
     const userId = "user-123";
     const documentId = "doc-123";
     const signatureData = {
-      id: "sig-uuid-123",
       method: "canvas",
       signatureImageUrl: "data:image/png;base64,abc",
       positionX: 100,
@@ -88,105 +93,118 @@ describe("GroupSignatureService", () => {
 
     const mockDocument = {
       id: documentId,
+      groupId: "group-1",
       currentVersionId: "version-123",
-      currentVersion: { id: "version-123" },
+      status: "pending",
     };
 
-    it("Harus throw NotFound jika document tidak ditemukan", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(null);
-
-      await expect(groupSignatureService.saveDraft(userId, documentId, signatureData)).rejects.toThrow("doc-123");
-
-      expect(mockDocumentRepository.findById).toHaveBeenCalledWith(documentId, userId);
+    beforeEach(() => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue(mockDocument);
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue({ id: "signer-1" });
     });
 
-    it("Harus CREATE draft baru jika belum ada", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
-      mockGroupSignatureRepository.findById.mockResolvedValue(null);
-      mockGroupSignatureRepository.create.mockResolvedValue({
-        id: signatureData.id,
-        status: "draft",
-      });
+    it("Harus throw NotFound jika document tidak ditemukan", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue(null);
 
-      const result = await groupSignatureService.saveDraft(userId, documentId, signatureData);
+      await expect(service.saveDraft(userId, documentId, signatureData)).rejects.toThrow("Dokumen tidak ditemukan.");
+    });
 
-      expect(mockGroupSignatureRepository.findById).toHaveBeenCalledWith(signatureData.id);
+    it("Harus throw BadRequest jika dokumen tidak punya versi aktif", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue({ ...mockDocument, currentVersionId: null });
+
+      await expect(service.saveDraft(userId, documentId, signatureData)).rejects.toThrow("Dokumen tidak memiliki versi aktif.");
+    });
+
+    it("Harus throw BadRequest jika dokumen bukan status pending", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue({ ...mockDocument, status: "completed" });
+
+      await expect(service.saveDraft(userId, documentId, signatureData)).rejects.toThrow("pending");
+    });
+
+    it("Harus throw Forbidden jika user bukan pending signer", async () => {
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue(null);
+
+      await expect(service.saveDraft(userId, documentId, signatureData)).rejects.toThrow("tidak terdaftar sebagai penanda tangan");
+    });
+
+    it("Harus CREATE draft baru jika belum ada existing draft", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.create.mockResolvedValue({ id: "new-sig-1", status: "draft" });
+
+      const result = await service.saveDraft(userId, documentId, signatureData);
+
       expect(mockGroupSignatureRepository.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          id: signatureData.id,
-          userId: userId,
-          documentVersionId: mockDocument.currentVersionId,
+          userId: String(userId),
+          documentVersionId: "version-123",
           status: "draft",
-        })
+        }),
       );
-      expect(result).toEqual({ id: signatureData.id, status: "draft" });
+      expect(mockGroupDocumentSignerRepository.updateSignatureId).toHaveBeenCalledWith(documentId, String(userId), "new-sig-1");
+      expect(result.id).toBe("new-sig-1");
     });
 
-    it("Harus UPDATE draft jika sudah ada", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureData.id,
-        status: "draft",
-      });
-      mockGroupSignatureRepository.update.mockResolvedValue({
-        id: signatureData.id,
-        status: "draft",
-        positionX: 100,
-      });
+    it("Harus UPDATE draft jika sudah ada existing draft", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue({ id: "existing-sig-1" });
+      mockGroupSignatureRepository.update.mockResolvedValue({ id: "existing-sig-1", status: "draft", positionX: 100 });
 
-      const result = await groupSignatureService.saveDraft(userId, documentId, signatureData);
+      const result = await service.saveDraft(userId, documentId, signatureData);
 
       expect(mockGroupSignatureRepository.update).toHaveBeenCalledWith(
-        signatureData.id,
-        expect.objectContaining({
-          id: signatureData.id,
-          status: "draft",
-        })
+        "existing-sig-1",
+        expect.objectContaining({ status: "draft" }),
       );
-      expect(result.positionX).toBe(100);
+      expect(result.id).toBe("existing-sig-1");
     });
 
-    it("Harus gunakan default values jika width/height tidak ada", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
-      mockGroupSignatureRepository.findById.mockResolvedValue(null);
-      mockGroupSignatureRepository.create.mockResolvedValue({ id: "sig-1" });
-
+    it("Harus gunakan default width/height 0 jika tidak ada", async () => {
       const dataWithoutSize = { ...signatureData };
       delete dataWithoutSize.width;
       delete dataWithoutSize.height;
 
-      await groupSignatureService.saveDraft(userId, documentId, dataWithoutSize);
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.create.mockResolvedValue({ id: "sig-1" });
+
+      await service.saveDraft(userId, documentId, dataWithoutSize);
 
       expect(mockGroupSignatureRepository.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          width: 0,
-          height: 0,
-        })
+        expect.objectContaining({ width: 0, height: 0 }),
       );
     });
 
-    it("Harus gunakan default method 'canvas' jika tidak ada", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
-      mockGroupSignatureRepository.findById.mockResolvedValue(null);
-      mockGroupSignatureRepository.create.mockResolvedValue({ id: "sig-1" });
-
+    it("Harus gunakan default method canvas jika tidak ada", async () => {
       const dataWithoutMethod = { ...signatureData };
       delete dataWithoutMethod.method;
 
-      await groupSignatureService.saveDraft(userId, documentId, dataWithoutMethod);
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.create.mockResolvedValue({ id: "sig-1" });
+
+      await service.saveDraft(userId, documentId, dataWithoutMethod);
 
       expect(mockGroupSignatureRepository.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          method: "canvas",
-        })
+        expect.objectContaining({ method: "canvas" }),
       );
+    });
+
+    it("Harus emit realtime event setelah save draft", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.create.mockResolvedValue({ id: "sig-1" });
+
+      await service.saveDraft(userId, documentId, signatureData);
+
+      expect(mockIo.to).toHaveBeenCalledWith("group_group-1");
+      expect(mockIo.emit).toHaveBeenCalledWith("group_document_update", expect.objectContaining({
+        action: "draft_saved",
+        documentId,
+      }));
     });
   });
 
-  // =====================================================
-  // TEST: updateDraftPosition
-  // =====================================================
+  // ==========================================================================
+  // updateDraftPosition
+  // ==========================================================================
   describe("updateDraftPosition", () => {
+    const userId = "user-123";
     const signatureId = "sig-123";
     const positionData = {
       positionX: 200,
@@ -197,71 +215,90 @@ describe("GroupSignatureService", () => {
     };
 
     it("Harus berhasil update position dan return data", async () => {
-      mockGroupSignatureRepository.update.mockResolvedValue({
-        id: signatureId,
-        ...positionData,
-      });
+      mockGroupSignatureRepository.updateConditional.mockResolvedValue({ count: 1 });
 
-      const result = await groupSignatureService.updateDraftPosition(signatureId, positionData);
+      const result = await service.updateDraftPosition(userId, signatureId, positionData);
 
-      expect(mockGroupSignatureRepository.update).toHaveBeenCalledWith(
-        signatureId,
+      expect(mockGroupSignatureRepository.updateConditional).toHaveBeenCalledWith(
         expect.objectContaining({
-          positionX: 200,
-          positionY: 300,
-          width: 180,
-          height: 90,
-          pageNumber: 2,
-        })
+          id: signatureId,
+          signerId: String(userId),
+          requireStatus: "draft",
+        }),
       );
       expect(result.id).toBe(signatureId);
     });
 
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockGroupSignatureRepository.update.mockResolvedValue(null);
+    it("Harus throw NotFound jika signature tidak ditemukan (count 0)", async () => {
+      mockGroupSignatureRepository.updateConditional.mockResolvedValue({ count: 0 });
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue(null);
 
-      const result = await groupSignatureService.updateDraftPosition(signatureId, positionData);
+      await expect(service.updateDraftPosition(userId, signatureId, positionData)).rejects.toThrow("Draft tanda tangan tidak ditemukan.");
+    });
 
-      expect(result).toBeNull();
+    it("Harus throw Forbidden jika bukan owner (count 0)", async () => {
+      mockGroupSignatureRepository.updateConditional.mockResolvedValue({ count: 0 });
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue({ signerId: "other-user", status: "draft" });
+
+      await expect(service.updateDraftPosition(userId, signatureId, positionData)).rejects.toThrow("tidak memiliki izin");
+    });
+
+    it("Harus throw BadRequest jika status final (count 0)", async () => {
+      mockGroupSignatureRepository.updateConditional.mockResolvedValue({ count: 0 });
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue({ signerId: String(userId), status: "final" });
+
+      await expect(service.updateDraftPosition(userId, signatureId, positionData)).rejects.toThrow("final tidak dapat diubah");
     });
   });
 
-  // =====================================================
-  // TEST: deleteDraft
-  // =====================================================
+  // ==========================================================================
+  // deleteDraft
+  // ==========================================================================
   describe("deleteDraft", () => {
+    const userId = "user-123";
     const signatureId = "sig-123";
 
     it("Harus return true jika berhasil delete", async () => {
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue({ signerId: String(userId), status: "draft" });
       mockGroupSignatureRepository.delete.mockResolvedValue({ count: 1 });
 
-      const result = await groupSignatureService.deleteDraft(signatureId);
+      const result = await service.deleteDraft(userId, signatureId);
 
-      expect(mockGroupSignatureRepository.delete).toHaveBeenCalledWith(signatureId);
       expect(result).toBe(true);
+      expect(mockGroupSignatureRepository.delete).toHaveBeenCalledWith(signatureId);
     });
 
     it("Harus return false jika tidak ada yang dihapus", async () => {
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue({ signerId: String(userId), status: "draft" });
       mockGroupSignatureRepository.delete.mockResolvedValue({ count: 0 });
 
-      const result = await groupSignatureService.deleteDraft(signatureId);
+      const result = await service.deleteDraft(userId, signatureId);
 
       expect(result).toBe(false);
     });
 
-    it("Harus return falsy jika result null", async () => {
-      mockGroupSignatureRepository.delete.mockResolvedValue(null);
+    it("Harus throw NotFound jika signature tidak ditemukan", async () => {
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue(null);
 
-      const result = await groupSignatureService.deleteDraft(signatureId);
+      await expect(service.deleteDraft(userId, signatureId)).rejects.toThrow("Draft tanda tangan tidak ditemukan.");
+    });
 
-      // `null && null.count` akan return null (falsy)
-      expect(result).toBeFalsy();
+    it("Harus throw Forbidden jika bukan owner", async () => {
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue({ signerId: "other-user", status: "draft" });
+
+      await expect(service.deleteDraft(userId, signatureId)).rejects.toThrow("tidak memiliki izin menghapus");
+    });
+
+    it("Harus throw BadRequest jika status final", async () => {
+      mockGroupSignatureRepository.findOwnershipById.mockResolvedValue({ signerId: String(userId), status: "final" });
+
+      await expect(service.deleteDraft(userId, signatureId)).rejects.toThrow("final tidak dapat dihapus");
     });
   });
 
-  // =====================================================
-  // TEST: signDocument
-  // =====================================================
+  // ==========================================================================
+  // signDocument
+  // ==========================================================================
   describe("signDocument", () => {
     const userId = "user-123";
     const documentId = "doc-123";
@@ -270,6 +307,8 @@ describe("GroupSignatureService", () => {
       positionX: 100,
       positionY: 200,
       pageNumber: 1,
+      width: 150,
+      height: 75,
     };
     const auditData = {
       ipAddress: "192.168.1.1",
@@ -280,579 +319,239 @@ describe("GroupSignatureService", () => {
     const mockDocument = {
       id: documentId,
       title: "Test Document",
+      groupId: "group-1",
       currentVersionId: "version-123",
-      currentVersion: { id: "version-123" },
+      status: "pending",
     };
 
-    it("Harus throw BadRequest jika user tidak punya akses", async () => {
-      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue(null);
-
-      await expect(groupSignatureService.signDocument(userId, documentId, signatureData, auditData, mockReq)).rejects.toThrow("Anda tidak memiliki akses atau sudah tanda tangan.");
+    beforeEach(() => {
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue({ id: "signer-request-1" });
+      mockDocumentRepository.findByIdSimple.mockResolvedValue(mockDocument);
     });
 
-    it("Harus CREATE signature baru jika belum ada draft", async () => {
-      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue({
-        id: "signer-request-1",
+    it("Harus throw Forbidden jika user bukan pending signer dan bukan retry", async () => {
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue(null);
+      mockGroupDocumentSignerRepository.findByUserAndDoc.mockResolvedValue(null);
+
+      await expect(
+        service.signDocument(userId, documentId, signatureData, auditData, mockReq),
+      ).rejects.toThrow("tidak terdaftar sebagai penanda tangan");
+    });
+
+    it("Harus return alreadySigned response jika signer sudah SIGNED (retry idempotent)", async () => {
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue(null);
+      mockGroupDocumentSignerRepository.findByUserAndDoc.mockResolvedValue({
+        status: "SIGNED",
+        signatureGroup: { id: "final-sig", status: "final" },
       });
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
-      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
-      mockGroupSignatureRepository.create.mockResolvedValue({
-        id: "new-sig-123",
-        status: "final",
-      });
-      mockGroupDocumentSignerRepository.updateStatusToSigned.mockResolvedValue({});
       mockGroupDocumentSignerRepository.countPendingSigners.mockResolvedValue(2);
-      mockAuditService.log.mockResolvedValue({});
 
-      const result = await groupSignatureService.signDocument(userId, documentId, signatureData, auditData, mockReq);
+      const result = await service.signDocument(userId, documentId, signatureData, auditData, mockReq);
 
-      expect(mockGroupSignatureRepository.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userId: userId,
-          documentVersionId: mockDocument.currentVersion.id,
-          status: "final",
-          ipAddress: auditData.ipAddress,
-          userAgent: auditData.userAgent,
-        })
-      );
-      expect(result.message).toBe("Tanda tangan disimpan.");
+      expect(result.alreadySigned).toBe(true);
       expect(result.remainingSigners).toBe(2);
     });
 
-    it("Harus UPDATE signature jika sudah ada draft", async () => {
-      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue({
-        id: "signer-request-1",
-      });
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
-      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue({
-        id: "existing-sig-123",
-        status: "draft",
-      });
-      mockGroupSignatureRepository.update.mockResolvedValue({
-        id: "existing-sig-123",
-        status: "final",
-      });
-      mockGroupDocumentSignerRepository.updateStatusToSigned.mockResolvedValue({});
-      mockGroupDocumentSignerRepository.countPendingSigners.mockResolvedValue(0);
-      mockAuditService.log.mockResolvedValue({});
+    it("Harus throw BadRequest jika dokumen tidak punya versi aktif", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue({ ...mockDocument, currentVersionId: null });
 
-      const result = await groupSignatureService.signDocument(userId, documentId, signatureData, auditData, mockReq);
+      await expect(
+        service.signDocument(userId, documentId, signatureData, auditData, mockReq),
+      ).rejects.toThrow("tidak memiliki versi aktif");
+    });
 
-      expect(mockGroupSignatureRepository.update).toHaveBeenCalledWith(
-        "existing-sig-123",
+    it("Harus throw BadRequest jika dokumen bukan status pending", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue({ ...mockDocument, status: "completed" });
+
+      await expect(
+        service.signDocument(userId, documentId, signatureData, auditData, mockReq),
+      ).rejects.toThrow("tidak dalam status pending");
+    });
+
+    it("Harus berhasil sign dengan CREATE baru jika belum ada draft", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.signWithTransaction.mockResolvedValue({
+        finalSignature: { id: "new-sig-1", status: "final" },
+        pendingCount: 2,
+      });
+
+      const result = await service.signDocument(userId, documentId, signatureData, auditData, mockReq);
+
+      expect(mockGroupSignatureRepository.signWithTransaction).toHaveBeenCalledWith(
         expect.objectContaining({
-          status: "final",
-        })
+          documentId,
+          userId: String(userId),
+          existingSignatureId: null,
+        }),
       );
-      expect(result.message).toBe("Tanda tangan berhasil. Menunggu finalisasi Admin.");
+      expect(result.isComplete).toBe(false);
+      expect(result.readyToFinalize).toBe(false);
+      expect(result.remainingSigners).toBe(2);
+    });
+
+    it("Harus berhasil sign dengan UPDATE jika sudah ada draft", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue({ id: "existing-draft" });
+      mockGroupSignatureRepository.signWithTransaction.mockResolvedValue({
+        finalSignature: { id: "existing-draft", status: "final" },
+        pendingCount: 0,
+      });
+      mockGroupMemberRepository.findAllAdminsByGroupId.mockResolvedValue([]);
+
+      const result = await service.signDocument(userId, documentId, signatureData, auditData, mockReq);
+
+      expect(mockGroupSignatureRepository.signWithTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          existingSignatureId: "existing-draft",
+        }),
+      );
       expect(result.readyToFinalize).toBe(true);
       expect(result.remainingSigners).toBe(0);
     });
 
     it("Harus call auditService.log dengan parameter yang benar", async () => {
-      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue({ id: "s1" });
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
       mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
-      mockGroupSignatureRepository.create.mockResolvedValue({ id: "sig-1" });
-      mockGroupDocumentSignerRepository.updateStatusToSigned.mockResolvedValue({});
-      mockGroupDocumentSignerRepository.countPendingSigners.mockResolvedValue(1);
-      mockAuditService.log.mockResolvedValue({});
-
-      await groupSignatureService.signDocument(userId, documentId, signatureData, auditData, mockReq);
-
-      expect(mockAuditService.log).toHaveBeenCalledWith("SIGN_DOCUMENT_GROUP", userId, documentId, expect.stringContaining("User menandatangani dokumen grup"), mockReq);
-    });
-
-    it("Harus tetap berhasil tanpa auditService", async () => {
-      // Create service tanpa auditService
-      const serviceWithoutAudit = new GroupSignatureService(
-        mockGroupSignatureRepository,
-        mockGroupDocumentSignerRepository,
-        mockDocumentRepository,
-        mockVersionRepository,
-        mockGroupMemberRepository,
-        mockPdfService,
-        null // No auditService
-      );
-
-      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue({ id: "s1" });
-      mockDocumentRepository.findById.mockResolvedValue(mockDocument);
-      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
-      mockGroupSignatureRepository.create.mockResolvedValue({ id: "sig-1" });
-      mockGroupDocumentSignerRepository.updateStatusToSigned.mockResolvedValue({});
-      mockGroupDocumentSignerRepository.countPendingSigners.mockResolvedValue(0);
-
-      const result = await serviceWithoutAudit.signDocument(userId, documentId, signatureData, auditData, mockReq);
-
-      expect(result.id).toBe("sig-1");
-      expect(result.readyToFinalize).toBe(true);
-    });
-  });
-
-  // =====================================================
-  // TEST: getVerificationDetails
-  // =====================================================
-  describe("getVerificationDetails", () => {
-    const signatureId = "sig-123";
-
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue(null);
-
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus return locked status jika ada accessCode", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: "123456",
-        documentVersion: {
-          document: { title: "Locked Document" },
-        },
+      mockGroupSignatureRepository.signWithTransaction.mockResolvedValue({
+        finalSignature: { id: "sig-1" },
+        pendingCount: 1,
       });
 
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
+      await service.signDocument(userId, documentId, signatureData, auditData, mockReq);
 
-      expect(result.isLocked).toBe(true);
-      expect(result.type).toBe("GROUP");
-      expect(result.documentTitle).toBe("Locked Document");
-      expect(result.message).toContain("PIN");
-    });
-
-    it("Harus return data lengkap jika tidak ada accessCode dan sudah final", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: null,
-        ipAddress: "192.168.1.1",
-        signedAt: new Date("2024-01-15"),
-        createdAt: new Date("2024-01-10"),
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
-        },
-        documentVersion: {
-          signedFileHash: "abc123hash",
-          url: "https://storage/doc.pdf",
-          document: {
-            title: "Final Document",
-            status: "completed",
-          },
-        },
-      });
-
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
-
-      expect(result.isLocked).toBe(false);
-      expect(result.signerName).toBe("John Doe");
-      expect(result.signerEmail).toBe("john@example.com");
-      expect(result.documentTitle).toBe("Final Document");
-      expect(result.verificationStatus).toBe("REGISTERED");
-      expect(result.type).toBe("GROUP");
-    });
-
-    it("Harus return PENDING_FINALIZATION jika belum ada hash dan status bukan completed", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: null,
-        signer: { name: "Jane", email: "jane@example.com" },
-        documentVersion: {
-          signedFileHash: null,
-          document: {
-            title: "Draft Document",
-            status: "pending",
-          },
-        },
-      });
-
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
-
-      expect(result.verificationStatus).toBe("PENDING_FINALIZATION");
-      expect(result.verificationMessage).toContain("belum difinalisasi");
-      expect(result.requireUpload).toBe(false);
-    });
-
-    it("Harus gunakan createdAt jika signedAt tidak ada", async () => {
-      const createdDate = new Date("2024-01-10");
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: null,
-        signedAt: null,
-        createdAt: createdDate,
-        signer: { name: "Test", email: "test@example.com" },
-        documentVersion: {
-          signedFileHash: "hash123",
-          url: "https://storage/doc.pdf",
-          document: { title: "Doc", status: "completed" },
-        },
-      });
-
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
-
-      expect(result.signedAt).toEqual(createdDate);
-    });
-
-    it("Harus gunakan default title jika document title tidak ada", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: "12345",
-        documentVersion: {
-          document: null,
-        },
-      });
-
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
-
-      expect(result.documentTitle).toBe("Dokumen Terkunci");
-    });
-
-    it("Harus return dash untuk ipAddress jika null", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: null,
-        ipAddress: null,
-        signer: { name: "Test", email: "test@test.com" },
-        documentVersion: {
-          signedFileHash: "hash",
-          url: "https://url",
-          document: { title: "Doc", status: "completed" },
-        },
-      });
-
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
-
-      expect(result.signerIpAddress).toBe("-");
-    });
-
-    it("Harus return PENDING jika storedHash kosong dan status completed", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: null,
-        ipAddress: "1.2.3.4",
-        signedAt: new Date(),
-        signer: { name: "Test", email: "test@test.com" },
-        documentVersion: {
-          signedFileHash: "", // Empty string (falsy)
-          url: "https://url",
-          document: { title: "Doc", status: "completed" },
-        },
-      });
-
-      const result = await groupSignatureService.getVerificationDetails(signatureId);
-
-      expect(result.storedFileHash).toBe("PENDING");
-    });
-  });
-
-  // =====================================================
-  // TEST: unlockVerification
-  // =====================================================
-  describe("unlockVerification", () => {
-    const signatureId = "sig-123";
-    const correctPIN = "123456";
-
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue(null);
-
-      const result = await groupSignatureService.unlockVerification(signatureId, correctPIN);
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus throw Forbidden jika dokumen masih terkunci (lockedUntil)", async () => {
-      const futureDate = new Date(Date.now() + 30 * 60 * 1000); // 30 menit ke depan
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        lockedUntil: futureDate,
-        accessCode: correctPIN,
-      });
-
-      await expect(groupSignatureService.unlockVerification(signatureId, correctPIN)).rejects.toThrow(/terkunci sementara/);
-    });
-
-    it("Harus throw BadRequest jika PIN salah (percobaan 1)", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: correctPIN,
-        retryCount: 0,
-        lockedUntil: null,
-      });
-      mockGroupSignatureRepository.update.mockResolvedValue({});
-
-      await expect(groupSignatureService.unlockVerification(signatureId, "wrong-pin")).rejects.toThrow(/PIN Salah.*2 kali/);
-
-      expect(mockGroupSignatureRepository.update).toHaveBeenCalledWith(signatureId, expect.objectContaining({ retryCount: 1 }));
-    });
-
-    it("Harus throw BadRequest jika PIN salah (percobaan 2)", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: correctPIN,
-        retryCount: 1,
-        lockedUntil: null,
-      });
-      mockGroupSignatureRepository.update.mockResolvedValue({});
-
-      await expect(groupSignatureService.unlockVerification(signatureId, "wrong-pin")).rejects.toThrow(/PIN Salah.*1 kali/);
-
-      expect(mockGroupSignatureRepository.update).toHaveBeenCalledWith(signatureId, expect.objectContaining({ retryCount: 2 }));
-    });
-
-    it("Harus throw Forbidden dan lock dokumen jika PIN salah 3 kali", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: correctPIN,
-        retryCount: 2,
-        lockedUntil: null,
-      });
-      mockGroupSignatureRepository.update.mockResolvedValue({});
-
-      await expect(groupSignatureService.unlockVerification(signatureId, "wrong-pin")).rejects.toThrow(/Terlalu banyak percobaan.*30 menit/);
-
-      expect(mockGroupSignatureRepository.update).toHaveBeenCalledWith(
-        signatureId,
-        expect.objectContaining({
-          retryCount: 3,
-          lockedUntil: expect.any(Date),
-        })
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        "SIGN_DOCUMENT_GROUP",
+        String(userId),
+        documentId,
+        expect.stringContaining("Test Document"),
+        mockReq,
       );
     });
 
-    it("Harus berhasil unlock dan return data jika PIN benar", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: correctPIN,
-        retryCount: 0,
-        lockedUntil: null,
-        ipAddress: "192.168.1.1",
-        signedAt: new Date("2024-01-15"),
-        createdAt: new Date("2024-01-10"),
-        signer: { name: "John Doe", email: "john@example.com" },
-        documentVersion: {
-          signedFileHash: "hash123",
-          url: "https://storage/doc.pdf",
-          document: { title: "Test Document" },
-        },
+    it("Harus emit realtime event setelah sign", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.signWithTransaction.mockResolvedValue({
+        finalSignature: { id: "sig-1" },
+        pendingCount: 1,
       });
 
-      const result = await groupSignatureService.unlockVerification(signatureId, correctPIN);
+      await service.signDocument(userId, documentId, signatureData, auditData, mockReq);
 
-      expect(result.signerName).toBeNull();
-      expect(result.verificationStatus).toBe("REGISTERED");
-      expect(result.isLocked).toBe(false);
-      expect(result.requireUpload).toBe(true);
-      expect(result.type).toBe("GROUP");
+      expect(mockIo.to).toHaveBeenCalledWith("group_group-1");
+      expect(mockIo.emit).toHaveBeenCalledWith("group_document_update", expect.objectContaining({
+        action: "signature_added",
+        documentId,
+      }));
     });
 
-    it("Harus reset retryCount jika PIN benar setelah gagal", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: correctPIN,
-        retryCount: 2, // Sudah 2x gagal sebelumnya
-        lockedUntil: null,
-        ipAddress: null,
-        signer: { name: "Test", email: "test@test.com" },
-        documentVersion: {
-          signedFileHash: "hash",
-          url: "https://url",
-          document: { title: "Doc" },
-        },
+    it("Harus notify admins jika semua signer selesai (pendingCount === 0)", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.signWithTransaction.mockResolvedValue({
+        finalSignature: { id: "sig-1" },
+        pendingCount: 0,
       });
-      mockGroupSignatureRepository.update.mockResolvedValue({});
+      mockGroupMemberRepository.findAllAdminsByGroupId.mockResolvedValue([
+        { userId: "admin-1", group: { name: "Test Group" } },
+      ]);
 
-      await groupSignatureService.unlockVerification(signatureId, correctPIN);
+      await service.signDocument(userId, documentId, signatureData, auditData, mockReq);
 
-      expect(mockGroupSignatureRepository.update).toHaveBeenCalledWith(signatureId, expect.objectContaining({ retryCount: 0, lockedUntil: null }));
+      expect(mockNotificationService.notifyAdminReadyToFinalize).toHaveBeenCalledWith(
+        "admin-1",
+        "Test Document",
+        "Test Group",
+      );
     });
 
-    it("Harus tidak reset jika retryCount sudah 0", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: correctPIN,
-        retryCount: 0,
-        lockedUntil: null,
-        ipAddress: null,
-        signer: { name: "Test", email: "test@test.com" },
-        documentVersion: {
-          signedFileHash: "hash",
-          url: "https://url",
-          document: { title: "Doc" },
-        },
+    it("Harus tidak notify admins jika masih ada signer pending", async () => {
+      mockGroupSignatureRepository.findBySignerAndVersion.mockResolvedValue(null);
+      mockGroupSignatureRepository.signWithTransaction.mockResolvedValue({
+        finalSignature: { id: "sig-1" },
+        pendingCount: 3,
       });
 
-      await groupSignatureService.unlockVerification(signatureId, correctPIN);
+      await service.signDocument(userId, documentId, signatureData, auditData, mockReq);
 
-      // Tidak ada panggilan update karena retryCount sudah 0
-      expect(mockGroupSignatureRepository.update).not.toHaveBeenCalled();
-    });
-
-    it("Harus gunakan createdAt jika signedAt null", async () => {
-      const createdDate = new Date("2024-01-10");
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: correctPIN,
-        retryCount: 0,
-        lockedUntil: null,
-        ipAddress: null,
-        signedAt: null,
-        createdAt: createdDate,
-        signer: { name: "Test", email: "test@test.com" },
-        documentVersion: {
-          signedFileHash: "hash",
-          url: "https://url",
-          document: { title: "Doc" },
-        },
-      });
-
-      const result = await groupSignatureService.unlockVerification(signatureId, correctPIN);
-
-      expect(result.signedAt).toBeNull();
-    });
-
-    it("Harus throw BadRequest jika accessCode null/tidak cocok", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        accessCode: null,
-        retryCount: 0,
-        lockedUntil: null,
-      });
-      mockGroupSignatureRepository.update.mockResolvedValue({});
-
-      await expect(groupSignatureService.unlockVerification(signatureId, "any-pin")).rejects.toThrow(/PIN Salah/);
+      expect(mockNotificationService.notifyAdminReadyToFinalize).not.toHaveBeenCalled();
     });
   });
 
-  // =====================================================
-  // TEST: verifyUploadedFile
-  // =====================================================
-  describe("verifyUploadedFile", () => {
-    const signatureId = "sig-123";
-    const fileContent = "test file content";
-    const fileBuffer = Buffer.from(fileContent);
-    const expectedHash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
+  // ==========================================================================
+  // rejectDocument
+  // ==========================================================================
+  describe("rejectDocument", () => {
+    const userId = "admin-1";
+    const documentId = "doc-123";
 
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue(null);
+    const mockDocument = {
+      id: documentId,
+      groupId: "group-1",
+      status: "pending",
+    };
 
-      const result = await groupSignatureService.verifyUploadedFile(signatureId, fileBuffer);
-
-      expect(result).toBeNull();
+    beforeEach(() => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue(mockDocument);
+      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "admin_group" });
     });
 
-    it("Harus throw Error jika dokumen belum difinalisasi", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        documentVersion: { documentId: "doc-123" },
-      });
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        status: "pending", // Belum completed
-      });
+    it("Harus throw NotFound jika document tidak ditemukan", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue(null);
 
-      await expect(groupSignatureService.verifyUploadedFile(signatureId, fileBuffer)).rejects.toThrow("Dokumen grup ini belum difinalisasi oleh Admin.");
+      await expect(service.rejectDocument(userId, documentId)).rejects.toThrow("Dokumen tidak ditemukan.");
     });
 
-    it("Harus throw InternalServerError jika hash tidak ditemukan", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        documentVersion: { documentId: "doc-123" },
-      });
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        status: "completed",
-        currentVersionId: "version-final",
-      });
-      mockVersionRepository.findById.mockResolvedValue({
-        id: "version-final",
-        signedFileHash: null, // Hash tidak ada
-      });
+    it("Harus throw BadRequest jika dokumen bukan pending", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue({ ...mockDocument, status: "completed" });
 
-      await expect(groupSignatureService.verifyUploadedFile(signatureId, fileBuffer)).rejects.toThrow("Data Hash dokumen final tidak ditemukan.");
+      await expect(service.rejectDocument(userId, documentId)).rejects.toThrow("tidak dalam status pending");
     });
 
-    it("Harus return VALID jika hash cocok", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        documentVersionId: "version-old",
-        createdAt: new Date("2024-01-15"),
-        ipAddress: "192.168.1.1",
-        signer: { name: "John Doe", email: "john@example.com" },
-        documentVersion: { documentId: "doc-123" },
-      });
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        title: "Test Document",
-        status: "completed",
-        currentVersionId: "version-final",
-      });
-      mockVersionRepository.findById.mockResolvedValue({
-        id: "version-final",
-        signedFileHash: expectedHash, // Hash yang cocok
-      });
-      mockGroupSignatureRepository.findAllByVersionId.mockResolvedValue([{ signer: { name: "John Doe" } }, { signer: { name: "Jane Doe" } }]);
+    it("Harus throw BadRequest jika dokumen bukan dokumen grup", async () => {
+      mockDocumentRepository.findByIdSimple.mockResolvedValue({ ...mockDocument, groupId: null });
 
-      const result = await groupSignatureService.verifyUploadedFile(signatureId, fileBuffer);
-
-      expect(result.verificationStatus).toBe("VALID");
-      expect(result.isHashMatch).toBe(true);
-      expect(result.signerName).toBe("John Doe");
-      expect(result.groupSigners).toBe("John Doe, Jane Doe");
-      expect(result.type).toBe("GROUP");
+      await expect(service.rejectDocument(userId, documentId)).rejects.toThrow("bukan dokumen grup");
     });
 
-    it("Harus return INVALID jika hash tidak cocok", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        documentVersionId: "version-old",
-        createdAt: new Date("2024-01-15"),
-        ipAddress: "192.168.1.1",
-        signer: { name: "John", email: "john@test.com" },
-        documentVersion: { documentId: "doc-123" },
-      });
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        title: "Test Doc",
-        status: "completed",
-        currentVersionId: "version-final",
-      });
-      mockVersionRepository.findById.mockResolvedValue({
-        id: "version-final",
-        signedFileHash: "different-hash", // Hash yang berbeda
-      });
-      mockGroupSignatureRepository.findAllByVersionId.mockResolvedValue([{ signer: { name: "John" } }]);
+    it("Harus throw Forbidden jika bukan admin grup", async () => {
+      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "member" });
 
-      const result = await groupSignatureService.verifyUploadedFile(signatureId, fileBuffer);
-
-      expect(result.verificationStatus).toBe("INVALID");
-      expect(result.isHashMatch).toBe(false);
-      expect(result.storedFileHash).toBe("different-hash");
-      expect(result.recalculatedFileHash).toBe(expectedHash);
+      await expect(service.rejectDocument(userId, documentId)).rejects.toThrow("Hanya admin grup");
     });
 
-    it("Harus return dash untuk ipAddress jika null", async () => {
-      mockGroupSignatureRepository.findById.mockResolvedValue({
-        id: signatureId,
-        documentVersionId: "version-old",
-        createdAt: new Date(),
-        ipAddress: null,
-        signer: { name: "Test", email: "test@test.com" },
-        documentVersion: { documentId: "doc-123" },
-      });
-      mockDocumentRepository.findByIdSimple.mockResolvedValue({
-        id: "doc-123",
-        title: "Doc",
-        status: "completed",
-        currentVersionId: "version-final",
-      });
-      mockVersionRepository.findById.mockResolvedValue({
-        id: "version-final",
-        signedFileHash: expectedHash,
-      });
-      mockGroupSignatureRepository.findAllByVersionId.mockResolvedValue([{ signer: { name: "Test" } }]);
+    it("Harus throw Forbidden jika bukan member grup sama sekali", async () => {
+      mockGroupMemberRepository.findByGroupAndUser.mockResolvedValue(null);
 
-      const result = await groupSignatureService.verifyUploadedFile(signatureId, fileBuffer);
+      await expect(service.rejectDocument(userId, documentId)).rejects.toThrow("Hanya admin grup");
+    });
 
-      expect(result.ipAddress).toBe("-");
+    it("Harus berhasil reject dan bekukan dokumen", async () => {
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue(null);
+
+      const result = await service.rejectDocument(userId, documentId, "Alasan reject");
+
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { status: "draft" });
+      expect(result.message).toContain("ditolak");
+      expect(result.documentId).toBe(documentId);
+      expect(result.reason).toBe("Alasan reject");
+    });
+
+    it("Harus update status signer jika admin juga pending signer", async () => {
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue({ id: "signer-1" });
+
+      await service.rejectDocument(userId, documentId, "Reject reason");
+
+      expect(mockGroupDocumentSignerRepository.updateStatusToRejected).toHaveBeenCalledWith(documentId, String(userId), "Reject reason");
+      expect(mockGroupSignatureRepository.deleteDrafts).toHaveBeenCalledWith(documentId, String(userId));
+    });
+
+    it("Harus emit realtime event setelah reject", async () => {
+      mockGroupDocumentSignerRepository.findPendingByUserAndDoc.mockResolvedValue(null);
+
+      await service.rejectDocument(userId, documentId);
+
+      expect(mockIo.to).toHaveBeenCalledWith("group_group-1");
+      expect(mockIo.emit).toHaveBeenCalledWith("group_document_update", expect.objectContaining({
+        action: "signature_rejected",
+        documentId,
+      }));
     });
   });
 });

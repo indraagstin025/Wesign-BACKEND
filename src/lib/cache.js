@@ -157,8 +157,14 @@ export async function closeCache() {
  * @param {number} [ttlSeconds=300] - TTL cache. Default 5 menit.
  * @returns {Promise<T>}
  */
+let _fallbackWarned = false;
+
 export async function cacheAside(key, fn, ttlSeconds = 300) {
   if (!client) {
+    if (!_fallbackWarned) {
+      console.warn("[cache] Redis not available — cacheAside falling back to direct DB for all keys. Set REDIS_URL_UPSTASH/REDIS_URL to enable caching.");
+      _fallbackWarned = true;
+    }
     return fn();
   }
 

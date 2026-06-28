@@ -4,11 +4,9 @@
  */
 
 import crypto from "node:crypto";
-import jwt from "jsonwebtoken";
 import AuthError from "../errors/AuthError.js";
-import { set, getJSON, invalidate as cacheInvalidate, invalidatePattern, isReady } from "../lib/cache.js";
+import { set, getJSON, invalidate as cacheInvalidate, isReady } from "../lib/cache.js";
 
-const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
 const CSRF_TOKEN_TTL_SECONDS = 24 * 60 * 60;
 const CSRF_TOKEN_TTL_MS = CSRF_TOKEN_TTL_SECONDS * 1000;
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -36,21 +34,8 @@ setInterval(
 
 const cacheKey = (token) => `csrf:${token}`;
 const userIndexKey = (userId, token) => `csrf:user:${userId}:${token}`;
-
-const decodeUserIdFromAuthHeader = (req) => {
-  if (!ACCESS_TOKEN_SECRET) return null;
-
-  const authHeader = req.headers.authorization || "";
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) return null;
-
-  try {
-    const decoded = jwt.verify(match[1], ACCESS_TOKEN_SECRET);
-    return decoded?.userId ? String(decoded.userId) : null;
-  } catch {
-    return null;
-  }
-};
+const currentUserTokenKey = (userId) => `csrf:current:${userId}`;
+const MIN_REFRESH_INTERVAL_MS = 60 * 1000;
 
 const shouldSkipCsrfValidation = (req) =>
   SAFE_METHODS.has(req.method) ||
@@ -72,38 +57,35 @@ const getStoredCsrfTokenData = async (csrfToken) =>
   isReady() ? getJSON(cacheKey(csrfToken)) : getMemoryCsrfTokenData(csrfToken);
 
 const getAuthenticatedUserId = (req) =>
-  req.user?.id ? String(req.user.id) : decodeUserIdFromAuthHeader(req);
-
-const collectCsrfTokenKeysFromRedisIndex = async (client, indexPattern) => {
-  const tokensToDelete = [];
-
-  for await (const key of client.scanIterator({ MATCH: indexPattern, COUNT: 100 })) {
-    const keys = Array.isArray(key) ? key : [key];
-    for (const k of keys) {
-      const parts = k.split(":");
-      const token = parts[parts.length - 1];
-      tokensToDelete.push(cacheKey(token));
-    }
-  }
-
-  return tokensToDelete;
-};
+  req.user?.id ? String(req.user.id) : null;
 
 const invalidateRedisUserTokens = async (safeUserId) => {
-  const indexPattern = `csrf:user:${safeUserId}:*`;
-
   try {
     const { getClient } = await import("../lib/cache.js");
     const client = getClient();
     if (!client) return 0;
 
-    const tokensToDelete = await collectCsrfTokenKeysFromRedisIndex(client, indexPattern);
-    const idxDeleted = await invalidatePattern(indexPattern);
-    if (tokensToDelete.length > 0) {
-      await client.del(tokensToDelete);
+    // [PERF] No SCAN — lookup current token via pointer key, then DEL
+    // known keys directly. SCAN is O(N) over ALL Redis keys which is
+    // very slow when Redis has thousands of entries (especially from
+    // cross-region). Direct DEL is O(1) per key.
+    const currentRaw = await client.get(currentUserTokenKey(safeUserId));
+    const keysToDelete = [currentUserTokenKey(safeUserId)];
+
+    if (currentRaw) {
+      try {
+        const current = JSON.parse(currentRaw);
+        if (current?.token) {
+          keysToDelete.push(cacheKey(current.token));
+          keysToDelete.push(userIndexKey(safeUserId, current.token));
+        }
+      } catch {
+        keysToDelete.push(cacheKey(currentRaw));
+      }
     }
 
-    return Math.max(idxDeleted, tokensToDelete.length);
+    const deleted = await client.del(keysToDelete);
+    return deleted;
   } catch (err) {
     console.warn("[csrf] invalidateUserTokens fail:", err.message);
     return 0;
@@ -128,14 +110,32 @@ export const generateCsrfToken = async (userId) => {
     throw new Error("generateCsrfToken: userId wajib disediakan untuk binding.");
   }
 
-  const token = crypto.randomBytes(32).toString("hex");
   const safeUserId = String(userId);
+
+  // [PERF] Single Redis GET — payload { token, userId, issuedAt } disimpan
+  // langsung di csrf:current:{userId}. Sebelumnya 2 sequential GET (pointer
+  // key → token key).
+  if (isReady()) {
+    const current = await getJSON(currentUserTokenKey(safeUserId));
+    if (current?.token && (Date.now() - current.issuedAt) > MIN_REFRESH_INTERVAL_MS) {
+      return current.token;
+    }
+  } else {
+    for (const [token, data] of memoryStore.entries()) {
+      if (data.userId === safeUserId && data.expiresAt > Date.now() && (Date.now() - data.issuedAt) > MIN_REFRESH_INTERVAL_MS) {
+        return token;
+      }
+    }
+  }
+
+  const token = crypto.randomBytes(32).toString("hex");
   const issuedAt = Date.now();
 
   if (isReady()) {
     await Promise.all([
       set(cacheKey(token), { userId: safeUserId, issuedAt }, CSRF_TOKEN_TTL_SECONDS),
       set(userIndexKey(safeUserId, token), "1", CSRF_TOKEN_TTL_SECONDS),
+      set(currentUserTokenKey(safeUserId), { token, userId: safeUserId, issuedAt }, CSRF_TOKEN_TTL_SECONDS),
     ]);
   } else {
     memoryStore.set(token, {

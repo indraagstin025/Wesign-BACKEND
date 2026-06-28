@@ -264,6 +264,49 @@ export const createDocumentController = (documentService) => {
     }),
 
     /**
+     * @description Hapus permanen dokumen milik user dari trash.
+     * @route DELETE /api/documents/trash/:documentId
+     */
+    hardDeleteMyDocument: asyncHandler(async (req, res) => {
+      const { documentId } = req.params;
+      assertUuid(documentId, "documentId");
+      const userId = req.user?.id;
+
+      const result = await documentService.hardDeleteDocument(documentId, userId, req);
+      return sendSuccess(res, "Dokumen berhasil dihapus permanen.", result);
+    }),
+
+    /**
+     * @description Mengambil riwayat versi sebuah dokumen.
+     * @route GET /api/documents/:documentId/versions
+     */
+    getDocumentHistory: asyncHandler(async (req, res) => {
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
+      const userId = req.user?.id;
+
+      const history = await documentService.getDocumentHistory(documentId, userId);
+      return sendSuccess(res, "Riwayat dokumen berhasil diambil.", history);
+    }),
+
+    /**
+     * @description Mendapatkan signed URL untuk dokumen PDF.
+     * @route GET /api/documents/:documentId/file
+     */
+    getDocumentFile: asyncHandler(async (req, res) => {
+      const documentId = pickDocumentId(req.params);
+      assertUuid(documentId, "documentId");
+      const userId = req.user?.id;
+      const { mode, versionId } = req.query;
+
+      const signedUrl = versionId 
+        ? await documentService.getVersionFileUrl(documentId, versionId, userId, mode)
+        : await documentService.getDocumentFileUrl(documentId, userId, mode);
+
+      return sendSuccess(res, "File URL berhasil diambil.", { url: signedUrl });
+    }),
+
+    /**
      * @description Mendapatkan signed URL untuk audit trail PDF terpisah.
      * @route GET /api/documents/:documentId/audit-trail
      */

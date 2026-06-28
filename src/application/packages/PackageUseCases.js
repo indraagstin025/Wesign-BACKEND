@@ -93,6 +93,7 @@ export class PackageUseCases {
       invalidatePkgsListCache: this._invalidatePkgsListCache.bind(this),
       invalidateDocsListCacheForUser: this._invalidateDocsListCacheForUser.bind(this),
       getPackageDetails: this.getPackageDetails.bind(this),
+      cleanupUploadedPackageFiles: this._cleanupUploadedPackageFiles.bind(this),
     });
   }
 
@@ -213,11 +214,15 @@ export class PackageUseCases {
 
   // ── Trash (Soft Delete) — User Self-Service ─────────────────────────────
 
-  async getMyDeletedPackages(userId, { page = 1, limit = 10 } = {}) {
+  async getMyDeletedPackages(userId, { page = 1, limit = 5 } = {}) {
     return this._trash.getMyDeletedPackages(userId, { page, limit });
   }
 
   async restoreMyPackage(packageId, userId) {
     return this._trash.restoreMyPackage(packageId, userId);
+  }
+
+  async hardDeletePackage(packageId, userId) {
+    return this._trash.hardDeletePackage(packageId, userId);
   }
 }

@@ -11,7 +11,7 @@ import "dotenv/config";
 import cors from "cors";
 import morgan from "morgan";
 // cookieParser removed — Auth sekarang sepenuhnya via Bearer token (localStorage)
-import { PrismaClient } from "@prisma/client";
+import { getPrisma, setPrisma } from "./config/prismaClient.js";
 import swaggerUi from "swagger-ui-express";
 import swaggerJsdoc from "swagger-jsdoc";
 import { initSocket } from "./socket/socketHandler.js";
@@ -123,8 +123,8 @@ app.use(securityMiddleware);
 app.use(requestFingerprint);
 
 const httpServer = createServer(app);
-const basePrisma = new PrismaClient();
-const prisma = applySoftDeleteExtension(basePrisma);
+const prisma = applySoftDeleteExtension(getPrisma());
+setPrisma(prisma);
 
 /**
  * Konfigurasi CORS

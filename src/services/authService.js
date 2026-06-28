@@ -63,17 +63,19 @@ export class AuthService {
    *   Errors di-swallow karena logout tidak boleh gagal hanya karena cache layer.
    */
   async logoutUser(userId, refreshToken) {
-    const result = await this.authRepository.logoutUser(userId, refreshToken);
-
-    // Best-effort cache cleanup. Jangan re-throw — logout tetap sukses.
-    try {
-      await Promise.all([
+    // [PERF] DB revoke + Redis cleanup parallel — independent operations.
+    // DB revoke: mark refresh token as revoked in Postgres.
+    // Redis: invalidate auth cache + CSRF tokens.
+    // Best-effort: logout harus tetap sukses walau salah satu gagal.
+    const [result] = await Promise.all([
+      this.authRepository.logoutUser(userId, refreshToken),
+      Promise.all([
         invalidateAuthUserCache(userId),
         invalidateUserTokens(userId),
-      ]);
-    } catch (err) {
-      console.warn(`[authService.logout] cache invalidation failed: ${err.message}`);
-    }
+      ]).catch((err) => {
+        console.warn(`[authService.logout] cache invalidation failed: ${err.message}`);
+      }),
+    ]);
 
     return result;
   }

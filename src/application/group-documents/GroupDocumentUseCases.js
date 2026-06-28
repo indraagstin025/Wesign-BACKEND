@@ -10,6 +10,7 @@ import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
 import { GroupDocumentLifecycleUseCases } from "./GroupDocumentLifecycleUseCases.js";
 import { GroupDocumentSignerUseCases } from "./GroupDocumentSignerUseCases.js";
 import { GroupDocumentFinalizationUseCases } from "./GroupDocumentFinalizationUseCases.js";
+import { GroupDocumentSignatureUseCases } from "./GroupDocumentSignatureUseCases.js";
 import { invalidateGroupDocumentMutationCache } from "../../services/groupCacheService.js";
 import logger from "../../utils/logger.js";
 
@@ -65,6 +66,7 @@ export class GroupDocumentUseCases {
     this.lifecycleUseCases = new GroupDocumentLifecycleUseCases(this);
     this.signerUseCases = new GroupDocumentSignerUseCases(this);
     this.finalizationUseCases = new GroupDocumentFinalizationUseCases(this);
+    this.signatureUseCases = new GroupDocumentSignatureUseCases(this);
   }
 
   createGroupDocument(...args) {
@@ -103,6 +105,26 @@ export class GroupDocumentUseCases {
     return this.lifecycleUseCases.restoreGroupDocument(...args);
   }
 
+  saveDraft(...args) {
+    return this.signatureUseCases.saveDraft(...args);
+  }
+
+  updateDraftPosition(...args) {
+    return this.signatureUseCases.updateDraftPosition(...args);
+  }
+
+  deleteDraft(...args) {
+    return this.signatureUseCases.deleteDraft(...args);
+  }
+
+  signDocument(...args) {
+    return this.signatureUseCases.signDocument(...args);
+  }
+
+  rejectDocument(...args) {
+    return this.signatureUseCases.rejectDocument(...args);
+  }
+
   async _processDocumentUpload(userId, file) {
     return this.uploadPipeline.upload(userId, file);
   }
@@ -134,7 +156,7 @@ export class GroupDocumentUseCases {
   }
 
   _validateSignatureImageUrl(url) {
-    return validateSignatureImageUrl(url, { allowHttps: false });
+    return validateSignatureImageUrl(url, { allowHttps: true });
   }
 
   _emitToGroup(groupId, event, data) {

@@ -78,11 +78,11 @@ class PrismaAuthRepository extends AuthRepository {
       createdAt: new Date().toISOString(),
     });
 
-    await redis.setEx(`${REDIS_RT_PREFIX}${token}`, REFRESH_TOKEN_TTL, data);
-    // Tambahkan token ke set milik user (untuk revoke all)
-    await redis.sAdd(`${REDIS_RT_USER_SET}${userId}`, token);
-    // Set TTL pada user set agar tidak orphan
-    await redis.expire(`${REDIS_RT_USER_SET}${userId}`, REFRESH_TOKEN_TTL);
+    await Promise.all([
+      redis.setEx(`${REDIS_RT_PREFIX}${token}`, REFRESH_TOKEN_TTL, data),
+      redis.sAdd(`${REDIS_RT_USER_SET}${userId}`, token),
+      redis.expire(`${REDIS_RT_USER_SET}${userId}`, REFRESH_TOKEN_TTL),
+    ]);
   }
 
   /**
@@ -181,29 +181,21 @@ class PrismaAuthRepository extends AuthRepository {
       const accessToken = this._generateAccessToken(user);
       const refreshToken = this._generateRefreshToken(user);
 
-      // Persist refresh token ke Postgres (untuk reuse detection +
-      // replacement chain di method refreshToken yang dependent ke
-      // field isRevoked / revokedAt / replacedById di tabel
-      // refresh_tokens). Best-effort: kalau gagal, login tetap sukses
-      // tapi user tidak akan bisa refresh nanti — itu lebih baik daripada
-      // login gagal total.
-      try {
-        await this.prisma.refreshToken.create({
-          data: {
-            token: refreshToken,
-            userId: user.id,
-            ipAddress: fingerprint.ip,
-            userAgent: fingerprint.userAgent,
-            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-          }
-        });
-      } catch (err) {
+      const persistDb = this.prisma.refreshToken.create({
+        data: {
+          token: refreshToken,
+          userId: user.id,
+          ipAddress: fingerprint.ip,
+          userAgent: fingerprint.userAgent,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        }
+      }).catch((err) => {
         console.warn("[AUTH] Gagal persist refresh token ke Postgres:", err.message);
-      }
+      });
 
-      // Cache refresh token ke Redis (untuk fast lookup tanpa hit DB di
-      // setiap auth check + revocation set untuk revoke-all).
-      await this._saveRefreshTokenToRedis(refreshToken, user.id, fingerprint);
+      const persistRedis = this._saveRefreshTokenToRedis(refreshToken, user.id, fingerprint);
+
+      await Promise.all([persistDb, persistRedis]);
 
       return {
         session: { access_token: accessToken, refresh_token: refreshToken, expires_in: 900 },

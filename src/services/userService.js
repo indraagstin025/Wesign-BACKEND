@@ -122,7 +122,6 @@ export class UserService {
     // [Redis P1-4] Invalidate juga profile + quota cache sekaligus.
     await Promise.all([
       invalidateAuthUserCache(userId),
-      invalidate(profileCacheKey(userId)),
       invalidate(quotaCacheKey(userId)),
     ]);
 
@@ -154,7 +153,6 @@ export class UserService {
 
       await Promise.all([
         invalidateAuthUserCache(userId),
-        invalidate(profileCacheKey(userId)),
         invalidate(`user:pictures:${userId}`),
       ]);
 
@@ -190,7 +188,6 @@ export class UserService {
     // [Redis P3-5] + picture history cache (item baru ditambah).
     await Promise.all([
       invalidateAuthUserCache(userId),
-      invalidate(profileCacheKey(userId)),
       invalidate(`user:pictures:${userId}`),
     ]);
 
@@ -219,7 +216,6 @@ export class UserService {
     // [Redis P3-5] + picture history cache (isActive flag berubah antar items).
     await Promise.all([
       invalidateAuthUserCache(userId),
-      invalidate(profileCacheKey(userId)),
       invalidate(`user:pictures:${userId}`),
     ]);
 

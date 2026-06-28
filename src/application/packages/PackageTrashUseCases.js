@@ -14,6 +14,7 @@ export class PackageTrashUseCases {
    * @param {function} deps.invalidatePkgsListCache
    * @param {function} deps.invalidateDocsListCacheForUser
    * @param {function} deps.getPackageDetails
+   * @param {function} deps.cleanupUploadedPackageFiles
    */
   constructor({
     packageRepository,
@@ -22,6 +23,7 @@ export class PackageTrashUseCases {
     invalidatePkgsListCache,
     invalidateDocsListCacheForUser,
     getPackageDetails,
+    cleanupUploadedPackageFiles,
   } = {}) {
     if (!packageRepository || !documentRepository) {
       throw CommonError.InternalServerError("PackageTrashUseCases: packageRepository dan documentRepository wajib diberikan.");
@@ -33,6 +35,7 @@ export class PackageTrashUseCases {
     this._invalidatePkgsListCache = invalidatePkgsListCache;
     this._invalidateDocsListCacheForUser = invalidateDocsListCacheForUser;
     this._getPackageDetails = getPackageDetails;
+    this._cleanupUploadedPackageFiles = cleanupUploadedPackageFiles;
   }
 
   /**
@@ -97,5 +100,69 @@ export class PackageTrashUseCases {
     ]);
 
     return restored;
+  }
+
+  /**
+   * Hard delete paket milik user dari trash.
+   * Hanya pemilik yang boleh menghapus secara permanen.
+   * Menghapus file fisik dari S3 (via cleanupUploadedPackageFiles) dan record dari DB.
+   */
+  async hardDeletePackage(packageId, userId) {
+    const pkg = await this.packageRepository.findDeletedPackageById(packageId);
+    if (!pkg) {
+      throw CommonError.NotFound("Paket tidak ditemukan di trash.");
+    }
+
+    if (String(pkg.userId) !== String(userId)) {
+      throw CommonError.Forbidden("Anda hanya bisa menghapus permanen paket milik sendiri.");
+    }
+
+    // Kumpulkan URL file dari semua dokumen di dalam paket untuk dihapus secara fisik
+    const urlsToDelete = [];
+    if (pkg.documents) {
+      for (const pd of pkg.documents) {
+        if (pd.docVersion) {
+          if (pd.docVersion.url) urlsToDelete.push(pd.docVersion.url);
+          if (pd.docVersion.auditTrailUrl) urlsToDelete.push(pd.docVersion.auditTrailUrl);
+        }
+      }
+    }
+
+    // Hapus file fisik di background
+    if (urlsToDelete.length > 0 && this._cleanupUploadedPackageFiles) {
+      this._cleanupUploadedPackageFiles(urlsToDelete).catch((err) => {
+        logger.error(`[PackageTrash] Gagal menghapus file fisik paket ${packageId}: ${err.message}`);
+      });
+    }
+
+    // Hard delete dokumen yang bertipe package_item milik paket ini.
+    // Relasi cascade DB biasanya menghapus baris tabel signing_packages dan child-nya, 
+    // tapi tabel documents (package_item) tidak selalu ter-cascade dari signing_packages.
+    // Oleh karena itu, kita hard delete documents secara eksplisit.
+    if (pkg.documents) {
+      for (const pd of pkg.documents) {
+        if (pd.docVersion && pd.docVersion.documentId) {
+          try {
+            await this.documentRepository.hardDelete(pd.docVersion.documentId);
+          } catch (e) {
+            logger.warn(`[PackageTrash] hard-delete dokumen ${pd.docVersion.documentId} gagal: ${e.message}`);
+          }
+        }
+      }
+    }
+
+    // Terakhir, hard delete record paket dari DB
+    await this.packageRepository.hardDeletePackage(packageId);
+
+    if (this.auditService) {
+      await this.auditService.log("HARD_DELETE_PACKAGE", userId, packageId, "Menghapus paket secara permanen.");
+    }
+
+    await Promise.all([
+      this._invalidatePkgsListCache(userId),
+      this._invalidateDocsListCacheForUser(userId),
+    ]);
+
+    return true;
   }
 }

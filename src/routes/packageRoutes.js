@@ -51,6 +51,13 @@ export const createPackageRoutes = (packageController) => {
   router.post("/trash/:packageId/restore", authMiddleware, packageController.restoreMyPackage);
 
   /**
+   * @route   DELETE /api/packages/trash/:packageId
+   * @desc    Hard delete paket milik user dari trash.
+   * @access  Private
+   */
+  router.delete("/trash/:packageId", authMiddleware, packageController.hardDeleteMyPackage);
+
+  /**
    * @route   GET /api/packages/:packageId
    * @desc    Mengambil detail paket untuk wizard penandatanganan.
    * @access  Private

@@ -229,5 +229,17 @@ export const createPackageController = (packageService) => {
       const restored = await packageService.restoreMyPackage(packageId, userId);
       return sendSuccess(res, "Paket berhasil di-restore.", restored);
     }),
+
+    /**
+     * @description Hard delete paket milik user dari trash.
+     * @route DELETE /api/packages/trash/:packageId
+     */
+    hardDeleteMyPackage: asyncHandler(async (req, res) => {
+      const userId = req.user?.id;
+      const { packageId } = req.params;
+
+      await packageService.hardDeletePackage(packageId, userId);
+      return sendSuccess(res, "Paket berhasil dihapus secara permanen.");
+    }),
   };
 };

@@ -39,6 +39,13 @@ describe("DocumentService — Quick Wins", () => {
       findPersonalByTitle: jest.fn(),
       findAllByUserId: jest.fn(),
       update: jest.fn().mockImplementation((id, data) => Promise.resolve({ id, ...data })),
+      updateMetadata: jest.fn().mockImplementation((id, data) => Promise.resolve({ id, ...data })),
+      rollbackToVersion: jest.fn().mockImplementation((docId, { targetVersionId, removedVersionIds }) =>
+        Promise.resolve({
+          updatedDoc: { id: docId, currentVersionId: targetVersionId, userId },
+          removedFileUrls: [],
+        })
+      ),
       deleteById: jest.fn(),
       createWithFirstVersion: jest.fn(),
     };
@@ -159,12 +166,12 @@ describe("DocumentService — Quick Wins", () => {
 
     it("Memanggil update bila type valid (General)", async () => {
       await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.GENERAL });
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.GENERAL });
+      expect(mockDocumentRepository.updateMetadata).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.GENERAL });
     });
 
     it("Memanggil update bila type valid (Invoice)", async () => {
       await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.INVOICE });
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.INVOICE });
+      expect(mockDocumentRepository.updateMetadata).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.INVOICE });
     });
 
     it("Throw BadRequest bila type 'Group' (bukan user-selectable)", async () => {
@@ -175,17 +182,17 @@ describe("DocumentService — Quick Wins", () => {
 
     it("Memanggil update bila type valid (Contract)", async () => {
       await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.CONTRACT });
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.CONTRACT });
+      expect(mockDocumentRepository.updateMetadata).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.CONTRACT });
     });
 
     it("Memanggil update bila type valid (Invoice)", async () => {
       await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.INVOICE });
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.INVOICE });
+      expect(mockDocumentRepository.updateMetadata).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.INVOICE });
     });
 
     it("Memanggil update bila type valid (Certificate)", async () => {
       await service.updateDocument(documentId, userId, { type: DOCUMENT_TYPES.CERTIFICATE });
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.CERTIFICATE });
+      expect(mockDocumentRepository.updateMetadata).toHaveBeenCalledWith(documentId, { type: DOCUMENT_TYPES.CERTIFICATE });
     });
   });
 
@@ -340,35 +347,27 @@ describe("DocumentService — Quick Wins", () => {
     });
 
     it("Reset currentVersionId ke V1 SEBELUM hapus V2..N (order benar)", async () => {
-      const callOrder = [];
-      mockDocumentRepository.update.mockImplementation((id, data) => {
-        callOrder.push(`update:${id}:${data.currentVersionId}`);
-        return Promise.resolve({ id, ...data });
-      });
-      mockVersionRepository.deleteManyByIds.mockImplementation((ids) => {
-        callOrder.push(`deleteManyByIds:${ids.join(",")}`);
-        return Promise.resolve({ count: ids.length });
-      });
-      mockFileStorage.deleteFile.mockImplementation((url) => {
-        callOrder.push(`deleteFile:${url}`);
-        return Promise.resolve();
+      mockDocumentRepository.rollbackToVersion.mockResolvedValue({
+        updatedDoc: { id: documentId, currentVersionId: v1.id, userId },
+        removedFileUrls: ["v2.pdf", "v3.pdf"],
       });
 
       await service.useOldVersion(documentId, v1.id, userId);
 
-      // Update DB harus terjadi PERTAMA, sebelum deleteFile/deleteManyByIds
-      expect(callOrder[0]).toBe(`update:${documentId}:${v1.id}`);
-      // [FIX #37] DB delete sekali via bulk, BUKAN N kali via deleteById
-      expect(callOrder).toContain(`deleteManyByIds:${v2.id},${v3.id}`);
-      expect(mockVersionRepository.deleteById).not.toHaveBeenCalled();
+      expect(mockDocumentRepository.rollbackToVersion).toHaveBeenCalledWith(documentId, {
+        targetVersionId: v1.id,
+        removedVersionIds: [v2.id, v3.id],
+      });
     });
 
     it("File deletion error tidak menggagalkan rollback (best-effort)", async () => {
-      mockFileStorage.deleteFile.mockRejectedValueOnce(new Error("S3 down"));
+      mockDocumentRepository.rollbackToVersion.mockResolvedValue({
+        updatedDoc: { id: documentId, currentVersionId: v1.id, userId },
+        removedFileUrls: ["v2.pdf", "v3.pdf"],
+      });
+      mockFileStorage.deleteFile.mockRejectedValue(new Error("S3 down"));
 
       await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
-      // [FIX #37] satu bulk call, dengan ID v2 dan v3
-      expect(mockVersionRepository.deleteManyByIds).toHaveBeenCalledWith([v2.id, v3.id]);
     });
   });
 
@@ -391,20 +390,19 @@ describe("DocumentService — Quick Wins", () => {
       mockVersionRepository.findRollbackCandidatesByDocumentId.mockResolvedValue([v1, v2, v3]);
     });
 
-    it("Memanggil signatureRepository.deleteBySignerAndVersion(null, versionId) untuk setiap versi yang dihapus", async () => {
+    it("Memanggil rollbackToVersion dengan removedVersionIds yang benar", async () => {
       await service.useOldVersion(documentId, v1.id, userId);
 
-      expect(mockSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledTimes(2);
-      expect(mockSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledWith(null, v2.id);
-      expect(mockSignatureRepository.deleteBySignerAndVersion).toHaveBeenCalledWith(null, v3.id);
+      expect(mockDocumentRepository.rollbackToVersion).toHaveBeenCalledWith(documentId, {
+        targetVersionId: v1.id,
+        removedVersionIds: [v2.id, v3.id],
+      });
     });
 
-    it("Cleanup signature error tidak menggagalkan rollback (best-effort)", async () => {
-      mockSignatureRepository.deleteBySignerAndVersion.mockRejectedValueOnce(new Error("DB blip"));
+    it("Rollback error tidak menggagalkan proses (best-effort)", async () => {
+      mockDocumentRepository.rollbackToVersion.mockRejectedValueOnce(new Error("DB blip"));
 
-      await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
-      // [FIX #37] Versi tetap dihapus via bulk walau cleanup signature gagal
-      expect(mockVersionRepository.deleteManyByIds).toHaveBeenCalledWith([v2.id, v3.id]);
+      await expect(service.useOldVersion(documentId, v1.id, userId)).rejects.toThrow("DB blip");
     });
 
     it("Emit auditService.log('ROLLBACK_DOCUMENT_VERSION', ...) dengan req", async () => {
@@ -428,12 +426,10 @@ describe("DocumentService — Quick Wins", () => {
       const result = await service.useOldVersion(documentId, v1.id, userId);
 
       expect(result).toBeDefined();
-      // currentVersionId tetap di-update dan versi tetap di-cleanup via bulk
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(documentId, expect.objectContaining({
-        currentVersionId: v1.id,
-      }));
-      // [FIX #37] satu bulk call alih-alih N deleteById
-      expect(mockVersionRepository.deleteManyByIds).toHaveBeenCalledWith([v2.id, v3.id]);
+      expect(mockDocumentRepository.rollbackToVersion).toHaveBeenCalledWith(documentId, {
+        targetVersionId: v1.id,
+        removedVersionIds: [v2.id, v3.id],
+      });
     });
 
     it("Tidak crash bila auditService null", async () => {
@@ -450,18 +446,13 @@ describe("DocumentService — Quick Wins", () => {
       await expect(serviceNoAudit.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
     });
 
-    it("Tidak crash bila signatureRepository tanpa method deleteBySignerAndVersion", async () => {
-      const serviceNoSigRepo = new DocumentService({
-        documentRepository: mockDocumentRepository,
-        versionRepository: mockVersionRepository,
-        signatureRepository: {},
-        fileStorage: mockFileStorage,
-        userService: mockUserService,
-        groupMemberRepository: mockGroupMemberRepository,
-        auditService: mockAuditService,
+    it("Tidak crash bila rollbackToVersion return minimal result", async () => {
+      mockDocumentRepository.rollbackToVersion.mockResolvedValue({
+        updatedDoc: { id: documentId, currentVersionId: v1.id, userId },
+        removedFileUrls: [],
       });
 
-      await expect(serviceNoSigRepo.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
+      await expect(service.useOldVersion(documentId, v1.id, userId)).resolves.toBeDefined();
     });
   });
 

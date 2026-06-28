@@ -1,19 +1,8 @@
-/**
- * Unit Tests for SignatureService
- *
- * @file signatureService.test.js
- * @description Tests for SignatureService methods:
- *  - _checkVersionLimit: Check version limit for free/premium users
- *  - addPersonalSignature: Add personal signature to document
- *  - getVerificationDetails: Get verification details (with PIN lock)
- *  - unlockVerification: Unlock document with PIN
- *  - verifyUploadedFile: Verify uploaded PDF file hash
- */
-
 import { jest } from "@jest/globals";
-import { SignatureService } from "../../src/services/signatureService.js";
+import { DocumentSignatureUseCases } from "../../src/application/documents/DocumentSignatureUseCases.js";
+import { DOCUMENT_LIMITS } from "../../src/config/constants.js";
 
-describe("SignatureService", () => {
+describe("DocumentSignatureUseCases", () => {
   let service;
   let mockSignatureRepository;
   let mockDocumentRepository;
@@ -21,34 +10,29 @@ describe("SignatureService", () => {
   let mockPdfService;
   let mockAuditService;
   let mockUserService;
+  let mockFileStorage;
+  let mockHasher;
 
   beforeEach(() => {
-    // Mock Repositories
     mockSignatureRepository = {
-      create: jest.fn(),
+      createMany: jest.fn(),
       findById: jest.fn(),
       update: jest.fn(),
-      prisma: {
-        user: {
-          findUnique: jest.fn(),
-        },
-      },
+      deleteManyByIds: jest.fn(),
+      findFinalAccessCodeByDocumentId: jest.fn(),
     };
 
     mockDocumentRepository = {
-      findById: jest.fn(),
       update: jest.fn(),
     };
 
     mockVersionRepository = {
       findById: jest.fn(),
+      findMetadataById: jest.fn(),
       create: jest.fn(),
-      update: jest.fn(),
-      deleteById: jest.fn(),
       countByDocumentId: jest.fn(),
     };
 
-    // Mock Services
     mockPdfService = {
       generateSignedPdf: jest.fn(),
     };
@@ -58,11 +42,25 @@ describe("SignatureService", () => {
     };
 
     mockUserService = {
-      isUserPremium: jest.fn(),
+      findById: jest.fn(),
     };
 
-    // Create service instance
-    service = new SignatureService(mockSignatureRepository, mockDocumentRepository, mockVersionRepository, mockPdfService, mockAuditService, mockUserService);
+    mockFileStorage = {};
+
+    mockHasher = {
+      sha256Hex: jest.fn().mockReturnValue("mocked-sha256-hash"),
+    };
+
+    service = new DocumentSignatureUseCases({
+      signatureRepository: mockSignatureRepository,
+      documentRepository: mockDocumentRepository,
+      versionRepository: mockVersionRepository,
+      pdfService: mockPdfService,
+      auditService: mockAuditService,
+      userService: mockUserService,
+      fileStorage: mockFileStorage,
+      hasher: mockHasher,
+    });
   });
 
   afterEach(() => {
@@ -70,55 +68,30 @@ describe("SignatureService", () => {
   });
 
   // ==========================================================================
-  // _checkVersionLimit
+  // _assertPersonalVersionLimit
   // ==========================================================================
-  describe("_checkVersionLimit", () => {
-    it("Harus skip check jika userService tidak tersedia", async () => {
-      const serviceWithoutUserService = new SignatureService(
-        mockSignatureRepository,
-        mockDocumentRepository,
-        mockVersionRepository,
-        mockPdfService,
-        mockAuditService,
-        null // No userService
+  describe("_assertPersonalVersionLimit", () => {
+    it("Harus throw BadRequest jika jumlah versi mencapai batas MAX_VERSION_LIMIT", async () => {
+      const version = { documentId: "doc-1" };
+      mockVersionRepository.countByDocumentId.mockResolvedValue(DOCUMENT_LIMITS.MAX_VERSION_LIMIT);
+
+      await expect(service._assertPersonalVersionLimit(version)).rejects.toThrow(
+        `Batas revisi dokumen tercapai (${DOCUMENT_LIMITS.MAX_VERSION_LIMIT}).`,
       );
-
-      await expect(serviceWithoutUserService._checkVersionLimit("doc-1", "user-1")).resolves.toBeUndefined();
     });
 
-    it("Harus throw error jika free user sudah mencapai batas 5 versi", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
+    it("Harus pass jika jumlah versi masih di bawah batas", async () => {
+      const version = { documentId: "doc-1" };
       mockVersionRepository.countByDocumentId.mockResolvedValue(5);
 
-      await expect(service._checkVersionLimit("doc-1", "user-1")).rejects.toThrow("Batas revisi dokumen tercapai (5 versi)");
+      await expect(service._assertPersonalVersionLimit(version)).resolves.toBeUndefined();
     });
 
-    it("Harus throw error jika premium user sudah mencapai batas 20 versi", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(true);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(20);
+    it("Harus throw jika melebihi batas", async () => {
+      const version = { documentId: "doc-1" };
+      mockVersionRepository.countByDocumentId.mockResolvedValue(DOCUMENT_LIMITS.MAX_VERSION_LIMIT + 1);
 
-      await expect(service._checkVersionLimit("doc-1", "user-1")).rejects.toThrow("Batas revisi dokumen tercapai (20 versi)");
-    });
-
-    it("Harus pass jika free user masih di bawah batas 5 versi", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(4);
-
-      await expect(service._checkVersionLimit("doc-1", "user-1")).resolves.toBeUndefined();
-    });
-
-    it("Harus pass jika premium user masih di bawah batas 20 versi", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(true);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(19);
-
-      await expect(service._checkVersionLimit("doc-1", "user-1")).resolves.toBeUndefined();
-    });
-
-    it("Harus include pesan upgrade untuk free user", async () => {
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(5);
-
-      await expect(service._checkVersionLimit("doc-1", "user-1")).rejects.toThrow("Upgrade ke Premium");
+      await expect(service._assertPersonalVersionLimit(version)).rejects.toThrow("Batas revisi dokumen tercapai");
     });
   });
 
@@ -127,600 +100,363 @@ describe("SignatureService", () => {
   // ==========================================================================
   describe("addPersonalSignature", () => {
     const userId = "user-123";
-    const versionId = "version-123";
-    const signatureData = {
-      method: "canvas",
-      signatureImageUrl: "data:image/png;base64,xxx",
-      positionX: 100,
-      positionY: 200,
-      pageNumber: 1,
-      width: 150,
-      height: 50,
-    };
-    const auditData = {
-      ipAddress: "192.168.1.1",
-      userAgent: "Mozilla/5.0",
-    };
-
-    beforeEach(() => {
-      // Setup common mocks for addPersonalSignature tests
-      mockVersionRepository.findById.mockResolvedValue({
-        id: versionId,
-        documentId: "doc-123",
-        url: "http://example.com/original.pdf",
-      });
-
-      mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        title: "Test Document",
-        status: "draft",
-      });
-
-      mockUserService.isUserPremium.mockResolvedValue(false);
-      mockVersionRepository.countByDocumentId.mockResolvedValue(0);
-
-      mockSignatureRepository.prisma.user.findUnique.mockResolvedValue({
-        id: userId,
-        name: "John Doe",
-        email: "john@example.com",
-      });
-
-      mockVersionRepository.create.mockResolvedValue({
-        id: "new-version-123",
-        documentId: "doc-123",
-      });
-
-      mockSignatureRepository.create.mockResolvedValue({
-        id: "sig-123",
-        userId: userId,
-        documentVersionId: "new-version-123",
-      });
-
-      mockPdfService.generateSignedPdf.mockResolvedValue({
-        signedFileBuffer: Buffer.from("signed-pdf"),
-        publicUrl: "http://example.com/signed.pdf",
-        accessCode: "123456",
-      });
-
-      mockSignatureRepository.update.mockResolvedValue({});
-      mockVersionRepository.update.mockResolvedValue({});
-      mockDocumentRepository.update.mockResolvedValue({
-        id: "doc-123",
-        status: "completed",
-      });
-    });
-
-    it("Harus throw DatabaseError jika gagal mengambil versi", async () => {
-      mockVersionRepository.findById.mockRejectedValue(new Error("DB Error"));
-
-      await expect(service.addPersonalSignature(userId, versionId, signatureData, auditData)).rejects.toThrow("Gagal mengambil data versi");
-    });
-
-    it("Harus throw NotFound jika versi tidak ditemukan", async () => {
-      mockVersionRepository.findById.mockResolvedValue(null);
-
-      await expect(service.addPersonalSignature(userId, versionId, signatureData, auditData)).rejects.toThrow("tidak ditemukan");
-    });
-
-    it("Harus throw NotFound jika dokumen tidak ditemukan", async () => {
-      mockDocumentRepository.findById.mockResolvedValue(null);
-
-      await expect(service.addPersonalSignature(userId, versionId, signatureData, auditData)).rejects.toThrow("Dokumen tidak ditemukan");
-    });
-
-    it("Harus throw BadRequest jika dokumen sudah completed", async () => {
-      mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        status: "completed",
-      });
-
-      await expect(service.addPersonalSignature(userId, versionId, signatureData, auditData)).rejects.toThrow("sudah selesai (Completed)");
-    });
-
-    it("Harus berhasil menambahkan signature dengan single object", async () => {
-      const result = await service.addPersonalSignature(userId, versionId, signatureData, auditData);
-
-      expect(mockVersionRepository.create).toHaveBeenCalled();
-      expect(mockSignatureRepository.create).toHaveBeenCalled();
-      expect(mockPdfService.generateSignedPdf).toHaveBeenCalled();
-      expect(mockDocumentRepository.update).toHaveBeenCalledWith(
-        "doc-123",
-        expect.objectContaining({
-          status: "completed",
-        })
-      );
-      expect(result).toBeDefined();
-    });
-
-    it("Harus berhasil menambahkan signature dengan array", async () => {
-      const signaturesArray = [signatureData, { ...signatureData, pageNumber: 2 }];
-
-      await service.addPersonalSignature(userId, versionId, signaturesArray, auditData);
-
-      expect(mockSignatureRepository.create).toHaveBeenCalledTimes(2);
-    });
-
-    it("Harus menyimpan accessCode dari pdfService", async () => {
-      await service.addPersonalSignature(userId, versionId, signatureData, auditData);
-
-      expect(mockSignatureRepository.update).toHaveBeenCalledWith("sig-123", { accessCode: "123456" });
-    });
-
-    it("Harus gunakan displayQrCode true sebagai default", async () => {
-      await service.addPersonalSignature(userId, versionId, signatureData, auditData);
-
-      expect(mockPdfService.generateSignedPdf).toHaveBeenCalledWith(versionId, expect.any(Array), expect.objectContaining({ displayQrCode: true }));
-    });
-
-    it("Harus bisa override displayQrCode ke false", async () => {
-      await service.addPersonalSignature(userId, versionId, signatureData, auditData, { displayQrCode: false });
-
-      expect(mockPdfService.generateSignedPdf).toHaveBeenCalledWith(versionId, expect.any(Array), expect.objectContaining({ displayQrCode: false }));
-    });
-
-    it("Harus log audit jika auditService tersedia", async () => {
-      const mockReq = { ip: "127.0.0.1" };
-
-      await service.addPersonalSignature(userId, versionId, signatureData, auditData, {}, mockReq);
-
-      expect(mockAuditService.log).toHaveBeenCalledWith("SIGN_DOCUMENT_PERSONAL", userId, "doc-123", expect.any(String), mockReq);
-    });
-
-    it("Harus tidak error jika auditService tidak tersedia", async () => {
-      const serviceWithoutAudit = new SignatureService(
-        mockSignatureRepository,
-        mockDocumentRepository,
-        mockVersionRepository,
-        mockPdfService,
-        null, // No auditService
-        mockUserService
-      );
-
-      // Re-setup mocks since we have new service instance
-      mockVersionRepository.findById.mockResolvedValue({
-        id: versionId,
-        documentId: "doc-123",
-      });
-      mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        status: "draft",
-      });
-
-      await expect(serviceWithoutAudit.addPersonalSignature(userId, versionId, signatureData, auditData)).resolves.toBeDefined();
-    });
-
-    it("Harus cleanup versi baru jika proses gagal", async () => {
-      mockPdfService.generateSignedPdf.mockRejectedValue(new Error("PDF Error"));
-      mockVersionRepository.deleteById.mockResolvedValue(undefined);
-
-      await expect(service.addPersonalSignature(userId, versionId, signatureData, auditData)).rejects.toThrow("Proses penandatanganan gagal");
-
-      expect(mockVersionRepository.deleteById).toHaveBeenCalledWith("new-version-123");
-    });
-
-    it("Harus gunakan default name/email jika user tidak ditemukan", async () => {
-      mockSignatureRepository.prisma.user.findUnique.mockResolvedValue(null);
-
-      await service.addPersonalSignature(userId, versionId, signatureData, auditData);
-
-      expect(mockPdfService.generateSignedPdf).toHaveBeenCalledWith(
-        versionId,
-        expect.arrayContaining([
-          expect.objectContaining({
-            signerName: "User",
-            signerEmail: "user@email.com",
-          }),
-        ]),
-        expect.any(Object)
-      );
-    });
-
-    it("Harus tidak simpan accessCode jika tidak ada", async () => {
-      mockPdfService.generateSignedPdf.mockResolvedValue({
-        signedFileBuffer: Buffer.from("signed-pdf"),
-        publicUrl: "http://example.com/signed.pdf",
-        accessCode: null,
-      });
-
-      await service.addPersonalSignature(userId, versionId, signatureData, auditData);
-
-      // signatureRepository.update should not be called for accessCode
-      expect(mockSignatureRepository.update).not.toHaveBeenCalledWith("sig-123", { accessCode: null });
-    });
-
-    it("Harus bekerja tanpa prisma di signatureRepository", async () => {
-      const serviceWithoutPrisma = new SignatureService({ ...mockSignatureRepository, prisma: null }, mockDocumentRepository, mockVersionRepository, mockPdfService, mockAuditService, mockUserService);
-
-      // Re-setup mocks
-      mockVersionRepository.findById.mockResolvedValue({
-        id: versionId,
-        documentId: "doc-123",
-      });
-      mockDocumentRepository.findById.mockResolvedValue({
-        id: "doc-123",
-        status: "draft",
-      });
-
-      await expect(serviceWithoutPrisma.addPersonalSignature(userId, versionId, signatureData, auditData)).resolves.toBeDefined();
-    });
-
-    it("Harus gunakan default method canvas jika tidak disediakan", async () => {
-      const sigDataWithoutMethod = {
+    const documentVersionId = "version-123";
+    const signatures = [
+      {
+        method: "canvas",
         signatureImageUrl: "data:image/png;base64,xxx",
         positionX: 100,
         positionY: 200,
         pageNumber: 1,
         width: 150,
         height: 50,
-        // No method specified
-      };
+      },
+    ];
+    const auditData = {
+      ipAddress: "192.168.1.1",
+      userAgent: "Mozilla/5.0",
+    };
 
-      await service.addPersonalSignature(userId, versionId, sigDataWithoutMethod, auditData);
+    beforeEach(() => {
+      mockUserService.findById.mockResolvedValue({
+        id: userId,
+        name: "John Doe",
+        email: "john@example.com",
+      });
 
-      expect(mockSignatureRepository.create).toHaveBeenCalledWith(expect.objectContaining({ method: "canvas" }));
-    });
-  });
-
-  // ==========================================================================
-  // getVerificationDetails
-  // ==========================================================================
-  describe("getVerificationDetails", () => {
-    it("Harus throw NotFound jika signature tidak ditemukan", async () => {
-      mockSignatureRepository.findById.mockResolvedValue(null);
-
-      await expect(service.getVerificationDetails("sig-not-found")).rejects.toThrow();
-    });
-
-    it("Harus return locked status jika ada accessCode", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        documentVersion: {
-          document: { title: "Locked Document" },
+      mockVersionRepository.findById.mockResolvedValue({
+        id: documentVersionId,
+        documentId: "doc-123",
+        url: "http://example.com/original.pdf",
+        document: {
+          id: "doc-123",
+          userId: userId,
+          title: "Test Document",
+          status: "draft",
         },
       });
 
-      const result = await service.getVerificationDetails("sig-123");
+      mockVersionRepository.countByDocumentId.mockResolvedValue(1);
 
-      expect(result.isLocked).toBe(true);
-      expect(result.type).toBe("PERSONAL");
-      expect(result.message).toContain("dilindungi kode akses");
-    });
-
-    it("Harus throw InternalServerError jika relasi tidak lengkap", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        documentVersion: null, // Missing relation
-        signer: null,
-      });
-
-      await expect(service.getVerificationDetails("sig-123")).rejects.toThrow("integritas tidak lengkap");
-    });
-
-    it("Harus return full details jika tidak terkunci", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null,
-        ipAddress: "192.168.1.1",
-        signedAt: new Date("2024-01-01"),
-        documentVersion: {
-          document: { title: "Test Document" },
-          signedFileHash: "abc123",
-          url: "http://example.com/doc.pdf",
+      mockSignatureRepository.createMany.mockResolvedValue([
+        {
+          id: "sig-123",
+          userId: userId,
+          documentVersionId: documentVersionId,
         },
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
+      ]);
+
+      mockPdfService.generateSignedPdf.mockResolvedValue({
+        signedFileBuffer: Buffer.from("signed-pdf"),
+        publicUrl: "http://example.com/signed.pdf",
+        accessCode: "123456",
+        auditTrailBuffer: Buffer.from("audit-trail"),
+      });
+
+      mockSignatureRepository.update.mockResolvedValue({});
+
+      mockVersionRepository.create.mockResolvedValue({
+        id: "new-version-123",
+        documentId: "doc-123",
+      });
+
+      mockDocumentRepository.update.mockResolvedValue({
+        id: "doc-123",
+        status: "completed",
+      });
+    });
+
+    it("Harus throw NotFound jika user tidak ditemukan", async () => {
+      mockUserService.findById.mockResolvedValue(null);
+
+      await expect(
+        service.addPersonalSignature(userId, documentVersionId, signatures, auditData, {}),
+      ).rejects.toThrow("User tidak ditemukan.");
+    });
+
+    it("Harus throw NotFound jika versi tidak ditemukan", async () => {
+      mockVersionRepository.findById.mockResolvedValue(null);
+
+      await expect(
+        service.addPersonalSignature(userId, documentVersionId, signatures, auditData, {}),
+      ).rejects.toThrow("Versi dokumen tidak ditemukan.");
+    });
+
+    it("Harus throw Forbidden jika user bukan pemilik dokumen", async () => {
+      mockVersionRepository.findById.mockResolvedValue({
+        id: documentVersionId,
+        documentId: "doc-123",
+        document: {
+          id: "doc-123",
+          userId: "other-user",
+          status: "draft",
         },
       });
 
-      const result = await service.getVerificationDetails("sig-123");
-
-      expect(result.isLocked).toBeUndefined();
-      expect(result.signerName).toBe("John Doe");
-      expect(result.signerEmail).toBe("john@example.com");
-      expect(result.documentTitle).toBe("Test Document");
-      expect(result.verificationStatus).toBe("REGISTERED");
-      expect(result.type).toBe("PERSONAL");
+      await expect(
+        service.addPersonalSignature(userId, documentVersionId, signatures, auditData, {}),
+      ).rejects.toThrow("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
     });
 
-    it("Harus gunakan default documentTitle jika tidak ada", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        documentVersion: {
-          document: null,
+    it("Harus return alreadySigned response jika dokumen sudah completed", async () => {
+      mockVersionRepository.findById.mockResolvedValue({
+        id: documentVersionId,
+        documentId: "doc-123",
+        document: {
+          id: "doc-123",
+          userId: userId,
+          status: "completed",
+          currentVersionId: "final-version",
+          signedFileUrl: "http://example.com/final.pdf",
         },
       });
-
-      const result = await service.getVerificationDetails("sig-123");
-
-      expect(result.documentTitle).toBe("Dokumen Terkunci");
-    });
-  });
-
-  // ==========================================================================
-  // unlockVerification
-  // ==========================================================================
-  describe("unlockVerification", () => {
-    it("Harus return null jika signature tidak ditemukan", async () => {
-      mockSignatureRepository.findById.mockResolvedValue(null);
-
-      const result = await service.unlockVerification("sig-not-found", "123456");
-
-      expect(result).toBeNull();
-    });
-
-    it("Harus throw Forbidden jika dokumen sedang terkunci (locked)", async () => {
-      const futureDate = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes from now
-
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        lockedUntil: futureDate,
+      mockVersionRepository.findMetadataById.mockResolvedValue({
+        id: "final-version",
+        url: "http://example.com/final.pdf",
+        auditTrailUrl: "http://example.com/audit.pdf",
       });
+      mockSignatureRepository.findFinalAccessCodeByDocumentId.mockResolvedValue("ACC123");
 
-      await expect(service.unlockVerification("sig-123", "123456")).rejects.toThrow("terkunci sementara");
+      const result = await service.addPersonalSignature(userId, documentVersionId, signatures, auditData, {});
+
+      expect(result.alreadySigned).toBe(true);
+      expect(result.accessCode).toBe("ACC123");
     });
 
-    it("Harus throw BadRequest jika PIN salah (masih ada sisa percobaan)", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 0,
-        lockedUntil: null,
-      });
+    it("Harus throw BadRequest jika batas revisi tercapai", async () => {
+      mockVersionRepository.countByDocumentId.mockResolvedValue(DOCUMENT_LIMITS.MAX_VERSION_LIMIT);
 
-      await expect(service.unlockVerification("sig-123", "wrong-pin")).rejects.toThrow("PIN Salah");
-      expect(mockSignatureRepository.update).toHaveBeenCalledWith("sig-123", { retryCount: 1 });
+      await expect(
+        service.addPersonalSignature(userId, documentVersionId, signatures, auditData, {}),
+      ).rejects.toThrow("Batas revisi dokumen tercapai");
     });
 
-    it("Harus throw Forbidden dan kunci dokumen setelah 3 kali salah", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 2, // Already 2 failed attempts
-        lockedUntil: null,
-      });
+    it("Harus berhasil menambahkan signature dengan array", async () => {
+      const result = await service.addPersonalSignature(
+        userId,
+        documentVersionId,
+        signatures,
+        auditData,
+        { displayQrCode: true },
+      );
 
-      await expect(service.unlockVerification("sig-123", "wrong-pin")).rejects.toThrow("dikunci selama 30 menit");
+      expect(mockSignatureRepository.createMany).toHaveBeenCalledTimes(1);
+      expect(mockPdfService.generateSignedPdf).toHaveBeenCalled();
+      expect(mockVersionRepository.create).toHaveBeenCalled();
+      expect(mockDocumentRepository.update).toHaveBeenCalledWith("doc-123", expect.objectContaining({ status: "completed" }));
+      expect(result).toBeDefined();
+      expect(result.mode).toBe("sync");
+    });
 
-      expect(mockSignatureRepository.update).toHaveBeenCalledWith(
-        "sig-123",
-        expect.objectContaining({
-          retryCount: 3,
-          lockedUntil: expect.any(Date),
-        })
+    it("Harus berhasil menambahkan signature dengan multiple signatures", async () => {
+      const multiSignatures = [
+        signatures[0],
+        { ...signatures[0], pageNumber: 2 },
+      ];
+
+      mockSignatureRepository.createMany.mockResolvedValue([
+        { id: "sig-1", userId, documentVersionId },
+        { id: "sig-2", userId, documentVersionId },
+      ]);
+
+      await service.addPersonalSignature(
+        userId,
+        documentVersionId,
+        multiSignatures,
+        auditData,
+        { displayQrCode: true },
+      );
+
+      expect(mockSignatureRepository.createMany).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({ pageNumber: 1 }),
+          expect.objectContaining({ pageNumber: 2 }),
+        ]),
       );
     });
 
-    it("Harus return data lengkap jika PIN benar", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 0,
-        lockedUntil: null,
-        ipAddress: "192.168.1.1",
-        signedAt: new Date("2024-01-01"),
-        documentVersion: {
-          document: { title: "Test Document" },
-          signedFileHash: "abc123",
-          url: "http://example.com/doc.pdf",
-        },
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
-        },
-      });
+    it("Harus menyimpan accessCode dari pdfService", async () => {
+      await service.addPersonalSignature(userId, documentVersionId, signatures, auditData, { displayQrCode: true });
 
-      const result = await service.unlockVerification("sig-123", "123456");
-
-      expect(result.signerName).toBeNull();
-      expect(result.isLocked).toBe(false);
-      expect(result.requireUpload).toBe(true);
+      expect(mockSignatureRepository.update).toHaveBeenCalledWith("sig-123", { accessCode: "123456" });
     });
 
-    it("Harus reset counter jika PIN benar setelah percobaan gagal sebelumnya", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 2, // Had 2 failed attempts
-        lockedUntil: null,
-        ipAddress: "192.168.1.1",
-        signedAt: new Date(),
-        documentVersion: {
-          document: { title: "Test" },
-          signedFileHash: "abc",
-          url: "http://example.com",
-        },
-        signer: { name: "John", email: "john@test.com" },
+    it("Harus tidak menyimpan accessCode jika null", async () => {
+      mockPdfService.generateSignedPdf.mockResolvedValue({
+        signedFileBuffer: Buffer.from("signed-pdf"),
+        publicUrl: "http://example.com/signed.pdf",
+        accessCode: null,
+        auditTrailBuffer: Buffer.from("audit-trail"),
       });
 
-      await service.unlockVerification("sig-123", "123456");
+      await service.addPersonalSignature(userId, documentVersionId, signatures, auditData, { displayQrCode: true });
 
-      expect(mockSignatureRepository.update).toHaveBeenCalledWith("sig-123", {
-        retryCount: 0,
-        lockedUntil: null,
-      });
+      expect(mockSignatureRepository.update).not.toHaveBeenCalledWith("sig-123", { accessCode: null });
     });
 
-    it("Harus return null jika tidak ada accessCode (open document)", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: null, // No access code
-        retryCount: 0,
-        lockedUntil: null,
-      });
+    it("Harus pass displayQrCode ke pdfService", async () => {
+      await service.addPersonalSignature(userId, documentVersionId, signatures, auditData, { displayQrCode: false });
 
-      // When accessCode is null and inputCode doesn't match (anything), should fail
-      await expect(service.unlockVerification("sig-123", "123456")).rejects.toThrow("PIN Salah");
+      expect(mockPdfService.generateSignedPdf).toHaveBeenCalledWith(
+        documentVersionId,
+        expect.any(Array),
+        expect.objectContaining({ displayQrCode: false }),
+      );
     });
 
-    it("Harus tidak reset counter jika retryCount adalah 0", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 0,
-        lockedUntil: null,
-        ipAddress: "192.168.1.1",
-        signedAt: new Date(),
-        documentVersion: {
-          document: { title: "Test" },
-          signedFileHash: "abc",
-          url: "http://example.com",
-        },
-        signer: { name: "John", email: "john@test.com" },
-      });
+    it("Harus log audit jika auditService tersedia", async () => {
+      const mockReq = { ip: "127.0.0.1" };
 
-      await service.unlockVerification("sig-123", "123456");
+      await service.addPersonalSignature(userId, documentVersionId, signatures, auditData, { displayQrCode: true }, mockReq);
 
-      // Should not call update when retryCount is already 0 and no lockedUntil
-      expect(mockSignatureRepository.update).not.toHaveBeenCalled();
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        "SIGN_DOCUMENT_PERSONAL",
+        userId,
+        "doc-123",
+        "Membubuhkan tanda tangan mandiri.",
+        mockReq,
+      );
     });
 
-    it("Harus reset lockedUntil jika sebelumnya ada dan PIN benar", async () => {
-      const expiredLockTime = new Date(Date.now() - 10000); // Already expired
+    it("Harus tidak error jika auditService tidak tersedia", async () => {
+      const serviceWithoutAudit = new DocumentSignatureUseCases({
+        signatureRepository: mockSignatureRepository,
+        documentRepository: mockDocumentRepository,
+        versionRepository: mockVersionRepository,
+        pdfService: mockPdfService,
+        auditService: null,
+        userService: mockUserService,
+        fileStorage: mockFileStorage,
+        hasher: mockHasher,
+      });
 
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        accessCode: "123456",
-        retryCount: 0,
-        lockedUntil: expiredLockTime, // Was locked but now expired
-        ipAddress: "192.168.1.1",
-        signedAt: new Date(),
-        documentVersion: {
-          document: { title: "Test" },
-          signedFileHash: "abc",
-          url: "http://example.com",
+      await expect(
+        serviceWithoutAudit.addPersonalSignature(userId, documentVersionId, signatures, auditData, { displayQrCode: true }),
+      ).resolves.toBeDefined();
+    });
+
+    it("Harus cleanup signatures jika PDF generation gagal", async () => {
+      mockPdfService.generateSignedPdf.mockRejectedValue(new Error("PDF Error"));
+      mockSignatureRepository.deleteManyByIds.mockResolvedValue(undefined);
+
+      await expect(
+        service.addPersonalSignature(userId, documentVersionId, signatures, auditData, { displayQrCode: true }),
+      ).rejects.toThrow("PDF Error");
+
+      expect(mockSignatureRepository.deleteManyByIds).toHaveBeenCalledWith(["sig-123"]);
+    });
+
+    it("Harus gunakan default method canvas jika tidak disediakan", async () => {
+      const sigWithoutMethod = [
+        {
+          signatureImageUrl: "data:image/png;base64,xxx",
+          positionX: 100,
+          positionY: 200,
+          pageNumber: 1,
+          width: 150,
+          height: 50,
         },
-        signer: { name: "John", email: "john@test.com" },
-      });
+      ];
 
-      await service.unlockVerification("sig-123", "123456");
+      await service.addPersonalSignature(userId, documentVersionId, sigWithoutMethod, auditData, { displayQrCode: true });
 
-      // Should reset lockedUntil
-      expect(mockSignatureRepository.update).toHaveBeenCalledWith("sig-123", {
-        retryCount: 0,
-        lockedUntil: null,
-      });
+      expect(mockSignatureRepository.createMany).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ method: "canvas" })]),
+      );
+    });
+
+    it("Harus return sync mode response dengan url dan versionId", async () => {
+      const result = await service.addPersonalSignature(
+        userId,
+        documentVersionId,
+        signatures,
+        auditData,
+        { displayQrCode: true },
+      );
+
+      expect(result.mode).toBe("sync");
+      expect(result.versionId).toBe("new-version-123");
+      expect(result.url).toBe("http://example.com/signed.pdf");
+      expect(result.accessCode).toBe("123456");
+    });
+
+    it("Harus throw error signatureImageUrl bukan data URI atau https", async () => {
+      const badSignatures = [
+        {
+          signatureImageUrl: "http://evil.com/xss.svg",
+          positionX: 100,
+          positionY: 200,
+          pageNumber: 1,
+          width: 150,
+          height: 50,
+        },
+      ];
+
+      await expect(
+        service.addPersonalSignature(userId, documentVersionId, badSignatures, auditData, {}),
+      ).rejects.toThrow();
     });
   });
 
   // ==========================================================================
-  // verifyUploadedFile
+  // _buildPersonalSignatureRows
   // ==========================================================================
-  describe("verifyUploadedFile", () => {
-    it("Harus throw NotFound jika signature tidak ditemukan", async () => {
-      mockSignatureRepository.findById.mockResolvedValue(null);
+  describe("_buildPersonalSignatureRows", () => {
+    it("Harus build rows dengan field yang benar", () => {
+      const signatures = [
+        {
+          signatureImageUrl: "data:image/png;base64,xxx",
+          pageNumber: 1,
+          positionX: 10,
+          positionY: 20,
+          width: 100,
+          height: 50,
+          method: "draw",
+          category: "initial",
+          metadata: { key: "val" },
+        },
+      ];
+      const auditData = { ipAddress: "10.0.0.1", userAgent: "TestAgent" };
 
-      await expect(service.verifyUploadedFile("sig-not-found", Buffer.from("pdf"))).rejects.toThrow();
+      const rows = service._buildPersonalSignatureRows(signatures, "ver-1", "user-1", auditData);
+
+      expect(rows).toEqual([
+        {
+          documentVersionId: "ver-1",
+          userId: "user-1",
+          signatureImageUrl: "data:image/png;base64,xxx",
+          pageNumber: 1,
+          positionX: 10,
+          positionY: 20,
+          width: 100,
+          height: 50,
+          method: "draw",
+          category: "initial",
+          metadata: { key: "val" },
+          ipAddress: "10.0.0.1",
+          userAgent: "TestAgent",
+        },
+      ]);
     });
 
-    it("Harus throw InternalServerError jika hash tidak tersedia", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        documentVersion: {
-          signedFileHash: null, // No hash
-          document: { title: "Test" },
+    it("Harus gunakan default method canvas dan category signing", () => {
+      const signatures = [
+        {
+          signatureImageUrl: "data:image/png;base64,xxx",
+          pageNumber: 1,
+          positionX: 10,
+          positionY: 20,
+          width: 100,
+          height: 50,
         },
-        signer: { name: "John", email: "john@test.com" },
-      });
+      ];
+      const auditData = { ipAddress: "10.0.0.1", userAgent: "TestAgent" };
 
-      await expect(service.verifyUploadedFile("sig-123", Buffer.from("pdf"))).rejects.toThrow("Hash dokumen asli tidak ditemukan");
-    });
+      const rows = service._buildPersonalSignatureRows(signatures, "ver-1", "user-1", auditData);
 
-    it("Harus return VALID jika hash cocok", async () => {
-      const fileBuffer = Buffer.from("test-pdf-content");
-      const crypto = await import("crypto");
-      const expectedHash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
-
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: "192.168.1.1",
-        signedAt: new Date("2024-01-01"),
-        documentVersion: {
-          signedFileHash: expectedHash,
-          document: { title: "Test Document" },
-        },
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
-        },
-      });
-
-      const result = await service.verifyUploadedFile("sig-123", fileBuffer);
-
-      expect(result.isHashMatch).toBe(true);
-      expect(result.verificationStatus).toBe("VALID");
-      expect(result.type).toBe("PERSONAL");
-    });
-
-    it("Harus return INVALID jika hash tidak cocok", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: "192.168.1.1",
-        signedAt: new Date("2024-01-01"),
-        documentVersion: {
-          signedFileHash: "different-hash-12345",
-          document: { title: "Test Document" },
-        },
-        signer: {
-          name: "John Doe",
-          email: "john@example.com",
-        },
-      });
-
-      const result = await service.verifyUploadedFile("sig-123", Buffer.from("modified-content"));
-
-      expect(result.isHashMatch).toBe(false);
-      expect(result.verificationStatus).toBe("INVALID");
-    });
-
-    it("Harus include semua detail dalam response", async () => {
-      const fileBuffer = Buffer.from("pdf-content");
-      const crypto = await import("crypto");
-      const hash = crypto.createHash("sha256").update(fileBuffer).digest("hex");
-
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: "192.168.1.1",
-        signedAt: new Date("2024-01-01"),
-        documentVersion: {
-          signedFileHash: hash,
-          document: { title: "Complete Doc" },
-        },
-        signer: {
-          name: "Jane Doe",
-          email: "jane@example.com",
-        },
-      });
-
-      const result = await service.verifyUploadedFile("sig-123", fileBuffer);
-
-      expect(result.signerName).toBe("Jane Doe");
-      expect(result.signerEmail).toBe("jane@example.com");
-      expect(result.ipAddress).toBe("192.168.1.1");
-      expect(result.documentTitle).toBe("Complete Doc");
-      expect(result.storedFileHash).toBe(hash);
-      expect(result.recalculatedFileHash).toBe(hash);
-    });
-
-    it("Harus gunakan default ipAddress jika tidak ada", async () => {
-      mockSignatureRepository.findById.mockResolvedValue({
-        id: "sig-123",
-        ipAddress: null, // No IP
-        signedAt: new Date(),
-        documentVersion: {
-          signedFileHash: "abc123",
-          document: { title: "Test" },
-        },
-        signer: { name: "John", email: "john@test.com" },
-      });
-
-      const result = await service.verifyUploadedFile("sig-123", Buffer.from("pdf"));
-
-      expect(result.ipAddress).toBe("-");
+      expect(rows[0].method).toBe("canvas");
+      expect(rows[0].category).toBe("signing");
+      expect(rows[0].metadata).toBeNull();
     });
   });
 });

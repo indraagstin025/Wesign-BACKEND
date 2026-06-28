@@ -16,7 +16,11 @@ export const createUserController = (userService) => {
      */
     getMyProfile: asyncHandler(async (req, res, next) => {
       const userId = req.user.id;
-      const user = await userService.getMyProfile(userId);
+
+      // [PERF] Skip userService.getMyProfile (which does Redis GET for
+      // user:profile:{userId}) — authMiddleware sudah fetch data yang sama
+      // dari cache key yang identik. Pakai req.userProfile langsung.
+      const user = req.userProfile || await userService.getMyProfile(userId);
 
       if (user) {
         user.profilePictureUrl = formatAvatarUrl(user.profilePictureUrl);

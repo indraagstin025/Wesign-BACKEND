@@ -563,11 +563,21 @@ export class PrismaPackageRepository extends PackageRepository {
   /**
    * Cari paket di trash berdasarkan ID. Bypass auto-filter dengan filter
    * eksplisit `deletedAt: { not: null }`.
+   * Menginclude relasi documents untuk keperluan hard delete atau restore.
    */
   async findDeletedPackageById(packageId) {
     try {
       return await this.prisma.signingPackage.findFirst({
         where: { id: packageId, deletedAt: { not: null } },
+        include: {
+          documents: {
+            include: {
+              docVersion: {
+                include: { document: true },
+              },
+            },
+          },
+        },
       });
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal mencari paket di trash: ${error.message}`);
