@@ -1,4 +1,4 @@
-import { invalidatePattern } from "../lib/cache.js";
+import { invalidatePattern } from "../../lib/cache.js";
 
 export const GROUP_SUMMARY_TTL_SECONDS = 3 * 60;
 export const GROUP_MEMBERS_TTL_SECONDS = 60;

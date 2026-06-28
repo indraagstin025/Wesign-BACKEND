@@ -1,6 +1,17 @@
-import CommonError from "../errors/CommonError.js";
-import { invalidateAuthUserCache } from "../middleware/authMiddleware.js";
-import { invalidateUserCache } from "./userService.js";
+import GetAllUsers from "../application/admin/queries/GetAllUsers.js";
+import GetDashboardStats from "../application/admin/queries/GetDashboardStats.js";
+import GetAllDocuments from "../application/admin/queries/GetAllDocuments.js";
+import GetAllAuditLogs from "../application/admin/queries/GetAllAuditLogs.js";
+import GetAllReports from "../application/admin/queries/GetAllReports.js";
+import GetDeletedDocuments from "../application/admin/queries/GetDeletedDocuments.js";
+
+import CreateNewUser from "../application/admin/commands/CreateNewUser.js";
+import UpdateUser from "../application/admin/commands/UpdateUser.js";
+import DeleteUser from "../application/admin/commands/DeleteUser.js";
+import ForceDeleteDocument from "../application/admin/commands/ForceDeleteDocument.js";
+import UpdateReportStatus from "../application/admin/commands/UpdateReportStatus.js";
+import RestoreDocument from "../application/admin/commands/RestoreDocument.js";
+import PermanentDeleteDocument from "../application/admin/commands/PermanentDeleteDocument.js";
 
 /**
  * Service untuk fungsionalitas khusus Admin (Manajemen User, Statistik, Audit).
@@ -13,233 +24,73 @@ export class AdminService {
    *   Optional — bila tidak diberikan, file fisik tidak dihapus (DB-only delete).
    */
   constructor(adminRepository, auditService, fileStorage = null) {
-    this.adminRepository = adminRepository;
-    this.auditService = auditService;
-    this.fileStorage = fileStorage;
+    this.getAllUsersUseCase = new GetAllUsers(adminRepository);
+    this.getDashboardStatsUseCase = new GetDashboardStats(adminRepository);
+    this.getAllDocumentsUseCase = new GetAllDocuments(adminRepository);
+    this.getAllAuditLogsUseCase = new GetAllAuditLogs(auditService);
+    this.getAllReportsUseCase = new GetAllReports(adminRepository);
+    this.getDeletedDocumentsUseCase = new GetDeletedDocuments(adminRepository);
+
+    this.createNewUserUseCase = new CreateNewUser(adminRepository, auditService);
+    this.updateUserUseCase = new UpdateUser(adminRepository);
+    this.deleteUserUseCase = new DeleteUser(adminRepository, auditService);
+    this.forceDeleteDocumentUseCase = new ForceDeleteDocument(adminRepository, auditService, fileStorage);
+    this.updateReportStatusUseCase = new UpdateReportStatus(adminRepository, auditService);
+    this.restoreDocumentUseCase = new RestoreDocument(adminRepository);
+    this.permanentDeleteDocumentUseCase = new PermanentDeleteDocument(adminRepository, auditService);
   }
 
-  /**
-   * Helper internal untuk mencatat aktivitas ke audit log.
-   * @private
-   */
-  async _logActivity(action, adminId, targetId, details, req) {
-    if (this.auditService) {
-      await this.auditService.log(action, adminId, targetId, details, req);
-    }
-  }
-
-  /**
-   * Mengambil semua user yang terdaftar.
-   */
   async getAllUsers() {
-    return this.adminRepository.findAllUsers();
+    return this.getAllUsersUseCase.execute();
   }
 
-  /**
-   * Admin membuat user baru.
-   */
   async createNewUser(userData, adminId, req) {
-    const normalizedUserData = {
-      ...userData,
-      email: userData.email.toLowerCase(),
-    };
-
-    const newUser = await this.adminRepository.createUser(normalizedUserData);
-
-    await this._logActivity("CREATE_USER", adminId, newUser.id, `Admin membuat user baru: ${newUser.email}`, req);
-    
-    return newUser;
+    return this.createNewUserUseCase.execute(userData, adminId, req);
   }
 
-  /**
-   * Memperbarui data user tertentu.
-   *
-   * [BE-15] Invalidate auth cache supaya perubahan `name`/`email`/`isSuperAdmin`/
-   *   `userStatus` immediately effective di authMiddleware (tidak perlu nunggu TTL 5 menit).
-   *   Penting untuk admin action — mis. suspend user harus segera berlaku.
-   *
-   * [Redis P1-4] Invalidate juga user profile + quota cache.
-   */
   async updateUser(userId, data) {
-    const updated = await this.adminRepository.updateUserById(userId, data);
-    await Promise.all([
-      invalidateAuthUserCache(userId),
-      invalidateUserCache(userId),
-    ]);
-    return updated;
+    return this.updateUserUseCase.execute(userId, data);
   }
 
-  /**
-   * Admin menghapus user secara permanen.
-   *
-   * [BE-15] Invalidate auth cache untuk user yang dihapus — supaya request
-   *   in-flight dengan token user tersebut langsung gagal di middleware.
-   * [Redis P1-4] Invalidate profile + quota cache juga supaya tidak ada
-   *   stale data tertinggal.
-   */
   async deleteUser(targetUserId, adminId, req) {
-    const result = await this.adminRepository.deleteUserById(targetUserId);
-    await Promise.all([
-      invalidateAuthUserCache(targetUserId),
-      invalidateUserCache(targetUserId),
-    ]);
-
-    await this._logActivity("DELETE_USER", adminId, targetUserId, "Admin menghapus user permanen.", req);
-    
-    return result;
+    return this.deleteUserUseCase.execute(targetUserId, adminId, req);
   }
 
-  /**
-   * Mengambil data statistik untuk dashboard admin.
-   */
   async getDashboardStats() {
-    const realCounts = await this.adminRepository.getSystemStats();
-    const trafficLogs = await this.adminRepository.getTrafficStats();
-
-    const trafficMap = {};
-    for (let i = 0; i < 24; i++) {
-      const hourLabel = `${i.toString().padStart(2, "0")}:00`;
-      trafficMap[hourLabel] = 0;
-    }
-
-    trafficLogs.forEach((log) => {
-      const date = new Date(log.createdAt);
-      const hour = date.getHours();
-      const label = `${hour.toString().padStart(2, "0")}:00`;
-
-      if (trafficMap[label] !== undefined) {
-        trafficMap[label]++;
-      }
-    });
-
-    const realTrafficData = Object.keys(trafficMap).map((key) => ({
-      name: key,
-      requests: trafficMap[key],
-    }));
-
-    // [L-4] Trends real — hitung % growth 7 hari vs 7 hari sebelumnya.
-    // Sebelumnya pakai hardcoded dummyTrends: { users: 12.5, documents: 5.4, ... }.
-    const trends = await this.adminRepository.getTrendsStats();
-
-    return {
-      counts: {
-        users: realCounts.totalUsers,
-        documents: realCounts.totalDocuments,
-        groups: realCounts.totalGroups,
-        verifications: realCounts.totalSignatures,
-      },
-      traffic: realTrafficData,
-      trends,
-    };
+    return this.getDashboardStatsUseCase.execute();
   }
 
-  /**
-   * Mengambil semua dokumen di sistem (paginated).
-   * @param {{page?:number, limit?:number, search?:string, status?:string}} [options]
-   */
   async getAllDocuments(options = {}) {
-    return this.adminRepository.findAllDocuments(options);
+    return this.getAllDocumentsUseCase.execute(options);
   }
 
-  /**
-   * Mengambil audit log dengan dukungan pagination.
-   */
   async getAllAuditLogs(page, limit) {
-    return this.auditService.getAllLogs(page, limit);
+    return this.getAllAuditLogsUseCase.execute(page, limit);
   }
 
-  /**
-   * Admin menghapus dokumen secara paksa (moderasi).
-   *
-   * [CR-2] Sebelumnya hanya soft-delete (extension intercept). Sekarang
-   * benar-benar hard-delete dari DB + cleanup file fisik di Backblaze
-   * (best-effort, tidak rollback bila storage gagal).
-   */
   async forceDeleteDocument(adminId, documentId, reason, req) {
-    const result = await this.adminRepository.forceDeleteDocument(documentId);
-
-    // Best-effort cleanup file fisik di storage. Bila gagal, log saja —
-    // jangan rollback DB delete yang sudah sukses.
-    if (this.fileStorage && Array.isArray(result.fileUrls)) {
-      for (const url of result.fileUrls) {
-        try {
-          await this.fileStorage.deleteFile(url);
-        } catch (err) {
-          console.warn(`[AdminService.forceDelete] Gagal hapus file ${url}: ${err.message}`);
-        }
-      }
-    }
-
-    await this._logActivity(
-      "FORCE_DELETE_DOCUMENT",
-      adminId,
-      documentId,
-      `Admin menghapus paksa dokumen. Alasan: ${reason || "_"}. ${result.fileUrls?.length || 0} file dihapus.`,
-      req
-    );
-
-    return result;
+    return this.forceDeleteDocumentUseCase.execute(adminId, documentId, reason, req);
   }
 
-  /**
-   * Mengambil semua laporan dari user.
-   */
   async getAllReports() {
-    return this.adminRepository.findAllReports();
+    return this.getAllReportsUseCase.execute();
   }
 
-  /**
-   * Update status laporan user (Moderasi Laporan).
-   */
   async updateReportStatus(adminId, reportId, status, req) {
-    const validStatuses = ["PENDING", "IN_PROGRESS", "RESOLVED", "REJECTED"];
-    if (!validStatuses.includes(status)) {
-      throw CommonError.BadRequest("Status laporan tidak valid.");
-    }
-
-    const updatedReport = await this.adminRepository.updateReportStatus(reportId, status);
-
-    await this._logActivity(
-      "RESOLVE_USER_REPORT",
-      adminId,
-      reportId,
-      `Admin mengubah status laporan menjadi ${status}`,
-      req
-    );
-
-    return updatedReport;
+    return this.updateReportStatusUseCase.execute(adminId, reportId, status, req);
   }
 
   // ── Trash Management (Soft Delete) ──────────────────────────────────────
 
-  /**
-   * Mengambil dokumen yang sudah di-soft-delete.
-   */
   async getDeletedDocuments({ page = 1, limit = 10 } = {}) {
-    return this.adminRepository.findDeletedDocuments({ page, limit });
+    return this.getDeletedDocumentsUseCase.execute({ page, limit });
   }
 
-  /**
-   * Restore dokumen dari trash.
-   */
   async restoreDocument(documentId) {
-    return this.adminRepository.restoreDocument(documentId);
+    return this.restoreDocumentUseCase.execute(documentId);
   }
 
-  /**
-   * Hard delete dokumen secara permanen.
-   */
   async permanentDeleteDocument(adminId, documentId, req) {
-    const result = await this.adminRepository.hardDeleteDocument(documentId);
-
-    await this._logActivity(
-      "FORCE_DELETE_DOCUMENT",
-      adminId,
-      documentId,
-      "Admin menghapus dokumen secara permanen dari trash.",
-      req
-    );
-
-    return result;
+    return this.permanentDeleteDocumentUseCase.execute(adminId, documentId, req);
   }
 }

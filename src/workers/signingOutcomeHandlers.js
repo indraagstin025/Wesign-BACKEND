@@ -23,7 +23,7 @@ import CommonError from "../errors/CommonError.js";
 import logger from "../utils/logger.js";
 import { mapWorkerError } from "../errors/workerErrorMapper.js";
 import { invalidatePattern } from "../lib/cache.js";
-import { invalidateGroupDocumentMutationCache } from "../services/groupCacheService.js";
+import { invalidateGroupDocumentMutationCache } from "../application/group-management/GroupCacheHelper.js";
 
 /**
  * @private

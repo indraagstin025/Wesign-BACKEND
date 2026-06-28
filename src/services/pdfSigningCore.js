@@ -1,13 +1,8 @@
 // File: services/pdfSigningCore.js
 
-import pkg from "pdf-lib";
-const { PDFDocument, PDFName, PDFNumber } = pkg;
 import crypto from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
-import { SignPdf } from "@signpdf/signpdf";
-import { P12Signer } from "@signpdf/signer-p12";
-import { plainAddPlaceholder } from "@signpdf/placeholder-plain";
 
 import DocumentError from "../errors/DocumentError.js";
 import SignatureError from "../errors/SignatureError.js";
@@ -16,6 +11,8 @@ import { AuditTrailGenerator } from "../infrastructure/pdf/AuditTrailGenerator.j
 import { AuditTrailUploader } from "../infrastructure/pdf/AuditTrailUploader.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
 import { logMemoryUsage } from "../utils/memoryLogger.js";
+import { PdfManipulationService } from "../infrastructure/pdf/PdfManipulationService.js";
+import { PdfCryptographicSigner } from "../infrastructure/pdf/PdfCryptographicSigner.js";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js";
 
 /**
@@ -41,72 +38,6 @@ import { assertSafeOutboundUrl, safeFetchBuffer } from "../utils/urlValidator.js
  *   menyusun dependency-nya sendiri (versionRepository, fileStorage,
  *   hasher, auditTrailUploader) dan memanggilnya per job.
  */
-
-const MAX_SIGNATURE_IMAGE_BYTES = 512 * 1024; // 512KB max per signature image
-
-// Deteksi format gambar via magic bytes.
-const isPngBytes = (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
-const isJpegBytes = (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
-
-// ─── P12 cert cache (process-scoped) ─────────────────────────────────────
-let cachedP12Buffer = null;
-
-function getP12Buffer() {
-  if (cachedP12Buffer) return cachedP12Buffer;
-
-  const envCertPath = process.env.CERT_FILE_PATH || "./config/certificates/signer_cert.p12";
-  const p12Path = path.resolve(process.cwd(), envCertPath);
-
-  if (fs.existsSync(p12Path)) {
-    cachedP12Buffer = fs.readFileSync(p12Path);
-  } else if (process.env.CERT_BASE64) {
-    cachedP12Buffer = Buffer.from(process.env.CERT_BASE64, "base64");
-  } else {
-    throw CommonError.InternalServerError("Sertifikat Digital (P12) tidak ditemukan.");
-  }
-
-  return cachedP12Buffer;
-}
-
-export function _resetP12Cache() {
-  cachedP12Buffer = null;
-}
-
-// ─── Visual signature stamp annotation ──────────────────────────────────
-function createLockedStampAnnotation(pdfDoc, page, embeddedImage, x, y, width, height) {
-  const bbox = pdfDoc.context.obj([PDFNumber.of(0), PDFNumber.of(0), PDFNumber.of(width), PDFNumber.of(height)]);
-  const xObjectMap = pdfDoc.context.obj({ Im0: embeddedImage.ref });
-  const resources = pdfDoc.context.obj({ XObject: xObjectMap });
-  const content = `q\n${width} 0 0 ${height} 0 0 cm /Im0 Do\nQ\n`;
-  const formStream = pdfDoc.context.flateStream(Buffer.from(content), {
-    Type: PDFName.of("XObject"),
-    Subtype: PDFName.of("Form"),
-    BBox: bbox,
-    Resources: resources,
-  });
-  const formRef = pdfDoc.context.register(formStream);
-  const apDict = pdfDoc.context.obj({ N: formRef });
-  const annotDict = pdfDoc.context.obj({
-    Type: PDFName.of("Annot"),
-    Subtype: PDFName.of("Stamp"),
-    Rect: pdfDoc.context.obj([
-      PDFNumber.of(x),
-      PDFNumber.of(y),
-      PDFNumber.of(x + width),
-      PDFNumber.of(y + height),
-    ]),
-    AP: apDict,
-    F: PDFNumber.of(196),
-  });
-  const annotRef = pdfDoc.context.register(annotDict);
-  const annots = page.node.Annots();
-  if (annots) {
-    annots.push(annotRef);
-  } else {
-    page.node.set(PDFName.of("Annots"), pdfDoc.context.obj([annotRef]));
-  }
-}
-
 // ─── Helper: validasi dependency & cert ─────────────────────────────────
 function assertPdfSigningDependencies({ versionRepository, fileStorage }) {
   if (!versionRepository) {
@@ -115,14 +46,6 @@ function assertPdfSigningDependencies({ versionRepository, fileStorage }) {
   if (!fileStorage) {
     throw CommonError.InternalServerError("pdfSigningCore: fileStorage wajib disediakan.");
   }
-}
-
-function getPdfSigningCertPassword() {
-  const certPassword = process.env.CERT_PASSWORD;
-  if (!certPassword) {
-    throw CommonError.InternalServerError("Konfigurasi Error: CERT_PASSWORD belum diset.");
-  }
-  return certPassword;
 }
 
 // ─── Helper: load version & PDF ─────────────────────────────────────────
@@ -143,6 +66,7 @@ async function loadVersionForPdfSigning(versionRepository, documentVersionId, si
 }
 
 async function loadPdfDocForSigning(fileStorage, version, memoryContext, pdfStartMemory) {
+  const manipulationService = new PdfManipulationService();
   let pdfBuffer = await fileStorage.downloadFileAsBuffer(version.url);
   logMemoryUsage(
     "pdf.sign.after-download",
@@ -155,150 +79,13 @@ async function loadPdfDocForSigning(fileStorage, version, memoryContext, pdfStar
     pdfStartMemory,
   );
 
-  try {
-    const pdfDoc = await PDFDocument.load(pdfBuffer);
-    pdfBuffer = null;
-    return pdfDoc;
-  } catch (error) {
-    pdfBuffer = null;
-    if (error.message?.includes("is encrypted")) {
-      throw DocumentError.EncryptedFileNotAllowed("Dokumen terenkripsi");
-    }
-    throw CommonError.InternalServerError(`Gagal memproses PDF: ${error.message}`);
-  }
+  let pdfDoc = await manipulationService.loadPdfDoc(pdfBuffer);
+  pdfBuffer = null;
+  return pdfDoc;
 }
 
 // ─── Helper: signature image resolver ───────────────────────────────────
-/**
- * Ambil bytes gambar dari data URI atau HTTPS (lewat SSRF guard).
- * @returns {Promise<Buffer|null>}
- */
-async function getSignatureImageBytes(url, logPrefix) {
-  if (url.startsWith("data:image/")) {
-    const base64Data = url.replace(/^data:image\/[a-z+]+;base64,/, "");
-    return Buffer.from(base64Data, "base64");
-  }
-
-  if (url.startsWith("https://")) {
-    try {
-      await assertSafeOutboundUrl(url);
-    } catch (err) {
-      console.warn(`${logPrefix} URL ditolak SSRF guard: ${err.message}. Skipped.`);
-      return null;
-    }
-    try {
-      return await safeFetchBuffer(url, { timeoutMs: 5000, maxBytes: MAX_SIGNATURE_IMAGE_BYTES });
-    } catch (err) {
-      console.warn(`${logPrefix} Gagal fetch image: ${err.message}. Skipped.`);
-      return null;
-    }
-  }
-
-  console.warn(`${logPrefix} Format signatureImageUrl tidak dikenali (harus data URI atau https://). Skipped.`);
-  return null;
-}
-
-async function embedSignatureImageBytes(pdfDoc, imageBytes) {
-  if (isPngBytes(imageBytes)) {
-    return { embeddedImage: await pdfDoc.embedPng(imageBytes), imageMime: "png" };
-  }
-  if (isJpegBytes(imageBytes)) {
-    return { embeddedImage: await pdfDoc.embedJpg(imageBytes), imageMime: "jpeg" };
-  }
-  try {
-    return { embeddedImage: await pdfDoc.embedPng(imageBytes), imageMime: "png" };
-  } catch {
-    return { embeddedImage: await pdfDoc.embedJpg(imageBytes), imageMime: "jpeg" };
-  }
-}
-
-async function resolveSignatureImage({ pdfDoc, sig, signatureImageCache, logPrefix }) {
-  const url = sig.signatureImageUrl;
-  if (signatureImageCache.has(url)) return signatureImageCache.get(url);
-
-  let imageBytes = await getSignatureImageBytes(url, logPrefix);
-  if (!imageBytes) return null;
-
-  if (imageBytes.length > MAX_SIGNATURE_IMAGE_BYTES) {
-    console.warn(
-      `${logPrefix} Signature image terlalu besar (${(imageBytes.length / 1024).toFixed(0)}KB > 512KB). Skipped.`,
-    );
-    return null;
-  }
-
-  try {
-    const { embeddedImage, imageMime } = await embedSignatureImageBytes(pdfDoc, imageBytes);
-    const dataUri = `data:image/${imageMime};base64,${imageBytes.toString("base64")}`;
-    const resolvedImage = { embeddedImage, dataUri };
-    signatureImageCache.set(url, resolvedImage);
-    imageBytes = null;
-    return resolvedImage;
-  } catch (err) {
-    console.warn(`${logPrefix} Gagal embed signature image: ${err.message}. Skipped.`);
-    return null;
-  }
-}
-
-async function prepareSignaturesWithImages({ pdfDoc, signaturesToEmbed, logPrefix }) {
-  const signatureImageCache = new Map();
-  const signaturesToEmbedWithImages = [];
-
-  for (const sig of signaturesToEmbed) {
-    if (!sig.signatureImageUrl || !sig.width || !sig.height) {
-      signaturesToEmbedWithImages.push(null);
-      continue;
-    }
-    const resolvedImage = await resolveSignatureImage({ pdfDoc, sig, signatureImageCache, logPrefix });
-    signaturesToEmbedWithImages.push(
-      resolvedImage
-        ? {
-            ...sig,
-            embeddedImage: resolvedImage.embeddedImage,
-            _resolvedDataUri: resolvedImage.dataUri,
-          }
-        : null,
-    );
-  }
-  signatureImageCache.clear();
-  return signaturesToEmbedWithImages;
-}
-
-function drawVisualSignatures(pdfDoc, signaturesToEmbedWithImages) {
-  for (const sig of signaturesToEmbedWithImages) {
-    if (!sig) continue;
-
-    const pageIndex = sig.pageNumber - 1;
-    if (pageIndex < 0 || pageIndex >= pdfDoc.getPageCount()) continue;
-
-    const page = pdfDoc.getPage(pageIndex);
-    const { width: pw, height: ph } = page.getSize();
-
-    const boxWidth = sig.width * pw;
-    const boxHeight = sig.height * ph;
-
-    const { width: imgWidth, height: imgHeight } = sig.embeddedImage.size();
-    const imgRatio = imgWidth / imgHeight;
-    const boxRatio = boxWidth / boxHeight;
-
-    let finalWidth, finalHeight;
-    if (imgRatio > boxRatio) {
-      finalWidth = boxWidth;
-      finalHeight = finalWidth / imgRatio;
-    } else {
-      finalHeight = boxHeight;
-      finalWidth = finalHeight * imgRatio;
-    }
-
-    const offsetX = (boxWidth - finalWidth) / 2;
-    const offsetY = (boxHeight - finalHeight) / 2;
-
-    const x = sig.positionX * pw + offsetX;
-    const yFromTop = sig.positionY * ph + offsetY;
-    const y = ph - yFromTop - finalHeight;
-
-    createLockedStampAnnotation(pdfDoc, page, sig.embeddedImage, x, y, finalWidth, finalHeight);
-  }
-}
+// Digantikan oleh PdfManipulationService
 
 // ─── Helper: audit data factory ─────────────────────────────────────────
 function buildSignatureDataUriMap(signaturesToEmbedWithImages) {
@@ -370,33 +157,22 @@ async function prepareAuditTrailBeforeSigning(pdfDoc, options, buildAuditData) {
 
 // ─── Helper: crypto signing ─────────────────────────────────────────────
 async function signPdfWithCertificate(pdfDoc, certPassword, memoryContext, pdfStartMemory) {
-  let pdfVisualBytes = await pdfDoc.save({
-    useObjectStreams: false,
-    addDefaultFonts: true,
-  });
+  const manipulationService = new PdfManipulationService();
+  const signer = new PdfCryptographicSigner();
+
+  let pdfVisualBytes = await manipulationService.savePdfVisualBytes(pdfDoc);
   logMemoryUsage(
     "pdf.sign.after-visual-save",
     { ...memoryContext, visualBytes: pdfVisualBytes.length },
     pdfStartMemory,
   );
 
-  let pdfWithPlaceholder = plainAddPlaceholder({
-    pdfBuffer: Buffer.from(pdfVisualBytes),
-    reason: "Digitally Signed by Signify System",
-    contactInfo: "admin@signify.com",
-    name: "Signify System",
-    location: "Bandung, Indonesia",
-    signatureLength: 32768,
-  });
+  let pdfWithPlaceholder = manipulationService.addCryptographicPlaceholder(pdfVisualBytes);
   pdfVisualBytes = null;
-
-  const p12Buffer = getP12Buffer();
 
   let signedPdfBuffer;
   try {
-    const p12Signer = new P12Signer(p12Buffer, { passphrase: certPassword });
-    const signPdf = new SignPdf();
-    signedPdfBuffer = await signPdf.sign(pdfWithPlaceholder, p12Signer);
+    signedPdfBuffer = await signer.signPdf(pdfWithPlaceholder, certPassword);
     pdfWithPlaceholder = null;
   } catch (err) {
     pdfWithPlaceholder = null;
@@ -451,7 +227,8 @@ export async function signPdfDocument({
   assertPdfSigningDependencies({ versionRepository, fileStorage });
   const uploader = auditTrailUploader || new AuditTrailUploader(fileStorage);
   const memoryContext = { documentVersionId, ...logContext };
-  const certPassword = getPdfSigningCertPassword();
+  const signer = new PdfCryptographicSigner();
+  const certPassword = signer.getPdfSigningCertPassword();
   const logPrefix = "[pdfSigningCore]";
 
   const pdfStartMemory = logMemoryUsage("pdf.sign.start", {
@@ -467,13 +244,14 @@ export async function signPdfDocument({
   let pdfDoc = await loadPdfDocForSigning(fileStorage, version, memoryContext, pdfStartMemory);
 
   // 3. Prepare + draw visual signatures.
-  const signaturesToEmbedWithImages = await prepareSignaturesWithImages({ pdfDoc, signaturesToEmbed, logPrefix });
+  const manipulationService = new PdfManipulationService();
+  const signaturesToEmbedWithImages = await manipulationService.prepareSignaturesWithImages({ pdfDoc, signaturesToEmbed, logPrefix });
   logMemoryUsage(
     "pdf.sign.after-images",
     { ...memoryContext, embeddedSignatureCount: signaturesToEmbedWithImages.filter(Boolean).length },
     pdfStartMemory,
   );
-  drawVisualSignatures(pdfDoc, signaturesToEmbedWithImages);
+  manipulationService.drawVisualSignatures(pdfDoc, signaturesToEmbedWithImages);
 
   // 4. Build audit data + generate audit trail (pre-signing).
   const buildAuditData = buildAuditDataFactory({

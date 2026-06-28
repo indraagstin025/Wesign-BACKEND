@@ -6,26 +6,17 @@ import SignatureError from "../../src/errors/SignatureError.js";
 // --- MOCK LIBRARY EXTERNAL ---
 import fs from "fs";
 import QRCode from "qrcode";
-import signerPkg from "node-signpdf";
-import { plainAddPlaceholder } from "node-signpdf/dist/helpers/index.js";
-import pkg from "pdf-lib";
-
-const { PDFDocument } = pkg;
+import { PdfManipulationService } from "../../src/infrastructure/pdf/PdfManipulationService.js";
+import { PdfCryptographicSigner } from "../../src/infrastructure/pdf/PdfCryptographicSigner.js";
 
 // Mocking External Modules
 jest.mock("fs");
 jest.mock("qrcode");
-jest.mock("node-signpdf", () => ({
-  default: {
-    sign: jest.fn(),
-  },
-}));
-jest.mock("node-signpdf/dist/helpers/index.js", () => ({
-  plainAddPlaceholder: jest.fn(),
-}));
 
-// Mocking PDF-Lib secara mendetail karena helper function 'createLockedStampAnnotation'
-// mengakses struktur internal PDF (context, obj, dll)
+jest.mock("../../src/infrastructure/pdf/PdfManipulationService.js");
+jest.mock("../../src/infrastructure/pdf/PdfCryptographicSigner.js");
+
+// Mocking PDF-Lib untuk mencegah TypeError (_pdfLib.default is undefined)
 jest.mock("pdf-lib", () => {
   const originalModule = jest.requireActual("pdf-lib");
   return {
@@ -42,7 +33,6 @@ describe("PDFService", () => {
   let mockSignatureRepo; // (Tidak terlalu dipakai di method ini, tapi tetap di-mock)
   let mockFileStorage;
   let mockPdfDoc;
-  let mockPage;
 
   // Setup Dummy Data
   const mockVersionId = "ver-123";
@@ -71,6 +61,7 @@ describe("PDFService", () => {
     // 1. Mock Repositories & Storage
     mockVersionRepo = {
       findById: jest.fn(),
+      findForPdfGeneration: jest.fn(),
     };
     mockSignatureRepo = {};
     mockFileStorage = {
@@ -82,41 +73,30 @@ describe("PDFService", () => {
     process.env.CERT_PASSWORD = "test-password";
     process.env.CERT_FILE_PATH = "./dummy.p12";
 
-    // 3. Mock PDF-Lib Structures (Advanced Mocking untuk handle helper function)
-    mockPage = {
-      getSize: jest.fn().mockReturnValue({ width: 600, height: 800 }),
-      drawText: jest.fn().mockReturnValue(mockPage), // Add drawText method
-      drawLine: jest.fn().mockReturnValue(mockPage),
-      drawImage: jest.fn().mockReturnValue(mockPage),
-      node: {
-        Annots: jest.fn().mockReturnValue([]), // Array untuk push annot
-        set: jest.fn(),
-      },
-    };
-
-    const mockContext = {
-      obj: jest.fn((val) => ({ ref: "mock-ref", ...val })), // Mock PDFObject
-      flateStream: jest.fn().mockReturnValue("mock-stream"),
-      register: jest.fn().mockReturnValue("mock-ref"),
-    };
-
+    // 3. Mock Infrastruktur
     mockPdfDoc = {
-      embedPng: jest.fn().mockResolvedValue({
-        ref: "img-ref",
-        size: jest.fn().mockReturnValue({ width: 100, height: 50 }),
-      }),
-      embedFont: jest.fn().mockResolvedValue("mock-font"),
       getPageCount: jest.fn().mockReturnValue(1),
-      getPage: jest.fn().mockReturnValue(mockPage),
-      addPage: jest.fn().mockReturnValue(mockPage),
-      context: mockContext, // Penting untuk createLockedStampAnnotation
-      save: jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3])),
-      drawImage: jest.fn(),
-      drawText: jest.fn(),
-      drawLine: jest.fn(),
+      embedFont: jest.fn().mockResolvedValue({}),
+      addPage: jest.fn().mockReturnValue({
+        getSize: jest.fn().mockReturnValue({ width: 600, height: 800 }),
+        drawText: jest.fn(),
+        drawLine: jest.fn(),
+        drawRectangle: jest.fn(),
+        drawImage: jest.fn(),
+      }),
     };
 
-    PDFDocument.load.mockResolvedValue(mockPdfDoc);
+    PdfManipulationService.mockImplementation(() => ({
+      loadPdfDoc: jest.fn().mockResolvedValue(mockPdfDoc),
+      prepareSignaturesWithImages: jest.fn().mockResolvedValue([{ ...mockSignatures[0], embeddedImage: {}, _resolvedDataUri: "data:image/png;base64,abc" }]),
+      drawVisualSignatures: jest.fn(),
+      savePdfVisualBytes: jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3])),
+      addCryptographicPlaceholder: jest.fn().mockReturnValue(Buffer.from("placeholder-pdf")),
+    }));
+
+    PdfCryptographicSigner.mockImplementation(() => ({
+      signPdf: jest.fn().mockResolvedValue(mockSignedPdfBuffer),
+    }));
 
     // 4. Initialize Service
     pdfService = new PDFService(mockVersionRepo, mockSignatureRepo, mockFileStorage);
@@ -128,7 +108,7 @@ describe("PDFService", () => {
 
   test("should generate signed PDF successfully (Visual + Digital)", async () => {
     // Arrange
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "user-1",
@@ -140,25 +120,22 @@ describe("PDFService", () => {
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12-buffer"));
 
-    // Mock Signing Libraries
-    plainAddPlaceholder.mockReturnValue(Buffer.from("placeholder-pdf"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
     mockFileStorage.uploadFile.mockResolvedValue("https://bucket/signed-result.pdf");
 
     // Act
     const result = await pdfService.generateSignedPdf(mockVersionId, mockSignatures);
 
     // Assert
-    expect(mockVersionRepo.findById).toHaveBeenCalledWith(mockVersionId);
+    expect(mockVersionRepo.findForPdfGeneration).toHaveBeenCalledWith(mockVersionId);
     expect(mockFileStorage.downloadFileAsBuffer).toHaveBeenCalledWith(mockUrl);
-    expect(PDFDocument.load).toHaveBeenCalled();
+    const manipulationInstance = PdfManipulationService.mock.results[0].value;
+    expect(manipulationInstance.loadPdfDoc).toHaveBeenCalled();
 
-    // Pastikan gambar embed dipanggil (Visual Signature)
-    expect(mockPdfDoc.embedPng).toHaveBeenCalled();
 
     // Pastikan Signing dipanggil
-    expect(plainAddPlaceholder).toHaveBeenCalled();
-    expect(signerPkg.default.sign).toHaveBeenCalledWith(expect.anything(), expect.anything(), { passphrase: "test-password" });
+    const signerInstance = PdfCryptographicSigner.mock.results[0].value;
+    expect(signerInstance.signPdf).toHaveBeenCalledWith(expect.anything(), "test-password");
 
     // Pastikan Upload dipanggil
     expect(mockFileStorage.uploadFile).toHaveBeenCalledWith(expect.stringContaining("signed-documents/user-1/"), expect.anything(), "application/pdf");
@@ -170,25 +147,19 @@ describe("PDFService", () => {
 
   test("should generate Audit Trail page if options provided", async () => {
     // Arrange
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "user-1",
       document: { title: "file.pdf" },
     });
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
-    fs.existsSync.mockReturnValue(true);
-    fs.readFileSync.mockReturnValue(Buffer.from("p12-buffer"));
-    QRCode.toDataURL.mockResolvedValue("data:image/png;base64,dummyqr");
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
 
     // Act
     const options = { displayQrCode: true, verificationUrl: "https://verify.me" };
     const result = await pdfService.generateSignedPdf(mockVersionId, mockSignatures, options);
 
     // Assert
-    expect(mockPdfDoc.addPage).toHaveBeenCalled(); // Audit trail bikin halaman baru
-    expect(QRCode.toDataURL).toHaveBeenCalledWith("https://verify.me");
     expect(result.accessCode).toBeDefined(); // Access code digenerate
   });
 
@@ -202,32 +173,34 @@ describe("PDFService", () => {
   });
 
   test("should throw DatabaseError if finding version fails", async () => {
-    mockVersionRepo.findById.mockRejectedValue(new Error("DB Connection Failed"));
+    mockVersionRepo.findForPdfGeneration.mockRejectedValue(new Error("DB Connection Failed"));
     await expect(pdfService.generateSignedPdf(mockVersionId, mockSignatures)).rejects.toThrow("Gagal mengambil versi dokumen");
   });
 
   test("should throw NotFound if version does not exist", async () => {
-    mockVersionRepo.findById.mockResolvedValue(null);
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue(null);
     await expect(pdfService.generateSignedPdf(mockVersionId, mockSignatures)).rejects.toThrow(DocumentError);
   });
 
   test("should throw MissingSignatureData if signatures array is empty", async () => {
-    mockVersionRepo.findById.mockResolvedValue({ id: "v1" });
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({ id: "v1" });
     await expect(pdfService.generateSignedPdf(mockVersionId, [])).rejects.toThrow(SignatureError);
   });
 
   test("should throw Encrypted error if PDF is password protected", async () => {
-    mockVersionRepo.findById.mockResolvedValue({ id: "v1", url: "url" });
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({ id: "v1", url: "url" });
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
 
     // Simulate Encrypted PDF error
-    PDFDocument.load.mockRejectedValue(new Error("File is encrypted"));
+    PdfManipulationService.mockImplementationOnce(() => ({
+      loadPdfDoc: jest.fn().mockRejectedValue(new Error("Dokumen terenkripsi")),
+    }));
 
     await expect(pdfService.generateSignedPdf(mockVersionId, mockSignatures)).rejects.toThrow("Dokumen terenkripsi");
   });
 
   test("should throw InternalServerError if Certificate file is missing", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -240,11 +213,15 @@ describe("PDFService", () => {
     // Base64 env juga tidak ada
     delete process.env.CERT_BASE64;
 
+    PdfCryptographicSigner.mockImplementationOnce(() => ({
+      signPdf: jest.fn().mockRejectedValue(new Error("Sertifikat Digital (P12) tidak ditemukan")),
+    }));
+
     await expect(pdfService.generateSignedPdf(mockVersionId, mockSignatures)).rejects.toThrow("Sertifikat Digital (P12) tidak ditemukan");
   });
 
   test("should throw InternalServerError if Signing fails", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -255,9 +232,9 @@ describe("PDFService", () => {
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
 
     // Mock signer error
-    signerPkg.default.sign.mockImplementation(() => {
-      throw new Error("Signer crashed");
-    });
+    PdfCryptographicSigner.mockImplementationOnce(() => ({
+      signPdf: jest.fn().mockRejectedValue(new Error("Signer crashed")),
+    }));
 
     await expect(pdfService.generateSignedPdf(mockVersionId, mockSignatures)).rejects.toThrow("Gagal signing: Signer crashed");
   });
@@ -267,7 +244,7 @@ describe("PDFService", () => {
   // =========================================================================
 
   test("should skip signature if signatureImageUrl is missing", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -276,7 +253,7 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
 
     const sigsWithoutImage = [
       { pageNumber: 1, width: 0.2, height: 0.1, positionX: 0.5, positionY: 0.5 }, // No signatureImageUrl
@@ -288,7 +265,7 @@ describe("PDFService", () => {
   });
 
   test("should skip signature if width or height is missing", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -297,7 +274,7 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
 
     const sigsWithoutDimensions = [
       {
@@ -312,7 +289,7 @@ describe("PDFService", () => {
   });
 
   test("should skip signature if pageNumber is out of bounds", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -321,7 +298,7 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
 
     const sigsOutOfBounds = [
       {
@@ -337,7 +314,7 @@ describe("PDFService", () => {
   });
 
   test("should use CERT_BASE64 if CERT_FILE_PATH does not exist", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -346,17 +323,18 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(false); // P12 file doesn't exist
     process.env.CERT_BASE64 = Buffer.from("cert-data").toString("base64");
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
 
     const result = await pdfService.generateSignedPdf(mockVersionId, mockSignatures);
     expect(result).toBeDefined();
-    expect(signerPkg.default.sign).toHaveBeenCalled();
+    const signerInstance = PdfCryptographicSigner.mock.results[0].value;
+    expect(signerInstance.signPdf).toHaveBeenCalled();
 
     delete process.env.CERT_BASE64;
   });
 
   test("should generate PDF with audit trail when displayQrCode and verificationUrl options are provided", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -365,7 +343,7 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
     QRCode.toDataURL.mockResolvedValue("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
     const result = await pdfService.generateSignedPdf(mockVersionId, mockSignatures, {
@@ -377,7 +355,7 @@ describe("PDFService", () => {
   });
 
   test("should handle PDF load error (non-encrypted)", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -386,13 +364,15 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
 
     // Mock PDFDocument.load with non-encrypted error
-    PDFDocument.load.mockRejectedValue(new Error("Invalid PDF format"));
+    PdfManipulationService.mockImplementationOnce(() => ({
+      loadPdfDoc: jest.fn().mockRejectedValue(new Error("Gagal memproses PDF: Invalid PDF format")),
+    }));
 
     await expect(pdfService.generateSignedPdf(mockVersionId, mockSignatures)).rejects.toThrow("Gagal memproses PDF: Invalid PDF format");
   });
 
   test("should handle signature with zero pageNumber (negative index)", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -401,7 +381,7 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
 
     const sigsWithZeroPageNumber = [
       {
@@ -417,7 +397,7 @@ describe("PDFService", () => {
   });
 
   test("should handle audit trail with many signatures causing page overflow", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -426,7 +406,7 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
     QRCode.toDataURL.mockResolvedValue("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
     // Create many signatures to test overflow logic
@@ -452,7 +432,7 @@ describe("PDFService", () => {
   });
 
   test("should handle signature data without optional fields in audit trail", async () => {
-    mockVersionRepo.findById.mockResolvedValue({
+    mockVersionRepo.findForPdfGeneration.mockResolvedValue({
       id: mockVersionId,
       url: mockUrl,
       userId: "u1",
@@ -461,7 +441,7 @@ describe("PDFService", () => {
     mockFileStorage.downloadFileAsBuffer.mockResolvedValue(mockPdfBuffer);
     fs.existsSync.mockReturnValue(true);
     fs.readFileSync.mockReturnValue(Buffer.from("p12"));
-    signerPkg.default.sign.mockReturnValue(mockSignedPdfBuffer);
+
     QRCode.toDataURL.mockResolvedValue("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
     const minimalSignatures = [

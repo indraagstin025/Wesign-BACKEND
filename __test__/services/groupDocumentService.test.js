@@ -14,14 +14,14 @@ jest.mock("../../src/utils/pdfValidator.js", () => ({
   isPdfEncrypted: jest.fn().mockResolvedValue(false),
   isPdfImageOnly: jest.fn().mockResolvedValue(false),
 }));
-jest.mock("../../src/services/groupCacheService.js", () => ({
+jest.mock("../../src/application/group-management/GroupCacheHelper.js", () => ({
   invalidateGroupDocumentMutationCache: jest.fn().mockResolvedValue(undefined),
 }));
 
 import { GroupDocumentService } from "../../src/services/groupDocumentService.js";
 import CommonError from "../../src/errors/CommonError.js";
 import DocumentError from "../../src/errors/DocumentError.js";
-import { invalidateGroupDocumentMutationCache } from "../../src/services/groupCacheService.js";
+import { invalidateGroupDocumentMutationCache } from "../../src/application/group-management/GroupCacheHelper.js";
 
 describe("GroupDocumentService.updateGroupDocumentSigners", () => {
   let service;

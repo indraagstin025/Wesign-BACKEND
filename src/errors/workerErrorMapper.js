@@ -40,7 +40,7 @@ const PERMANENT_CODES_BY_BASE_ERROR = new Map([
 export function mapWorkerError(err) {
   const fallback = {
     errorCode: "UNKNOWN_ERROR",
-    errorMessage: err?.message || "Unknown worker error.",
+    errorMessage: "Terjadi kesalahan internal pada sistem saat memproses dokumen.",
     transient: false,
   };
 

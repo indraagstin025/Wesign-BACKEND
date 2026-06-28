@@ -79,7 +79,7 @@ describe("GroupController", () => {
       expect(mockGroupService.createGroup).toHaveBeenCalledWith("user-123", "Grup Test");
       expect(mockRes.status).toHaveBeenCalledWith(201);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Grup berhasil dibuat.",
         data: mockGroup,
       });
@@ -106,7 +106,8 @@ describe("GroupController", () => {
       expect(mockGroupService.getAllUserGroups).toHaveBeenCalledWith("user-123");
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
+        message: "Daftar grup berhasil diambil.",
         data: mockGroups,
       });
     });
@@ -117,7 +118,8 @@ describe("GroupController", () => {
       await runController(groupController.getAllUserGroups);
 
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
+        message: "Daftar grup berhasil diambil.",
         data: [],
       });
     });
@@ -131,10 +133,11 @@ describe("GroupController", () => {
 
       await runController(groupController.getGroupById);
 
-      expect(mockGroupService.getGroupById).toHaveBeenCalledWith(1, "user-123");
+      expect(mockGroupService.getGroupById).toHaveBeenCalledWith(1, "user-123", expect.any(Object));
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
+        message: "Detail grup berhasil diambil.",
         data: mockGroup,
       });
     });
@@ -165,7 +168,7 @@ describe("GroupController", () => {
       expect(mockGroupService.updateGroup).toHaveBeenCalledWith(1, "user-123", "Nama Baru");
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Nama grup berhasil diperbarui.",
         data: updatedGroup,
       });
@@ -196,8 +199,8 @@ describe("GroupController", () => {
       expect(mockGroupService.deleteGroup).toHaveBeenCalledWith(1, "user-123");
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Grup berhasil dihapus.",
+        success: true, status: "success",
+        message: "Grup telah berhasil dihapus.",
       });
     });
 
@@ -221,7 +224,7 @@ describe("GroupController", () => {
       expect(mockGroupService.createInvitation).toHaveBeenCalledWith(1, "user-123", "viewer");
       expect(mockRes.status).toHaveBeenCalledWith(201);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Link undangan berhasil dibuat.",
         data: {
           ...mockInvitation,
@@ -234,7 +237,7 @@ describe("GroupController", () => {
       mockReq.params.groupId = "1";
       mockReq.body = {};
 
-      await expect(runController(groupController.createInvitation)).rejects.toThrow(GroupError.BadRequest("Properti 'role' wajib diisi (cth: 'viewer' atau 'editor')."));
+      await expect(runController(groupController.createInvitation)).rejects.toThrow(GroupError.BadRequest("Properti 'role' wajib diisi dan harus salah satu dari: member, admin_group, viewer."));
     });
   });
 
@@ -249,7 +252,7 @@ describe("GroupController", () => {
       expect(mockGroupService.acceptInvitation).toHaveBeenCalledWith("valid-token", "user-123");
       expect(mockRes.status).toHaveBeenCalledWith(201);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Berhasil bergabung dengan grup.",
         data: mockMember,
       });
@@ -287,7 +290,7 @@ describe("GroupController", () => {
       expect(mockGroupService.removeMember).toHaveBeenCalledWith(1, "user-123", "member-456");
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Anggota berhasil dikeluarkan dari grup.",
       });
     });
@@ -301,173 +304,4 @@ describe("GroupController", () => {
     });
   });
 
-  describe("assignDocumentToGroup", () => {
-    it("Harus berhasil menambahkan dokumen ke grup", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.body = { documentId: "doc-123", signerUserIds: ["user-456"] };
-      const updatedDoc = { id: "doc-123", groupId: 1 };
-      mockGroupService.assignDocumentToGroup.mockResolvedValue(updatedDoc);
-
-      await runController(groupController.assignDocumentToGroup);
-
-      expect(mockGroupService.assignDocumentToGroup).toHaveBeenCalledWith("doc-123", 1, "user-123", ["user-456"]);
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen berhasil dimasukkan ke grup.",
-        data: updatedDoc,
-      });
-    });
-
-    it("Harus throw BadRequest jika documentId tidak disertakan", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.body = {};
-
-      await expect(runController(groupController.assignDocumentToGroup)).rejects.toThrow(GroupError.BadRequest("Properti 'documentId' wajib diisi."));
-    });
-  });
-
-  describe("unassignDocumentFromGroup", () => {
-    it("Harus berhasil melepaskan dokumen dari grup", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.params.documentId = "doc-123";
-      mockGroupService.unassignDocumentFromGroup.mockResolvedValue(true);
-
-      await runController(groupController.unassignDocumentFromGroup);
-
-      expect(mockGroupService.unassignDocumentFromGroup).toHaveBeenCalledWith(1, "doc-123", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen berhasil dilepaskan dari grup.",
-      });
-    });
-  });
-
-  describe("uploadGroupDocument", () => {
-    it("Harus berhasil upload dokumen grup", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.file = { buffer: Buffer.from("pdf"), originalname: "test.pdf" };
-      mockReq.body = { title: "Dokumen Test", signerUserIds: JSON.stringify(["user-456", "user-789"]) };
-      const newDoc = { id: "doc-123", title: "Dokumen Test" };
-      mockGroupService.uploadGroupDocument.mockResolvedValue(newDoc);
-
-      await runController(groupController.uploadGroupDocument);
-
-      expect(mockGroupService.uploadGroupDocument).toHaveBeenCalledWith("user-123", 1, mockReq.file, "Dokumen Test", ["user-456", "user-789"]);
-      expect(mockRes.status).toHaveBeenCalledWith(201);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen grup berhasil dibuat dan permintaan tanda tangan telah dikirim.",
-        data: newDoc,
-      });
-    });
-
-    it("Harus throw BadRequest jika file tidak ada", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.file = null;
-      mockReq.body = { title: "Test", signerUserIds: ["user-456"] };
-
-      await expect(runController(groupController.uploadGroupDocument)).rejects.toThrow(GroupError.BadRequest("File dokumen wajib diunggah."));
-    });
-
-    it("Harus throw BadRequest jika signerUserIds kosong", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.file = { buffer: Buffer.from("pdf") };
-      mockReq.body = { title: "Test", signerUserIds: "[]" };
-
-      await expect(runController(groupController.uploadGroupDocument)).rejects.toThrow(GroupError.BadRequest("Minimal harus ada 1 anggota yang dipilih untuk tanda tangan."));
-    });
-
-    it("Harus throw BadRequest jika signerUserIds format tidak valid", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.file = { buffer: Buffer.from("pdf") };
-      mockReq.body = { title: "Test", signerUserIds: "invalid-json" };
-
-      await expect(runController(groupController.uploadGroupDocument)).rejects.toThrow(GroupError.BadRequest("Format signerUserIds tidak valid (harus JSON Array)."));
-    });
-
-    it("Harus handle signerUserIds sebagai array langsung", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.file = { buffer: Buffer.from("pdf") };
-      mockReq.body = { title: "Test", signerUserIds: ["user-456"] };
-      mockGroupService.uploadGroupDocument.mockResolvedValue({ id: "doc-123" });
-
-      await runController(groupController.uploadGroupDocument);
-
-      expect(mockGroupService.uploadGroupDocument).toHaveBeenCalledWith("user-123", 1, mockReq.file, "Test", ["user-456"]);
-    });
-  });
-
-  describe("updateDocumentSigners", () => {
-    it("Harus berhasil update daftar penanda tangan", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.params.documentId = "doc-123";
-      mockReq.body = { signerUserIds: ["user-456", "user-789"] };
-      const updatedDoc = { id: "doc-123", signers: [] };
-      mockGroupService.updateGroupDocumentSigners.mockResolvedValue(updatedDoc);
-
-      await runController(groupController.updateDocumentSigners);
-
-      expect(mockGroupService.updateGroupDocumentSigners).toHaveBeenCalledWith(1, "doc-123", "user-123", ["user-456", "user-789"]);
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Daftar penanda tangan diperbarui.",
-        data: updatedDoc,
-      });
-    });
-  });
-
-  describe("deleteGroupDocument", () => {
-    it("Harus berhasil menghapus dokumen grup", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.params.documentId = "doc-123";
-      mockGroupService.deleteGroupDocument.mockResolvedValue(true);
-
-      await runController(groupController.deleteGroupDocument);
-
-      expect(mockGroupService.deleteGroupDocument).toHaveBeenCalledWith(1, "doc-123", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen berhasil dihapus permanen.",
-      });
-    });
-  });
-
-  describe("finalizeDocument", () => {
-    it("Harus berhasil finalisasi dokumen", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.params.documentId = "doc-123";
-      const result = {
-        url: "https://storage.example.com/signed.pdf",
-        accessCode: "123456",
-        document: { id: "doc-123", status: "completed" },
-      };
-      mockGroupService.finalizeGroupDocument.mockResolvedValue(result);
-
-      await runController(groupController.finalizeDocument);
-
-      expect(mockGroupService.finalizeGroupDocument).toHaveBeenCalledWith(1, "doc-123", "user-123");
-      expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen berhasil difinalisasi.",
-        data: {
-          url: result.url,
-          accessCode: result.accessCode,
-          document: result.document,
-        },
-      });
-    });
-
-    it("Harus throw error jika belum semua tanda tangan", async () => {
-      mockReq.params.groupId = "1";
-      mockReq.params.documentId = "doc-123";
-      mockGroupService.finalizeGroupDocument.mockRejectedValue(GroupError.BadRequest("Masih ada anggota yang belum tanda tangan."));
-
-      await expect(runController(groupController.finalizeDocument)).rejects.toThrow(GroupError);
-    });
-  });
 });

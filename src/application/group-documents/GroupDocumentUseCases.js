@@ -11,7 +11,7 @@ import { GroupDocumentLifecycleUseCases } from "./GroupDocumentLifecycleUseCases
 import { GroupDocumentSignerUseCases } from "./GroupDocumentSignerUseCases.js";
 import { GroupDocumentFinalizationUseCases } from "./GroupDocumentFinalizationUseCases.js";
 import { GroupDocumentSignatureUseCases } from "./GroupDocumentSignatureUseCases.js";
-import { invalidateGroupDocumentMutationCache } from "../../services/groupCacheService.js";
+import { invalidateGroupDocumentMutationCache } from "../group-management/GroupCacheHelper.js";
 import logger from "../../utils/logger.js";
 
 /**

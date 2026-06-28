@@ -231,7 +231,7 @@ export class SigningJobProcessor {
     const reachedMax = attempt >= (job.maxAttempts || 3);
 
     logger.error(
-      `[SigningJobProcessor] job error jobId=${job.id} type=${job.type} code=${mapped.errorCode} transient=${mapped.transient} attempt=${attempt}/${job.maxAttempts}`,
+      `[SigningJobProcessor] job error jobId=${job.id} type=${job.type} code=${mapped.errorCode} transient=${mapped.transient} attempt=${attempt}/${job.maxAttempts} raw_error="${err?.message || err}"`,
     );
 
     if (mapped.transient && !reachedMax) {
@@ -307,7 +307,7 @@ export class SigningJobProcessor {
     const reachedMax = attempt >= (job.maxAttempts || 3);
 
     logger.error(
-      `[SigningJobProcessor] outcome handler gagal jobId=${job.id} type=${job.type} code=${mapped.errorCode} transient=${mapped.transient} attempt=${attempt}/${job.maxAttempts}`,
+      `[SigningJobProcessor] outcome handler gagal jobId=${job.id} type=${job.type} code=${mapped.errorCode} transient=${mapped.transient} attempt=${attempt}/${job.maxAttempts} raw_error="${err?.message || err}"`,
     );
 
     if (mapped.transient && !reachedMax) {

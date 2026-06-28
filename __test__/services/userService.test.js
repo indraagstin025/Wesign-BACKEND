@@ -20,6 +20,7 @@ describe("UserService", () => {
       setProfilePictureActive: jest.fn(),
       findAllProfilePictures: jest.fn(),
       deleteProfilePicture: jest.fn(),
+      deletePictureInTransaction: jest.fn(),
       getUserUsageStats: jest.fn(),
     };
 
@@ -55,74 +56,6 @@ describe("UserService", () => {
       expect(service).toBeInstanceOf(UserService);
     });
   });
-
-  // ==========================================================================
-  // IS USER PREMIUM
-  // ==========================================================================
-  describe("isUserPremium", () => {
-    it("Harus return false jika user tidak ditemukan", async () => {
-      mockUserRepository.findById.mockResolvedValue(null);
-
-      const result = await userService.isUserPremium("user-123");
-
-      expect(result).toBe(false);
-    });
-
-    it("Harus return false jika userStatus bukan PREMIUM", async () => {
-      mockUserRepository.findById.mockResolvedValue({
-        id: "user-123",
-        userStatus: "FREE",
-        premiumUntil: null,
-      });
-
-      const result = await userService.isUserPremium("user-123");
-
-      expect(result).toBe(false);
-    });
-
-    it("Harus return false jika premiumUntil tidak ada", async () => {
-      mockUserRepository.findById.mockResolvedValue({
-        id: "user-123",
-        userStatus: "PREMIUM",
-        premiumUntil: null,
-      });
-
-      const result = await userService.isUserPremium("user-123");
-
-      expect(result).toBe(false);
-    });
-
-    it("Harus return false jika premium sudah expired", async () => {
-      const expiredDate = new Date();
-      expiredDate.setDate(expiredDate.getDate() - 1); // Kemarin
-
-      mockUserRepository.findById.mockResolvedValue({
-        id: "user-123",
-        userStatus: "PREMIUM",
-        premiumUntil: expiredDate.toISOString(),
-      });
-
-      const result = await userService.isUserPremium("user-123");
-
-      expect(result).toBe(false);
-    });
-
-    it("Harus return true jika PREMIUM dan belum expired", async () => {
-      const futureDate = new Date();
-      futureDate.setDate(futureDate.getDate() + 30); // 30 hari lagi
-
-      mockUserRepository.findById.mockResolvedValue({
-        id: "user-123",
-        userStatus: "PREMIUM",
-        premiumUntil: futureDate.toISOString(),
-      });
-
-      const result = await userService.isUserPremium("user-123");
-
-      expect(result).toBe(true);
-    });
-  });
-
   // ==========================================================================
   // GET MY PROFILE
   // ==========================================================================
@@ -389,7 +322,7 @@ describe("UserService", () => {
       const result = await userService.deleteUserProfilePicture("user-123", "pic-inactive");
 
       expect(mockFileStorage.deleteFile).toHaveBeenCalledWith("avatars/old-photo.jpg");
-      expect(mockUserRepository.deleteProfilePicture).toHaveBeenCalledWith("user-123", "pic-inactive");
+      expect(mockUserRepository.deletePictureInTransaction).toHaveBeenCalledWith("user-123", "pic-inactive", false);
       expect(result).toHaveProperty("user");
       expect(result).toHaveProperty("profilePictures");
     });
@@ -442,39 +375,9 @@ describe("UserService", () => {
       const result = await userService.getUserQuota("user-123");
 
       expect(result.userStatus).toBe("FREE");
-      expect(result.isPremiumActive).toBe(false);
-      expect(result.limits.maxFileSize).toBe(10 * 1024 * 1024); // 10MB
-      expect(result.limits.maxFileSizeLabel).toBe("10 MB");
-      expect(result.limits.maxOwnedGroups).toBe(1);
       expect(result.usage.ownedGroups).toBe(1);
     });
 
-    it("Harus mengembalikan quota untuk user PREMIUM aktif", async () => {
-      const futureDate = new Date();
-      futureDate.setDate(futureDate.getDate() + 30);
-
-      const mockUser = {
-        id: "user-456",
-        userStatus: "PREMIUM",
-        premiumUntil: futureDate.toISOString(),
-      };
-      const mockUsage = {
-        ownedGroupsCount: 5,
-        personalDocsCount: 50,
-      };
-
-      mockUserRepository.findById.mockResolvedValue(mockUser);
-      mockUserRepository.getUserUsageStats.mockResolvedValue(mockUsage);
-
-      const result = await userService.getUserQuota("user-456");
-
-      expect(result.userStatus).toBe("PREMIUM");
-      expect(result.isPremiumActive).toBe(true);
-      expect(result.limits.maxFileSize).toBe(50 * 1024 * 1024); // 50MB
-      expect(result.limits.maxFileSizeLabel).toBe("50 MB");
-      expect(result.limits.maxOwnedGroups).toBe(10);
-      expect(result.limits.maxMembersPerGroup).toBe(999);
-    });
 
     it("Harus menghitung quotaPercentages dengan benar", async () => {
       const mockUser = { id: "user-123", userStatus: "FREE", premiumUntil: null };
@@ -485,8 +388,8 @@ describe("UserService", () => {
 
       const result = await userService.getUserQuota("user-123");
 
-      // FREE tier: maxOwnedGroups = 1, usage = 1 -> 100%
-      expect(result.quotaPercentages.ownedGroups).toBe(100);
+      // maxOwnedGroups = 10 (USER_QUOTAS), usage = 1 -> 10%
+      expect(result.quotaPercentages.ownedGroups).toBe(10);
     });
 
     it("Harus menangani usage stats yang kosong/null", async () => {

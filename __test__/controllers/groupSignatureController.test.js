@@ -64,11 +64,7 @@ describe("GroupSignatureController", () => {
 
       await controller.signDocument(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "documentId wajib diisi.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "documentId wajib diisi." }));
     });
 
     it("Harus return 400 jika signatureImageUrl tidak ada", async () => {
@@ -77,11 +73,7 @@ describe("GroupSignatureController", () => {
 
       await controller.signDocument(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Data gambar tanda tangan wajib diisi.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "Data gambar tanda tangan wajib diisi." }));
     });
 
     it("Harus berhasil sign document dan return 200", async () => {
@@ -128,7 +120,7 @@ describe("GroupSignatureController", () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Tanda tangan berhasil disimpan",
         data: {
           isComplete: false,
@@ -154,7 +146,7 @@ describe("GroupSignatureController", () => {
 
       await controller.signDocument(mockReq, mockRes, mockNext);
 
-      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith("user-123", "doc-from-body", expect.anything(), expect.anything(), mockReq);
+      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith("user-123", "doc-from-body", expect.anything(), expect.anything(), expect.anything());
     });
 
     it("Harus propagate error ke asyncHandler jika service gagal", async () => {
@@ -237,11 +229,7 @@ describe("GroupSignatureController", () => {
 
       await controller.saveDraft(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Document ID wajib ada.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "Document ID wajib ada." }));
     });
 
     it("Harus berhasil save draft dan return 201", async () => {
@@ -291,7 +279,7 @@ describe("GroupSignatureController", () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(201);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Draft tanda tangan tersimpan.",
         data: mockResult,
       });
@@ -322,11 +310,7 @@ describe("GroupSignatureController", () => {
 
       await controller.updateDraftPosition(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Signature ID wajib ada.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "Signature ID wajib ada." }));
     });
 
     it("Harus berhasil update position dan return 200", async () => {
@@ -352,7 +336,7 @@ describe("GroupSignatureController", () => {
 
       await controller.updateDraftPosition(mockReq, mockRes, mockNext);
 
-      expect(mockGroupSignatureService.updateDraftPosition).toHaveBeenCalledWith("sig-123", {
+      expect(mockGroupSignatureService.updateDraftPosition).toHaveBeenCalledWith("user-123", "sig-123", {
         positionX: 150,
         positionY: 250,
         width: 200,
@@ -362,7 +346,7 @@ describe("GroupSignatureController", () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Posisi tanda tangan diperbarui.",
         data: mockResult,
       });
@@ -378,8 +362,8 @@ describe("GroupSignatureController", () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Posisi diupdate (atau data tidak ditemukan).",
+        success: true, status: "success",
+        message: "Posisi tanda tangan diperbarui.",
       });
     });
 
@@ -397,7 +381,7 @@ describe("GroupSignatureController", () => {
 
       await controller.updateDraftPosition(mockReq, mockRes, mockNext);
 
-      expect(mockGroupSignatureService.updateDraftPosition).toHaveBeenCalledWith("sig-123", {
+      expect(mockGroupSignatureService.updateDraftPosition).toHaveBeenCalledWith("user-123", "sig-123", {
         positionX: 100,
         positionY: 200,
         width: undefined,
@@ -430,11 +414,7 @@ describe("GroupSignatureController", () => {
 
       await controller.deleteDraft(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Signature ID wajib ada.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "Signature ID wajib ada." }));
     });
 
     it("Harus berhasil delete draft dan return 200", async () => {
@@ -444,11 +424,11 @@ describe("GroupSignatureController", () => {
 
       await controller.deleteDraft(mockReq, mockRes, mockNext);
 
-      expect(mockGroupSignatureService.deleteDraft).toHaveBeenCalledWith("sig-123");
+      expect(mockGroupSignatureService.deleteDraft).toHaveBeenCalledWith("user-123", "sig-123");
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
+        success: true, status: "success",
         message: "Draft tanda tangan dihapus.",
       });
     });
@@ -476,11 +456,7 @@ describe("GroupSignatureController", () => {
 
       await controller.finalizeGroupDocument(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Group ID dan Document ID wajib ada.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "Group ID dan Document ID wajib ada." }));
     });
 
     it("Harus return 400 jika documentId tidak ada", async () => {
@@ -488,11 +464,7 @@ describe("GroupSignatureController", () => {
 
       await controller.finalizeGroupDocument(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Group ID dan Document ID wajib ada.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "Group ID dan Document ID wajib ada." }));
     });
 
     it("Harus return 400 jika keduanya tidak ada", async () => {
@@ -500,30 +472,26 @@ describe("GroupSignatureController", () => {
 
       await controller.finalizeGroupDocument(mockReq, mockRes, mockNext);
 
-      expect(mockRes.status).toHaveBeenCalledWith(400);
-      expect(mockRes.json).toHaveBeenCalledWith({
-        status: "fail",
-        message: "Group ID dan Document ID wajib ada.",
-      });
+      expect(mockNext).toHaveBeenCalledWith(expect.objectContaining({ message: "Group ID dan Document ID wajib ada." }));
     });
 
     it("Harus berhasil finalize dan return 200", async () => {
-      mockReq.body = { groupId: "group-123", documentId: "doc-123" };
+      mockReq.body = { groupId: 123, documentId: "doc-123" };
 
       mockGroupService.finalizeGroupDocument.mockResolvedValue({
-        message: "Dokumen grup berhasil difinalisasi.",
+        message: "Dokumen berhasil difinalisasi.",
         url: "https://storage/signed-doc.pdf",
         accessCode: "ABC123",
       });
 
       await controller.finalizeGroupDocument(mockReq, mockRes, mockNext);
 
-      expect(mockGroupService.finalizeGroupDocument).toHaveBeenCalledWith("group-123", "doc-123", "user-123");
+      expect(mockGroupService.finalizeGroupDocument).toHaveBeenCalledWith(123, "doc-123", "user-123", expect.any(Object));
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
-        status: "success",
-        message: "Dokumen grup berhasil difinalisasi.",
+        success: true, status: "success",
+        message: "Dokumen berhasil difinalisasi.",
         data: {
           url: "https://storage/signed-doc.pdf",
           accessCode: "ABC123",
@@ -532,7 +500,7 @@ describe("GroupSignatureController", () => {
     });
 
     it("Harus propagate error ke asyncHandler jika service gagal", async () => {
-      mockReq.body = { groupId: "group-123", documentId: "doc-123" };
+      mockReq.body = { groupId: 123, documentId: "doc-123" };
 
       const serviceError = new Error("Finalize Failed");
       mockGroupService.finalizeGroupDocument.mockRejectedValue(serviceError);
@@ -568,7 +536,7 @@ describe("GroupSignatureController", () => {
 
       await controller.signDocument(mockReq, mockRes, mockNext);
 
-      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ ipAddress: "203.0.113.195" }), expect.anything());
+      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith("user-123", "doc-123", expect.anything(), expect.objectContaining({ ipAddress: "203.0.113.195" }), expect.anything());
     });
 
     it("Harus gunakan req.ip jika x-forwarded-for tidak ada", async () => {
@@ -577,17 +545,18 @@ describe("GroupSignatureController", () => {
 
       await controller.signDocument(mockReq, mockRes, mockNext);
 
-      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ ipAddress: "10.0.0.5" }), expect.anything());
+      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith("user-123", "doc-123", expect.anything(), expect.objectContaining({ ipAddress: "10.0.0.5" }), expect.anything());
     });
 
     it("Harus gunakan connection.remoteAddress sebagai fallback terakhir", async () => {
+      mockReq.body = { signatureImageUrl: "data:image/png;base64,..." };
       mockReq.headers = { "user-agent": "Test" };
       mockReq.ip = undefined;
       mockReq.connection = { remoteAddress: "192.168.0.100" };
 
       await controller.signDocument(mockReq, mockRes, mockNext);
 
-      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ ipAddress: "192.168.0.100" }), expect.anything());
+      expect(mockGroupSignatureService.signDocument).toHaveBeenCalledWith("user-123", "doc-123", expect.anything(), expect.objectContaining({ ipAddress: "192.168.0.100" }), expect.anything());
     });
   });
 });
