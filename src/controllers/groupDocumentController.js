@@ -93,6 +93,62 @@ export const createGroupDocumentController = (groupDocumentService, io) => {
     }),
 
     /**
+     * Mendapatkan presigned upload URL untuk direct upload dokumen grup ke Backblaze B2.
+     */
+    getPresignedUrl: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const { fileName, contentType } = req.body;
+
+      if (!fileName || typeof fileName !== "string") {
+        throw GroupError.BadRequest("Nama file ('fileName') wajib diisi.");
+      }
+
+      const result = await groupDocumentService.getGroupDocumentPresignedUrl(
+        userId,
+        groupId,
+        fileName,
+        contentType
+      );
+
+      return sendSuccess(res, "Presigned upload URL berhasil dibuat.", result, 200);
+    }),
+
+    /**
+     * Konfirmasi direct upload dokumen grup ke Backblaze B2.
+     */
+    confirmDirectUpload: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
+      const userId = req.user?.id;
+      const { filePath, title, signerUserIds, hash } = req.body;
+
+      const trimmedTitle = typeof title === "string" ? title.trim() : "";
+      if (!trimmedTitle) {
+        throw GroupError.BadRequest("Judul dokumen wajib diisi.");
+      }
+      if (trimmedTitle.length > MAX_TITLE_LENGTH) {
+        throw GroupError.BadRequest(`Judul dokumen maksimal ${MAX_TITLE_LENGTH} karakter.`);
+      }
+
+      const parsedSigners = Array.isArray(signerUserIds)
+        ? signerUserIds
+        : (signerUserIds ? safeJsonParse(signerUserIds, "signerUserIds") : []);
+
+      const newDoc = await groupDocumentService.confirmGroupDocumentDirectUpload(
+        userId,
+        groupId,
+        {
+          filePath,
+          title: trimmedTitle,
+          signerUserIds: parsedSigners,
+          hash,
+        }
+      );
+
+      return sendSuccess(res, "Dokumen grup berhasil diverifikasi dan disimpan.", newDoc, 201);
+    }),
+
+    /**
      * Memasukkan dokumen pribadi ke dalam grup.
      */
     assignDocumentToGroup: asyncHandler(async (req, res) => {
