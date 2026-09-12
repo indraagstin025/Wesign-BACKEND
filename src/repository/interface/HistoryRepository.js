@@ -1,1 +1,21 @@
-/** * @description Interface abstrak untuk history Repository */export class HistoryRepository {    constructor() {        if (this.constructor === HistoryRepository) {            throw new Error("Class abstrak tidak bisa di-instansiasi secara langsung.");        }    }    /**     * @description Mengambil riwayat tanda tanagn personal user.     * @param {string} userId     */    async findPersonalSignatures(userId) {        throw new Error(" Metode 'findPersonalSignatures' harus diimplementasi.");    }    /**     * @description Mengambil riwayat tanda tangan group user.     * @param {string} userId     */    async findGroupSignatures(userId) {        throw new Error("Metode 'findGroupSignatures' harus diimplementasikan");    }    /**     * @description Mengambil riwayat tanda tangan package user.     * @param {string} userId     */    async findPackageSignatures(userId) {        throw new Error("Metode 'findPackageSignatures' harus diimplementasikan");    }}
+/* eslint-disable no-unused-vars */
+/**
+ * @description Abstraksi untuk operasi data HistoryRepository.
+ * Otomatis di-generate untuk sinkronisasi dengan implementasi Prisma.
+ */
+class HistoryRepository {
+  async findPersonalSignatures(userId) {
+    throw new Error("Metode findPersonalSignatures belum diimplementasikan.");
+  }
+
+  async findGroupSignatures(userId) {
+    throw new Error("Metode findGroupSignatures belum diimplementasikan.");
+  }
+
+  async findPackageSignatures(userId) {
+    throw new Error("Metode findPackageSignatures belum diimplementasikan.");
+  }
+
+}
+
+export default HistoryRepository;
