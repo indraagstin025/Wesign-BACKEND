@@ -61,6 +61,7 @@ class GroupError extends BaseError {
    * @description Error ketika file yang sama persis sudah ada di grup.
    * @param {string} message - Pesan spesifik.
    */
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static DuplicateFile(message = "File ini sudah ada di grup ini.") {
     return new GroupError("DUPLICATE_FILE", 400, message);
   }
@@ -69,6 +70,7 @@ class GroupError extends BaseError {
    * @description Error ketika judul dokumen sudah digunakan di grup.
    * @param {string} message - Pesan spesifik.
    */
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static DuplicateTitle(message = "Judul dokumen sudah digunakan di grup ini.") {
     return new GroupError("DUPLICATE_TITLE", 400, message);
   }
