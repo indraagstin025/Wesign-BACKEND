@@ -1,7 +1,9 @@
+import GroupDocumentSignerRepository from "../interface/GroupDocumentSignerRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
-export class PrismaGroupDocumentSignerRepository {
+export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepository {
   constructor(prisma) {
+    super();
     if (!prisma) throw CommonError.InternalServerError("Prisma Client required.");
     this.prisma = prisma;
   }
