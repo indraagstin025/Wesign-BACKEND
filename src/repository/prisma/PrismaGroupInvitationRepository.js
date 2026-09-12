@@ -1,4 +1,4 @@
-import { GroupInvitationRepository } from "../interface/GroupInvitationRepository.js";
+import GroupInvitationRepository from "../interface/GroupInvitationRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
 /**
