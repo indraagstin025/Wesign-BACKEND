@@ -1,54 +1,37 @@
+/* eslint-disable no-unused-vars */
 /**
- * @description Abstraksi untuk operasi autentikasi pengguna.
- * Implementasi bisa menggunakan Supabase, Firebase, dsb.
+ * @description Abstraksi untuk operasi data AuthRepository.
+ * Otomatis di-generate untuk sinkronisasi dengan implementasi Prisma.
  */
 class AuthRepository {
-  /**
-   * Mendaftarkan pengguna baru.
-   * @abstract
-   * @param {string} email - Email pengguna.
-   * @param {string} password - Password pengguna.
-   * @param {object} [additionalData] - Data tambahan seperti nama atau profil.
-   * @returns {Promise<object>} Data pengguna yang berhasil terdaftar.
-   * @throws {Error} Jika metode belum diimplementasikan.
-   */
   async registerUser(email, password, additionalData) {
     throw new Error("Metode registerUser belum diimplementasikan.");
   }
 
-  /**
-   * Melakukan login pengguna.
-   * @abstract
-   * @param {string} email - Email pengguna.
-   * @param {string} password - Password pengguna.
-   * @returns {Promise<object>} Token autentikasi atau sesi pengguna.
-   * @throws {Error} Jika metode belum diimplementasikan.
-   */
-  async loginUser(email, password) {
+  async loginUser(email, password, fingerprint = {}) {
     throw new Error("Metode loginUser belum diimplementasikan.");
   }
 
-  /**
-   * Menukarkan refresh token lama dengan pasangan token baru (Access & Refresh).
-   * @abstract
-   * @param {string} token - Refresh token lama.
-   * @param {object} fingerprint - Objek sidik jari perangkat {ip, userAgent}.
-   * @returns {Promise<object>} Pasangan token baru dan data pengguna.
-   */
-  async refreshToken(token, fingerprint) {
+  async refreshToken(oldToken, fingerprint = {}) {
     throw new Error("Metode refreshToken belum diimplementasikan.");
   }
 
-  /**
-   * Melakukan logout pengguna.
-   * @abstract
-   * @param {string} userId - ID Pengguna.
-   * @param {string} [refreshToken] - Token refresh yang ingin dicabut.
-   * @returns {Promise<void>} Konfirmasi logout berhasil.
-   */
-  async logoutUser(userId, refreshToken) {
+  async logoutUser(userId, token) {
     throw new Error("Metode logoutUser belum diimplementasikan.");
   }
+
+  async forgotPassword(email) {
+    throw new Error("Metode forgotPassword belum diimplementasikan.");
+  }
+
+  async resetPassword(token, newPassword) {
+    throw new Error("Metode resetPassword belum diimplementasikan.");
+  }
+
+  async handleOAuthCallback(accessToken, refreshToken) {
+    throw new Error("Metode handleOAuthCallback belum diimplementasikan.");
+  }
+
 }
 
 export default AuthRepository;
