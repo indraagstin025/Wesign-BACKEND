@@ -127,7 +127,7 @@ export class DocumentSignatureUseCases {
 
     const document = documentVersion.document;
     if (!document || String(document.userId) !== String(userId)) {
-      throw CommonError.Forbidden("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
+      throw SignatureError.Unauthorized("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
     }
 
     return { user, documentVersion, document };
