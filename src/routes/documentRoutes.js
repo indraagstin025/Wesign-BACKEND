@@ -14,10 +14,24 @@ export default (documentController) => {
 
   /**
    * @route   POST /api/documents
-   * @desc    Membuat dokumen baru dengan mengunggah file.
+   * @desc    Membuat dokumen baru dengan mengunggah file (Legacy Multer fallback).
    * @access  Private
    */
   router.post("/", authMiddleware, documentUploadRateLimiter, uploadPersonalDocument.single("documentFile"), documentController.createDocument);
+
+  /**
+   * @route   POST /api/documents/presigned-url
+   * @desc    Mendapatkan Presigned PUT URL untuk upload langsung ke Backblaze B2.
+   * @access  Private
+   */
+  router.post("/presigned-url", authMiddleware, documentUploadRateLimiter, documentController.getPresignedUploadUrl);
+
+  /**
+   * @route   POST /api/documents/confirm
+   * @desc    Konfirmasi bahwa file telah berhasil diupload ke Backblaze B2 dan simpan ke database.
+   * @access  Private
+   */
+  router.post("/confirm", authMiddleware, documentUploadRateLimiter, documentController.confirmDirectUpload);
 
   /**
    * @route   GET /api/documents
