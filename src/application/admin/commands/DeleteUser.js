@@ -1,5 +1,6 @@
 import { invalidateAuthUserCache } from "../../../middleware/authMiddleware.js";
 import { invalidateUserCache } from "../../../services/userService.js";
+import AdminError from "../../../errors/AdminError.js";
 
 export default class DeleteUser {
   constructor(adminRepository, auditService) {
@@ -8,6 +9,9 @@ export default class DeleteUser {
   }
 
   async execute(targetUserId, adminId, req) {
+    if (targetUserId === adminId) {
+      throw AdminError.SelfActionNotAllowed("Tidak dapat menghapus akun Anda sendiri.");
+    }
     const result = await this.adminRepository.deleteUserById(targetUserId);
     await Promise.all([
       invalidateAuthUserCache(targetUserId),
