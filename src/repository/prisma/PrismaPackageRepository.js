@@ -1,4 +1,4 @@
-import { PackageRepository } from "../interface/PackageRepository.js";
+import PackageRepository from "../interface/PackageRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
 export class PrismaPackageRepository extends PackageRepository {
