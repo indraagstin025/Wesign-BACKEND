@@ -1,3 +1,4 @@
+import GroupDocumentWorkflowRepository from "../interface/GroupDocumentWorkflowRepository.js";
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import { DocumentScope, scopeToVersionData, scopeToWhere } from "../../domain/DocumentScope.js";
@@ -16,8 +17,9 @@ const TRANSACTION_OPTIONS = {
   timeout: readPositiveIntEnv("GROUP_DOCUMENT_WORKFLOW_TRANSACTION_TIMEOUT_MS", DEFAULT_TRANSACTION_TIMEOUT_MS),
 };
 
-export class PrismaGroupDocumentWorkflowRepository {
+export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflowRepository {
   constructor(prisma) {
+    super();
     if (!prisma) {
       throw CommonError.InternalServerError("Prisma Client required.");
     }
