@@ -1,11 +1,13 @@
+import SignatureAssetRepository from "../interface/SignatureAssetRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
 /**
  * @class PrismaSignatureAssetRepository
  * @description Repository untuk CRUD SignatureAsset (saved signatures/paraf/stamp/text).
  */
-export class PrismaSignatureAssetRepository {
+export class PrismaSignatureAssetRepository extends SignatureAssetRepository {
   constructor(prisma) {
+    super();
     if (!prisma) throw CommonError.InternalServerError("PrismaClient harus disediakan.");
     this.prisma = prisma;
   }
