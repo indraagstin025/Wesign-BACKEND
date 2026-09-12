@@ -1,3 +1,4 @@
+// TODO: Keseluruhan error class ini belum diimplementasikan / belum digunakan.
 import BaseError from "./BaseError.js";
 
 /**
