@@ -148,6 +148,27 @@ export default (groupController, groupDocumentController) => {
         groupDocumentController.uploadGroupDocument
     );
 
+    router.post(
+        "/:groupId/documents/presigned-url",
+        [
+            param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
+            body("fileName").trim().notEmpty().withMessage("Nama file ('fileName') wajib diisi."),
+        ],
+        validate,
+        groupDocumentController.getPresignedUrl
+    );
+
+    router.post(
+        "/:groupId/documents/confirm",
+        [
+            param("groupId").isInt({ min: 1 }).withMessage("ID Grup harus berupa angka."),
+            body("filePath").trim().notEmpty().withMessage("Field 'filePath' wajib diisi."),
+            body("title").trim().notEmpty().withMessage("Judul dokumen ('title') wajib diisi."),
+        ],
+        validate,
+        groupDocumentController.confirmDirectUpload
+    );
+
     router.put(
         "/:groupId/documents",
         [
