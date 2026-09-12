@@ -2,6 +2,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  HeadObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import path from "path";
@@ -104,6 +105,80 @@ class BackblazeFileStorage {
     } catch (err) {
       throw CommonError.InternalServerError(
         `Gagal generate signed URL Backblaze: ${err.message}`
+      );
+    }
+  }
+
+  /**
+   * @description Generate presigned URL untuk direct upload (HTTP PUT) dari browser ke Backblaze B2.
+   * @param {string} filePath - Key/path objek di bucket.
+   * @param {string} [contentType="application/pdf"] - Mime type file.
+   * @param {number} [expiresIn=300] - Masa berlaku URL dalam detik (default 5 menit).
+   * @returns {Promise<string>} Presigned PUT URL.
+   */
+  async getPresignedUploadUrl(filePath, contentType = "application/pdf", expiresIn = 300) {
+    const cmd = new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: filePath,
+      ContentType: contentType,
+    });
+
+    try {
+      return await getSignedUrl(this.client, cmd, { expiresIn });
+    } catch (err) {
+      throw CommonError.InternalServerError(
+        `Gagal generate presigned upload URL Backblaze: ${err.message}`
+      );
+    }
+  }
+
+  /**
+   * @description Generate batch presigned upload URLs (misal untuk Package Upload sampai 5 file).
+   * @param {Array<{ filePath: string, contentType?: string }>} items
+   * @param {number} [expiresIn=300]
+   * @returns {Promise<Array<{ filePath: string, uploadUrl: string }>>}
+   */
+  async getBatchPresignedUploadUrls(items, expiresIn = 300) {
+    return Promise.all(
+      items.map(async (item) => {
+        const uploadUrl = await this.getPresignedUploadUrl(
+          item.filePath,
+          item.contentType || "application/pdf",
+          expiresIn
+        );
+        return { filePath: item.filePath, uploadUrl };
+      })
+    );
+  }
+
+  /**
+   * @description Cek apakah file fisik benar-benar ada di bucket Backblaze B2 (via HEAD request, 0 byte download).
+   * @param {string} filePath - Key/path objek di bucket.
+   * @returns {Promise<{ exists: boolean, contentLength?: number, etag?: string }>}
+   */
+  async checkFileExists(filePath) {
+    try {
+      const res = await this.client.send(
+        new HeadObjectCommand({
+          Bucket: this.bucket,
+          Key: filePath,
+        })
+      );
+      return {
+        exists: true,
+        contentLength: res.ContentLength,
+        etag: res.ETag,
+      };
+    } catch (err) {
+      if (
+        err?.$metadata?.httpStatusCode === 404 ||
+        err?.name === "NotFound" ||
+        err?.name === "NoSuchKey"
+      ) {
+        return { exists: false };
+      }
+      throw CommonError.InternalServerError(
+        `Gagal memeriksa keberadaan file di Backblaze: ${err.message}`
       );
     }
   }
