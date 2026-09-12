@@ -1,4 +1,4 @@
-import { SignatureRepository } from "../interface/SignatureRepository.js";
+import SignatureRepository from "../interface/SignatureRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
 export class PrismaSignatureRepository extends SignatureRepository {
