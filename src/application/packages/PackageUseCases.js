@@ -172,6 +172,22 @@ export class PackageUseCases {
     return result;
   }
 
+  /**
+   * Generate batch presigned URLs untuk direct upload dokumen paket.
+   */
+  async getBatchPresignedUrls(userId, files) {
+    return this._upload.getBatchPresignedUrls(userId, files);
+  }
+
+  /**
+   * Konfirmasi direct upload dokumen paket.
+   */
+  async confirmPackageDirectUpload(userId, { title, label, documents }) {
+    const result = await this._upload.confirmPackageDirectUpload(userId, { title, label, documents });
+    await this._invalidatePkgsListCache(userId);
+    return result;
+  }
+
   async getAllPackages(userId, { page = 1, limit = 5, status = null, search = null } = {}) {
     return this._query.getAllPackages(userId, { page, limit, status, search });
   }
