@@ -6,6 +6,7 @@ import LogoutUser from "../application/auth/commands/LogoutUser.js";
 import ForgotPassword from "../application/auth/commands/ForgotPassword.js";
 import ResetPassword from "../application/auth/commands/ResetPassword.js";
 import HandleGoogleCallback from "../application/auth/commands/HandleGoogleCallback.js";
+import VerifyEmail from "../application/auth/commands/VerifyEmail.js";
 
 /**
  * @class AuthService
@@ -29,6 +30,7 @@ export class AuthService {
     this.forgotPasswordUseCase = new ForgotPassword(authRepository);
     this.resetPasswordUseCase = new ResetPassword(authRepository);
     this.handleGoogleCallbackUseCase = new HandleGoogleCallback(authRepository);
+    this.verifyEmailUseCase = new VerifyEmail(authRepository);
   }
 
   async registerUser(email, password, additionalData) {
@@ -57,5 +59,9 @@ export class AuthService {
 
   async handleGoogleCallback(accessToken, refreshToken) {
     return this.handleGoogleCallbackUseCase.execute(accessToken, refreshToken);
+  }
+
+  async verifyEmail(token) {
+    return this.verifyEmailUseCase.execute(token);
   }
 }
