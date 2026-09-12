@@ -1,4 +1,4 @@
-import { VersionRepository } from "../interface/VersionRepository.js";
+import VersionRepository from "../interface/VersionRepository.js";
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import {
