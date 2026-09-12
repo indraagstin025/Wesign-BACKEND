@@ -1,10 +1,144 @@
+import path from "path";
+import crypto from "crypto";
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
-import { DOCUMENT_STATUS, USER_QUOTAS } from "../../config/constants.js";
+import { DOCUMENT_STATUS, USER_QUOTAS, DOCUMENT_LIMITS } from "../../config/constants.js";
 
 export class GroupDocumentLifecycleUseCases {
   constructor(context) {
     this.context = context;
+  }
+
+  /**
+   * @description Generate presigned upload URL untuk direct upload (HTTP PUT) dokumen grup ke Backblaze B2.
+   * @param {string} userId
+   * @param {number|string} groupId
+   * @param {string} fileName
+   * @param {string} [contentType="application/pdf"]
+   * @returns {Promise<{ uploadUrl: string, filePath: string }>}
+   */
+  async getGroupDocumentPresignedUrl(userId, groupId, fileName, contentType = "application/pdf") {
+    const ctx = this.context;
+    await ctx.groupDocumentPolicy.assertCanUploadGroupDocument(groupId, userId);
+
+    if (!fileName || typeof fileName !== "string") {
+      throw CommonError.BadRequest("Nama file ('fileName') wajib diisi.");
+    }
+    const ext = path.extname(fileName).toLowerCase();
+    if (ext !== ".pdf") {
+      throw CommonError.BadRequest("Hanya file PDF yang diperbolehkan.");
+    }
+
+    const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const sanitized = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const filePath = `documents/${userId}/${uniqueSuffix}-${sanitized}`;
+
+    const uploadUrl = await ctx.fileStorage.getPresignedUploadUrl(
+      filePath,
+      contentType || "application/pdf",
+      300
+    );
+
+    return { uploadUrl, filePath };
+  }
+
+  /**
+   * @description Konfirmasi direct upload dokumen grup setelah file di-PUT langsung ke Backblaze B2.
+   * Memverifikasi keberadaan fisik file via HeadObject (0 byte download) dan mencatat ke database.
+   * @param {string} userId
+   * @param {number|string} groupId
+   * @param {{ filePath: string, title: string, signerUserIds?: string[], hash?: string }} payload
+   * @returns {Promise<object>} Dokumen grup yang dibuat
+   */
+  async confirmGroupDocumentDirectUpload(userId, groupId, { filePath, title, signerUserIds = [], hash = null }) {
+    const ctx = this.context;
+    await ctx.groupDocumentPolicy.assertCanUploadGroupDocument(groupId, userId);
+    await ctx._validateSignerMembership(groupId, signerUserIds);
+
+    if (!filePath || typeof filePath !== "string") {
+      throw CommonError.BadRequest("Field 'filePath' wajib diisi.");
+    }
+    if (!filePath.startsWith(`documents/${userId}/`)) {
+      throw CommonError.Forbidden("Akses path dokumen tidak valid.");
+    }
+    const trimmedTitle = typeof title === "string" ? title.trim() : "";
+    if (!trimmedTitle) {
+      throw CommonError.BadRequest("Judul dokumen wajib diisi.");
+    }
+
+    // 1. Verifikasi fisik keberadaan file di Backblaze B2 via HeadObject (ringan, 0 byte download)
+    const fileCheck = await ctx.fileStorage.checkFileExists(filePath);
+    if (!fileCheck.exists) {
+      throw CommonError.BadRequest("File dokumen belum terunggah ke penyimpanan cloud.");
+    }
+
+    // 2. Cek ukuran file tidak melebihi batas grup
+    if (fileCheck.contentLength && fileCheck.contentLength > DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE) {
+      await ctx._safeDeleteUploadedFile(filePath);
+      const labelMb = Math.round(DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE / (1024 * 1024));
+      throw CommonError.BadRequest(`Ukuran file melebihi batas maksimal (${labelMb} MB).`);
+    }
+
+    const effectiveHash = hash || fileCheck.etag?.replace(/"/g, "") || null;
+
+    // 3. Simpan ke database (Workflow atomic jika tersedia)
+    if (ctx.groupDocumentWorkflowRepository) {
+      let newDoc;
+      try {
+        newDoc = await ctx.groupDocumentWorkflowRepository.createGroupDocumentAtomic({
+          userId,
+          groupId,
+          title: trimmedTitle,
+          url: filePath,
+          hash: effectiveHash,
+          signerUserIds,
+          maxFiles: USER_QUOTAS.MAX_DOCS_PER_GROUP,
+        });
+      } catch (err) {
+        await ctx._safeDeleteUploadedFile(filePath);
+        throw err;
+      }
+
+      await this._notifyNewSigners({ groupId, userId, signerUserIds, title: trimmedTitle });
+      this._emitNewDocument(groupId, newDoc, trimmedTitle);
+      await ctx._invalidateGroupDocumentMutationCache(groupId);
+      return newDoc;
+    }
+
+    // Fallback tanpa WorkflowRepository
+    if (effectiveHash) {
+      const existingFileInGroup = await ctx.versionRepository.findGroupByHash(groupId, effectiveHash);
+      if (existingFileInGroup) {
+        await ctx._safeDeleteUploadedFile(filePath);
+        throw DocumentError.AlreadyExists();
+      }
+    }
+
+    const existingTitleInGroup = await ctx.documentRepository.findGroupByTitle(groupId, trimmedTitle);
+    if (existingTitleInGroup) {
+      await ctx._safeDeleteUploadedFile(filePath);
+      throw DocumentError.DuplicateTitle(trimmedTitle);
+    }
+
+    let newDoc;
+    try {
+      newDoc = await ctx.documentRepository.createGroupDocument(
+        userId,
+        groupId,
+        trimmedTitle,
+        filePath,
+        effectiveHash,
+        signerUserIds,
+      );
+    } catch (err) {
+      await ctx._safeDeleteUploadedFile(filePath);
+      throw err;
+    }
+
+    await this._notifyNewSigners({ groupId, userId, signerUserIds, title: trimmedTitle });
+    this._emitNewDocument(groupId, newDoc, trimmedTitle);
+    await ctx._invalidateGroupDocumentMutationCache(groupId);
+    return newDoc;
   }
 
   async createGroupDocument(userId, groupId, file, title, signerUserIds = []) {
