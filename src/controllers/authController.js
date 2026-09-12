@@ -21,7 +21,7 @@ export const createAuthController = (authService) => {
 
       return sendSuccess(
         res,
-        "Registrasi berhasil. Silakan login.",
+        "Registrasi berhasil. Silakan cek email Anda untuk memverifikasi akun.",
         {
           id: newUser.id,
           name: newUser.name,
@@ -101,6 +101,16 @@ export const createAuthController = (authService) => {
     resetPassword: asyncHandler(async (req, res) => {
       const { token, newPassword } = req.body;
       const result = await authService.resetPassword(token, newPassword);
+      return sendSuccess(res, result.message);
+    }),
+
+    /**
+     * Endpoint untuk verifikasi email.
+     */
+    verifyEmail: asyncHandler(async (req, res) => {
+      const { token } = req.body;
+      console.log("[VERIFY-EMAIL] Received token:", token);
+      const result = await authService.verifyEmail(token);
       return sendSuccess(res, result.message);
     }),
 
