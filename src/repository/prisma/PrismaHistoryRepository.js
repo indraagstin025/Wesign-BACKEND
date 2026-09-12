@@ -1,4 +1,4 @@
-import { HistoryRepository } from "../interface/HistoryRepository.js";
+import HistoryRepository from "../interface/HistoryRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
 export class PrismaHistoryRepository extends HistoryRepository {
