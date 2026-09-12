@@ -111,6 +111,52 @@ export const createPackageController = (packageService) => {
     }),
 
     /**
+     * @description Mendapatkan batch presigned upload URLs untuk upload langsung (HTTP PUT) dokumen paket ke Backblaze B2.
+     * @route   POST /api/packages/presigned-urls
+     */
+    getBatchPresignedUrls: asyncHandler(async (req, res, next) => {
+      const userId = req.user?.id;
+      const { files } = req.body;
+
+      if (!files || !Array.isArray(files) || files.length === 0) {
+        throw CommonError.BadRequest("Array 'files' berisi nama dokumen wajib disediakan.");
+      }
+
+      const result = await packageService.getBatchPresignedUrls(userId, files);
+      return sendSuccess(res, "Batch presigned upload URLs berhasil dibuat.", result, 200);
+    }),
+
+    /**
+     * @description Konfirmasi direct upload untuk batch paket dokumen setelah selesai di-PUT ke Backblaze B2.
+     * @route   POST /api/packages/confirm-upload
+     */
+    confirmPackageUpload: asyncHandler(async (req, res, next) => {
+      const userId = req.user?.id;
+      const { title, label, documents } = req.body;
+
+      if (!documents || !Array.isArray(documents) || documents.length === 0) {
+        throw CommonError.BadRequest("Array 'documents' berisi dokumen yang terunggah wajib disediakan.");
+      }
+
+      const result = await packageService.confirmPackageDirectUpload(userId, { title, label, documents });
+
+      if (result.status === "partial_success") {
+        return res.status(207).json({
+          status: "partial_success",
+          message: `${result.summary.success} dari ${result.summary.total} dokumen berhasil diverifikasi. ${result.summary.failed} file gagal.`,
+          data: result,
+        });
+      }
+
+      return sendSuccess(
+        res,
+        `${result.summary.total} dokumen berhasil diverifikasi dan disimpan dalam paket baru.`,
+        result,
+        201
+      );
+    }),
+
+    /**
      * @description Mengambil detail lengkap sebuah paket.
      * @route   GET /api/packages/:packageId
      */
