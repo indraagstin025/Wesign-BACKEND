@@ -65,14 +65,17 @@ class AuthError extends BaseError {
     return new AuthError("RESET_PASSWORD_INVALID", 400, message);
   }
 
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static SupabaseError(message = "Terjadi kesalahan pada Supabase Auth.") {
     return new AuthError("SUPABASE_ERROR", 502, message);
   }
 
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static DatabaseError(message = "Terjadi kesalahan pada database.") {
     return new AuthError("DATABASE_ERROR", 500, message);
   }
 
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static NetworkError(message = "Koneksi ke server lambat atau tidak stabil.") {
     return new AuthError("NETWORK_ERROR", 503, message);
   }
