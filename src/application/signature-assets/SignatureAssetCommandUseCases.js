@@ -5,7 +5,7 @@ import { compressSignatureAsset } from '../../infrastructure/image/imageCompress
 
 const VALID_SIGNATURE_ASSET_TYPES = Object.freeze(['signature', 'initial', 'stamp', 'text', 'date']);
 const MAX_ASSET_PER_TYPE = 10;
-const MAX_ASSET_INPUT_BYTES = 2 * 1024 * 1024; // 2MB
+const MAX_ASSET_INPUT_BYTES = 5 * 1024 * 1024; // 2MB
 
 export class SignatureAssetCommandUseCases {
   constructor(signatureAssetRepository, fileStorage) {
