@@ -1,3 +1,4 @@
+import DocumentRepository from "../interface/DocumentRepository.js";
 /**
  * @description Implementasi Repository untuk model 'Document' menggunakan Prisma.
  */
@@ -25,8 +26,9 @@ const ROLLBACK_TRANSACTION_TIMEOUT_MS = readPositiveIntEnv(
   20000
 );
 
-export class PrismaDocumentRepository {
+export class PrismaDocumentRepository extends DocumentRepository {
   constructor(prisma) {
+    super();
     this.prisma = prisma;
   }
 
