@@ -1,7 +1,7 @@
 // File: repository/prisma/PrismaSigningJobRepository.js
 
 import { Prisma } from "@prisma/client";
-import { SigningJobRepository } from "../interface/SigningJobRepository.js";
+import SigningJobRepository from "../interface/SigningJobRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
 /**
