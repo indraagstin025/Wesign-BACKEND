@@ -1,119 +1,102 @@
-// File: repository/interface/SigningJobRepository.js
-
+/* eslint-disable no-unused-vars */
 /**
- * @description Interface (kontrak) abstrak untuk Signing Job Repository.
- * Mendefinisikan metode minimum yang dibutuhkan oleh `signingJobService` dan
- * worker (`signingJobProcessor`) untuk mengelola lifecycle job PDF signing.
+ * @description Abstraksi untuk operasi data SigningJobRepository.
+ * Otomatis di-generate untuk sinkronisasi dengan implementasi Prisma.
  */
-export class SigningJobRepository {
-  constructor() {
-    if (this.constructor === SigningJobRepository) {
-      throw new Error("Class abstrak tidak bisa di-instansiasi secara langsung.");
-    }
+class SigningJobRepository {
+  /**
+     * @inheritdoc
+     */
+  async createOrReuseJob({
+    type,
+    userId,
+    documentId = null,
+    groupId = null,
+    packageId = null,
+    idempotencyKey = null,
+    payloadFingerprint = null,
+    payloadJson,
+    maxAttempts = 3,
+  }) {
+    throw new Error("Metode createOrReuseJob belum diimplementasikan.");
   }
 
   /**
-   * @description Buat job baru. Bila idempotency key sudah dipakai oleh user
-   *   yang sama, kembalikan job existing tanpa membuat baru.
-   * @param {object} params
-   * @param {"personal"|"group_finalize"|"package"} params.type
-   * @param {string} params.userId
-   * @param {string|null} [params.documentId]
-   * @param {number|null} [params.groupId]
-   * @param {string|null} [params.packageId]
-   * @param {string|null} [params.idempotencyKey]
-   * @param {object} params.payloadJson
-   * @param {number} [params.maxAttempts]
-   * @returns {Promise<{ job: object, reused: boolean }>}
-   */
-  async createOrReuseJob() {
-    throw new Error("Metode 'createOrReuseJob' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async findById(jobId) {
+    throw new Error("Metode findById belum diimplementasikan.");
   }
 
   /**
-   * @description Cari job by id (raw, tanpa filter).
-   * @param {string} jobId
-   * @returns {Promise<object|null>}
-   */
-  async findById() {
-    throw new Error("Metode 'findById' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async findByUserAndIdempotencyKey(userId, idempotencyKey) {
+    throw new Error("Metode findByUserAndIdempotencyKey belum diimplementasikan.");
   }
 
   /**
-   * @description Cari job berdasarkan idempotency key + user.
-   * @param {string} userId
-   * @param {string} idempotencyKey
-   * @returns {Promise<object|null>}
-   */
-  async findByUserAndIdempotencyKey() {
-    throw new Error("Metode 'findByUserAndIdempotencyKey' harus diimplementasi.");
+     * @inheritdoc
+     *
+     * Pola atomic single-statement supaya seluruh operasi terjadi dalam satu
+     * transaksi implicit Postgres dan `SKIP LOCKED` tetap aktif.
+     */
+  async claimNext({ workerId, lockTimeoutMs }) {
+    throw new Error("Metode claimNext belum diimplementasikan.");
   }
 
   /**
-   * @description Atomic claim job berikutnya. Memakai
-   *   `UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED)` agar
-   *   multi-worker tidak double-claim.
-   * @param {object} params
-   * @param {string} params.workerId
-   * @param {number} params.lockTimeoutMs
-   * @returns {Promise<object|null>} Job yang berhasil diclaim, atau null bila tidak ada.
-   */
-  async claimNext() {
-    throw new Error("Metode 'claimNext' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async heartbeat({ jobId, workerId }) {
+    throw new Error("Metode heartbeat belum diimplementasikan.");
   }
 
   /**
-   * @description Refresh `locked_at` job processing yang masih dipegang worker.
-   * @param {object} params
-   * @param {string} params.jobId
-   * @param {string} params.workerId
-   * @returns {Promise<boolean>} true bila berhasil refresh.
-   */
-  async heartbeat() {
-    throw new Error("Metode 'heartbeat' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async updateProgress({ jobId, workerId, progress }) {
+    throw new Error("Metode updateProgress belum diimplementasikan.");
   }
 
   /**
-   * @description Update progress saat worker pegang job.
-   */
-  async updateProgress() {
-    throw new Error("Metode 'updateProgress' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async markCompleted({ jobId, workerId, resultJson }) {
+    throw new Error("Metode markCompleted belum diimplementasikan.");
   }
 
   /**
-   * @description Tandai job sebagai completed dengan resultJson.
-   */
-  async markCompleted() {
-    throw new Error("Metode 'markCompleted' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async markFailed({ jobId, workerId, errorCode, errorMessage, resultJson = null }) {
+    throw new Error("Metode markFailed belum diimplementasikan.");
   }
 
   /**
-   * @description Tandai job sebagai failed permanen.
-   */
-  async markFailed() {
-    throw new Error("Metode 'markFailed' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async requeueTransient({ jobId, workerId, errorCode, errorMessage }) {
+    throw new Error("Metode requeueTransient belum diimplementasikan.");
   }
 
   /**
-   * @description Re-queue job karena transient error.
-   */
-  async requeueTransient() {
-    throw new Error("Metode 'requeueTransient' harus diimplementasi.");
+     * @inheritdoc
+     */
+  async cancelQueued(jobId) {
+    throw new Error("Metode cancelQueued belum diimplementasikan.");
   }
 
   /**
-   * @description Cancel job (hanya bila statusnya `queued`).
-   */
-  async cancelQueued() {
-    throw new Error("Metode 'cancelQueued' harus diimplementasi.");
+     * @inheritdoc
+     *
+     * Manual retry: hanya status `failed` yang boleh, reset attemptCount ke 0
+     * supaya percobaan benar-benar fresh. lockedAt/lockedBy/error_* dibersihkan.
+     */
+  async manualRetry(jobId) {
+    throw new Error("Metode manualRetry belum diimplementasikan.");
   }
 
-  /**
-   * @description Manual retry: ubah status `failed` -> `queued`, reset attemptCount.
-   */
-  async manualRetry() {
-    throw new Error("Metode 'manualRetry' harus diimplementasi.");
-  }
 }
 
 export default SigningJobRepository;
