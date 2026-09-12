@@ -73,6 +73,14 @@ export class GroupDocumentUseCases {
     return this.lifecycleUseCases.createGroupDocument(...args);
   }
 
+  getGroupDocumentPresignedUrl(...args) {
+    return this.lifecycleUseCases.getGroupDocumentPresignedUrl(...args);
+  }
+
+  confirmGroupDocumentDirectUpload(...args) {
+    return this.lifecycleUseCases.confirmGroupDocumentDirectUpload(...args);
+  }
+
   assignDocumentToGroup(...args) {
     return this.lifecycleUseCases.assignDocumentToGroup(...args);
   }
