@@ -4,7 +4,6 @@
  *
  * Sebelumnya pattern retry duplicate di:
  * - `BackblazeFileStorage._withRetry` (~50 LOC)
- * - `SupabaseFileStorage._uploadWithRetry` + `_downloadWithRetry` (~70 LOC)
  *
  * Centralize di sini supaya:
  * - Tweak retry behavior (delay, max attempts) di 1 tempat
