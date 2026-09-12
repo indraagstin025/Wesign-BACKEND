@@ -26,7 +26,7 @@ import requestIdMiddleware from "./middleware/requestIdMiddleware.js";
 //   `initCache()` return null, rate limiter fallback ke in-memory store.
 //   Tidak block startup bila Redis sempat down — `initCache` punya try/catch.
 await initCache();
-import FileStorage from "./repository/interface/FileStorage.js";
+import SupabaseAvatarStorage from "./repository/supabase/SupabaseAvatarStorage.js";
 import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
 import errorHandler from "./middleware/errorHandler.js";
 import AuthError from "./errors/AuthError.js";
@@ -270,9 +270,9 @@ const versionRepository = new PrismaVersionRepository(prisma);
 const signatureRepository = new PrismaSignatureRepository(prisma);
 const signatureAssetRepository = new PrismaSignatureAssetRepository(prisma);
 // [MIGRASI] fileStorage (DOKUMEN) -> Backblaze B2 (S3-compatible).
-// avatarStorage (FOTO PROFIL) TETAP pakai Supabase Storage via FileStorage.
+// avatarStorage (FOTO PROFIL) TETAP pakai Supabase Storage via SupabaseAvatarStorage.
 const fileStorage = new BackblazeFileStorage();
-const avatarStorage = new FileStorage();
+const avatarStorage = new SupabaseAvatarStorage();
 const groupRepository = new PrismaGroupRepository(prisma);
 const groupMemberRepository = new PrismaGroupMemberRepository(prisma);
 const groupInvitationRepository = new PrismaGroupInvitationRepository(prisma);
