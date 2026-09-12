@@ -19,6 +19,8 @@ export default (authController) => {
 
   router.post("/reset-password", authRateLimiter, authValidation.resetPassword, validate, authController.resetPassword);
 
+  router.post("/verify-email", authRateLimiter, authController.verifyEmail);
+
   /**
    * Rute Semi-Publik (Tidak memerlukan Access Token, hanya Refresh Token di body)
    * Alur: Rate Limit -> Controller
