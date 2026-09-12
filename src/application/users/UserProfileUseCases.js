@@ -60,6 +60,9 @@ export class UserProfileUseCases {
     const existingPicture = await this.context.userRepository.findProfilePictureByHash(userId, hash);
 
     if (existingPicture) {
+      if (existingPicture.isActive) {
+        throw UserError.DuplicateProfilePicture("Foto profil ini sudah digunakan dan sedang aktif.");
+      }
       await this.context.userRepository.deactivateOtherProfilePictures(userId, existingPicture.id);
       await this.context.userRepository.setProfilePictureActive(existingPicture.id);
       allowedUpdates.profilePictureUrl = existingPicture.url;
