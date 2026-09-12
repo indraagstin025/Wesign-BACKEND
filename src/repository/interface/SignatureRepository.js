@@ -1,50 +1,67 @@
+/* eslint-disable no-unused-vars */
 /**
- * @description Abstraksi untuk operasi data pada entitas 'SignaturePersonal'.
- * Repository ini mendefinisikan kontrak dasar untuk interaksi data tanda tangan personal.
+ * @description Abstraksi untuk operasi data SignatureRepository.
+ * Otomatis di-generate untuk sinkronisasi dengan implementasi Prisma.
  */
-export class SignatureRepository {
-  /**
-   * Membuat data tanda tangan personal baru di database.
-   * @param {object} data - Data untuk membuat SignaturePersonal.
-   * @param {string} data.userId - ID pemilik tanda tangan.
-   * @param {string} data.documentVersionId - ID versi dokumen yang ditandatangani.
-   * @param {string} data.signatureUrl - Lokasi/URL file tanda tangan.
-   * @param {Date} [data.createdAt] - Tanggal pembuatan tanda tangan (opsional).
-   * @returns {Promise<object>} Objek tanda tangan yang baru dibuat.
-   * @throws {Error} Jika proses penyimpanan gagal.
-   */
-  async createPersonal(data) {
-    throw new Error("Metode createPersonal belum diimplementasikan.");
+class SignatureRepository {
+  async create(data) {
+    throw new Error("Metode create belum diimplementasikan.");
   }
 
   /**
-   * Menemukan satu tanda tangan berdasarkan ID uniknya.
-   * @param {string} signatureId - ID dari tanda tangan.
-   * @returns {Promise<object|null>} Objek tanda tangan jika ditemukan, atau null jika tidak ada.
-   * @throws {Error} Jika query database gagal.
-   */
-  async findById(signatureId) {
+     * [SP-1] Batch create signatures — 1 round-trip instead of N.
+     * @param {object[]} dataArray
+     * @returns {Promise<object[]>} Array of created signatures with IDs
+     */
+  async createMany(dataArray) {
+    throw new Error("Metode createMany belum diimplementasikan.");
+  }
+
+  async findById(id) {
     throw new Error("Metode findById belum diimplementasikan.");
   }
 
   /**
-   * Menemukan semua tanda tangan yang terhubung ke satu versi dokumen.
-   * @param {string} documentVersionId - ID dari versi dokumen.
-   * @returns {Promise<object[]>} Array berisi objek tanda tangan terkait.
-   * @throws {Error} Jika query database gagal.
-   */
-  async findByVersionId(documentVersionId) {
-    throw new Error("Metode findByVersionId belum diimplementasikan.");
+     * [SP-2] Light variant untuk verification flow — hanya field yang dibutuhkan
+     * oleh VerificationService._formatVerificationMetadata.
+     */
+  async findByIdForVerification(id) {
+    throw new Error("Metode findByIdForVerification belum diimplementasikan.");
+  }
+
+  async findAllByVersionId(documentVersionId) {
+    throw new Error("Metode findAllByVersionId belum diimplementasikan.");
+  }
+
+  async findFinalAccessCodeByDocumentId(documentId) {
+    throw new Error("Metode findFinalAccessCodeByDocumentId belum diimplementasikan.");
+  }
+
+  async update(id, data) {
+    throw new Error("Metode update belum diimplementasikan.");
   }
 
   /**
-   * Memperbarui data tanda tangan berdasarkan ID.
-   * @param {string} signatureId - ID tanda tangan yang akan diperbarui.
-   * @param {object} data - Data yang akan diperbarui (misalnya: signatureUrl, updatedAt).
-   * @returns {Promise<object>} Objek tanda tangan setelah diperbarui.
-   * @throws {Error} Jika proses update gagal.
-   */
-  async update(signatureId, data) {
-    throw new Error("Metode update belum diimplementasikan.");
+     * [SS-3] Pakai `delete` (bukan `deleteMany`) untuk single PK.
+     */
+  async delete(id) {
+    throw new Error("Metode delete belum diimplementasikan.");
   }
+
+  /**
+     * [SB-1] Bulk delete signatures by IDs — untuk rollback on failure.
+     */
+  async deleteManyByIds(ids) {
+    throw new Error("Metode deleteManyByIds belum diimplementasikan.");
+  }
+
+  /**
+     * Delete By Signer & Version.
+     */
+  async deleteBySignerAndVersion(userId, documentVersionId) {
+    throw new Error("Metode deleteBySignerAndVersion belum diimplementasikan.");
+  }
+
 }
+
+export default SignatureRepository;
