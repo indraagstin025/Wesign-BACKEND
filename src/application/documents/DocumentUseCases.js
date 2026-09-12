@@ -102,6 +102,14 @@ export class DocumentUseCases {
     return this.uploadUseCases.createDocument(...args);
   }
 
+  getPresignedUrl(...args) {
+    return this.uploadUseCases.getPresignedUrl(...args);
+  }
+
+  confirmDirectUpload(...args) {
+    return this.uploadUseCases.confirmDirectUpload(...args);
+  }
+
   getAllDocuments(...args) {
     return this.queryUseCases.getAllDocuments(...args);
   }
