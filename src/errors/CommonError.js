@@ -35,6 +35,7 @@ class CommonError extends BaseError {
     return new CommonError("DATABASE_ERROR", 500, message);
   }
 
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static NetworkError(message = "Koneksi ke server lambat atau tidak stabil, Silahkan coba lagi beberapa saat.") {
     return new CommonError("NETWORK_ERROR", 503, message);
   }
