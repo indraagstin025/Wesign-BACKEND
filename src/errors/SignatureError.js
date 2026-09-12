@@ -26,6 +26,7 @@ class SignatureError extends BaseError {
    * @description Dilempar saat mencoba menandatangani dokumen yang statusnya sudah 'completed'.
    * @returns {SignatureError}
    */
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static AlreadyCompleted() {
     return new SignatureError("DOCUMENT_ALREADY_COMPLETED", 409, "Dokumen ini sudah selesai dan tidak dapat ditandatangani lagi.");
   }
@@ -43,6 +44,7 @@ class SignatureError extends BaseError {
    * @param {string} versionId - ID versi dokumen yang dicari.
    * @returns {SignatureError}
    */
+  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static VersionNotFound(versionId) {
     return new SignatureError("VERSION_FOR_SIGNATURE_NOT_FOUND", 404, `Versi dokumen dengan ID '${versionId}' untuk ditandatangani tidak ditemukan.`);
   }
