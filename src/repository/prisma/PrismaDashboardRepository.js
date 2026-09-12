@@ -1,16 +1,18 @@
+import DashboardRepository from "../interface/DashboardRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
 /**
  * @class PrismaDashboardRepository
  * @description Implementasi Repository untuk mengambil data agregat Dashboard menggunakan Prisma ORM.
  */
-export class PrismaDashboardRepository {
+export class PrismaDashboardRepository extends DashboardRepository {
   /**
    * @constructor
    * @param {import("@prisma/client").PrismaClient} prisma - Dependency Prisma Client yang di-inject.
    * @throws {CommonError} Jika Prisma Client tidak disediakan.
    */
   constructor(prisma) {
+    super();
     if (!prisma) {
       throw CommonError.InternalServerError("Prisma Client harus disediakan.");
     }
