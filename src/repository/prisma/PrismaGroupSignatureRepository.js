@@ -1,7 +1,9 @@
+import GroupSignatureRepository from "../interface/GroupSignatureRepository.js";
 import CommonError from "../../errors/CommonError.js";
 
-export class PrismaGroupSignatureRepository {
+export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
     constructor(prisma) {
+    super();
         this.prisma = prisma;
     }
 
