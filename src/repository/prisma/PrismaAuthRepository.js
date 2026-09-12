@@ -159,6 +159,30 @@ class PrismaAuthRepository extends AuthRepository {
         select: { id: true, email: true, name: true }
       });
 
+      // --- EMAIL VERIFICATION ---
+      const verifyToken = jwt.sign(
+        { userId: newUser.id, action: 'verify_email' },
+        RESET_TOKEN_SECRET,
+        { expiresIn: "24h" }
+      );
+
+      const verifyBaseUrl = process.env.VERIFY_EMAIL_URL || "http://localhost:5173/verify-email";
+      const verifyUrl = `${verifyBaseUrl}?token=${verifyToken}`;
+
+      if (this.emailService) {
+        const result = await this.emailService.sendVerificationEmail(email, verifyUrl, newUser.name);
+        if (!result) {
+          console.warn(`[Auth] Email verifikasi gagal terkirim ke ${email}.`);
+        }
+      } else {
+        console.log(`\n================================`);
+        console.log(`[EMAIL FALLBACK] Verify Email Link:`);
+        console.log(`Email: ${email}`);
+        console.log(`URL: ${verifyUrl}`);
+        console.log(`================================\n`);
+      }
+      // --------------------------
+
       return newUser;
     } catch (error) {
       if (error instanceof AuthError) throw error;
@@ -177,6 +201,10 @@ class PrismaAuthRepository extends AuthRepository {
 
       const isPasswordValid = await bcrypt.compare(password, user.password);
       if (!isPasswordValid) throw AuthError.InvalidCredentials("Email atau password tidak ditemukan.");
+
+      if (!user.isVerified) {
+        throw AuthError.EmailNotVerified("Silakan verifikasi email Anda terlebih dahulu.");
+      }
 
       const accessToken = this._generateAccessToken(user);
       const refreshToken = this._generateRefreshToken(user);
@@ -467,9 +495,39 @@ class PrismaAuthRepository extends AuthRepository {
       // Re-throw AuthError langsung (PasswordTooWeak, UserNotFound, dll)
       if (error instanceof AuthError) throw error;
       if (error.name === 'TokenExpiredError') {
-        throw AuthError.InvalidToken("Link reset kata sandi telah kedaluwarsa. Silakan request kembali.");
+        throw AuthError.ResetPasswordExpired("Link reset kata sandi telah kedaluwarsa. Silakan request kembali.");
       }
       throw AuthError.InvalidToken("Link reset kata sandi tidak valid atau rusak.");
+    }
+  }
+
+  async verifyEmail(token) {
+    try {
+      const decoded = jwt.verify(token, RESET_TOKEN_SECRET);
+      
+      if (decoded.action !== 'verify_email') {
+        throw AuthError.InvalidToken("Token tidak sah untuk verifikasi email.");
+      }
+
+      const user = await this.prisma.user.findUnique({ where: { id: decoded.userId } });
+      if (!user) throw AuthError.UserNotFound("Pengguna tidak ditemukan.");
+
+      if (user.isVerified) {
+        return { message: "Email sudah terverifikasi sebelumnya." };
+      }
+
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { isVerified: true }
+      });
+
+      return { message: "Email berhasil diverifikasi. Anda sekarang dapat login." };
+    } catch (error) {
+      if (error instanceof AuthError) throw error;
+      if (error.name === 'TokenExpiredError') {
+        throw AuthError.InvalidToken("Link verifikasi email telah kedaluwarsa. Silakan request kembali.");
+      }
+      throw AuthError.InvalidToken("Link verifikasi email tidak valid atau rusak.");
     }
   }
 
