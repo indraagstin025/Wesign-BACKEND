@@ -1,8 +1,10 @@
+import AdminRepository from "../interface/AdminRepository.js";
 import bcrypt from "bcrypt";
 import CommonError from "../../errors/CommonError.js";
 
-export class PrismaAdminRepository {
+export class PrismaAdminRepository extends AdminRepository {
   constructor(prisma) {
+    super();
     this.prisma = prisma;
   }
 
