@@ -90,6 +90,47 @@ export const createDocumentController = (documentService) => {
     }),
 
     /**
+     * Mendapatkan Presigned PUT URL untuk upload langsung dokumen personal ke Backblaze B2.
+     * @route POST /api/documents/presigned-url
+     */
+    getPresignedUploadUrl: asyncHandler(async (req, res) => {
+      const { fileName, contentType } = req.body || {};
+      const userId = req.user?.id;
+
+      if (!fileName) {
+        throw CommonError.BadRequest("Field 'fileName' wajib diisi.");
+      }
+
+      const ticket = await documentService.getPresignedUrl(userId, fileName, contentType);
+      return sendSuccess(res, "Presigned upload URL berhasil dibuat.", ticket);
+    }),
+
+    /**
+     * Konfirmasi upload langsung dokumen personal setelah berhasil diunggah ke Backblaze B2.
+     * @route POST /api/documents/confirm
+     */
+    confirmDirectUpload: asyncHandler(async (req, res) => {
+      const { filePath, title, type, hash } = req.body || {};
+      const userId = req.user?.id;
+
+      if (!filePath) {
+        throw CommonError.BadRequest("Field 'filePath' wajib diisi.");
+      }
+      if (!title || typeof title !== "string" || title.trim().length === 0) {
+        throw CommonError.BadRequest("Judul dokumen wajib diisi.");
+      }
+
+      const document = await documentService.confirmDirectUpload(userId, {
+        filePath,
+        title: title.trim(),
+        type,
+        hash,
+      });
+
+      return sendSuccess(res, "Dokumen berhasil disimpan.", document, 201);
+    }),
+
+    /**
      * Mengambil daftar semua dokumen milik pengguna (Personal).
      */
     getAllDocuments: asyncHandler(async (req, res) => {
