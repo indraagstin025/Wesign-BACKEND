@@ -2,17 +2,8 @@ import asyncHandler from "../utils/asyncHandler.js";
 import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
 import { sendSuccess } from "../utils/responseHelper.js";
-
-/**
- * Helper IP Address
- */
-const getRealIpAddress = (req) => {
-  const forwardedFor = req.headers["x-forwarded-for"];
-  if (forwardedFor && typeof forwardedFor === "string") {
-    return forwardedFor.split(",")[0].trim();
-  }
-  return req.ip || req.connection.remoteAddress;
-};
+import { getRealIpAddress } from "../utils/requestHelper.js";
+import { getClient, isReady } from "../lib/cache.js";
 
 export const createSignatureController = (signatureService, verificationService) => {
   return {
@@ -28,7 +19,7 @@ export const createSignatureController = (signatureService, verificationService)
      *   didukung untuk back-compat dengan integrator lama; kandidat dihapus
      *   setelah audit pemakaian frontend menyatakan tidak ada lagi caller.
      */
-    addPersonalSignature: asyncHandler(async (req, res, next) => {
+    addPersonalSignature: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       if (!userId) {
         throw CommonError.Unauthorized("User ID tidak terdeteksi.");
@@ -109,7 +100,7 @@ export const createSignatureController = (signatureService, verificationService)
     /**
      * @description [PUBLIC] Verifikasi tanda tangan dengan QR Code scanning.
      */
-    getSignatureVerification: asyncHandler(async (req, res, next) => {
+    getSignatureVerification: asyncHandler(async (req, res) => {
       const { signatureId } = req.params;
       
       // Centralized Discovery Mode
@@ -141,7 +132,7 @@ export const createSignatureController = (signatureService, verificationService)
     /**
      * @description [PUBLIC] Membuka kunci dokumen dengan PIN/Access Code.
      */
-    unlockSignatureVerification: asyncHandler(async (req, res, next) => {
+    unlockSignatureVerification: asyncHandler(async (req, res) => {
       const { signatureId } = req.params;
       const { accessCode } = req.body;
 
@@ -149,26 +140,58 @@ export const createSignatureController = (signatureService, verificationService)
         throw CommonError.BadRequest("Kode Akses (PIN) wajib diisi.");
       }
 
+      const client = isReady() ? getClient() : null;
+      const pinFailKey = `sig:pin_fails:${signatureId}`;
+
+      // [DEFENSE] Cek lockout percobaan PIN salah
+      if (client) {
+        try {
+          const fails = await client.get(pinFailKey);
+          if (fails && parseInt(fails, 10) >= 5) {
+            const ttl = await client.ttl(pinFailKey);
+            const waitMinutes = Math.max(1, Math.ceil(ttl / 60));
+            return res.status(429).json({
+              status: "fail",
+              code: "PIN_ATTEMPTS_EXCEEDED",
+              message: `Terlalu banyak percobaan PIN salah. Dokumen dikunci sementara selama ${waitMinutes} menit demi keamanan.`,
+            });
+          }
+        } catch { /* non-fatal fallback */ }
+      }
+
       const verificationResult = await verificationService.searchUnlock(signatureId, accessCode);
 
       if (!verificationResult) {
+        if (client) {
+          try {
+            const fails = await client.incr(pinFailKey);
+            if (fails === 1) await client.expire(pinFailKey, 15 * 60);
+          } catch { /* non-fatal */ }
+        }
         return res.status(401).json({
           status: "fail",
           message: "Kode Akses salah atau Dokumen tidak ditemukan.",
         });
       }
 
+      // PIN benar -> reset counter kegagalan
+      if (client) {
+        try {
+          await client.del(pinFailKey);
+        } catch { /* non-fatal */ }
+      }
+
       return sendSuccess(res, "Akses diberikan.", {
-          ...verificationResult,
-          isLocked: false,
-          requireUpload: true,
+        ...verificationResult,
+        isLocked: false,
+        requireUpload: true,
       });
     }),
 
     /**
      * @description [PUBLIC] Verifikasi file PDF manual dengan hash comparison.
      */
-    verifyUploadedSignature: asyncHandler(async (req, res, next) => {
+    verifyUploadedSignature: asyncHandler(async (req, res) => {
       const { signatureId, accessCode } = req.body;
       const uploadedFileBuffer = req.file?.buffer;
 
