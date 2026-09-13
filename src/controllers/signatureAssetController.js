@@ -5,8 +5,9 @@ import CommonError from '../errors/CommonError.js';
 /**
  * @function createSignatureAssetController
  * @description Factory untuk controller SignatureAsset.
+ * @param {import('../application/signature-assets/SignatureAssetUseCases.js').SignatureAssetUseCases} signatureAssetUseCases
  */
-export function createSignatureAssetController(signatureAssetService) {
+export function createSignatureAssetController(signatureAssetUseCases) {
   return {
     /**
      * POST /api/signatures/assets
@@ -21,7 +22,7 @@ export function createSignatureAssetController(signatureAssetService) {
         throw CommonError.BadRequest('Field "image" dan "type" wajib diisi.');
       }
 
-      const asset = await signatureAssetService.uploadAsset(userId, {
+      const asset = await signatureAssetUseCases.uploadAsset(userId, {
         image,
         type,
         label,
@@ -41,7 +42,7 @@ export function createSignatureAssetController(signatureAssetService) {
       if (!userId) throw CommonError.Unauthorized('User tidak terautentikasi.');
 
       const { type } = req.query;
-      const assets = await signatureAssetService.getAssets(userId, type || null);
+      const assets = await signatureAssetUseCases.getAssets(userId, type || null);
 
       return sendSuccess(res, 'Berhasil mengambil assets.', assets);
     }),
@@ -55,7 +56,7 @@ export function createSignatureAssetController(signatureAssetService) {
       if (!userId) throw CommonError.Unauthorized('User tidak terautentikasi.');
 
       const { id } = req.params;
-      const result = await signatureAssetService.deleteAsset(userId, id);
+      const result = await signatureAssetUseCases.deleteAsset(userId, id);
 
       return sendSuccess(res, result.message);
     }),
@@ -69,7 +70,7 @@ export function createSignatureAssetController(signatureAssetService) {
       if (!userId) throw CommonError.Unauthorized('User tidak terautentikasi.');
 
       const { id } = req.params;
-      const asset = await signatureAssetService.setDefault(userId, id);
+      const asset = await signatureAssetUseCases.setDefault(userId, id);
 
       return sendSuccess(res, 'Asset berhasil di-set sebagai default.', asset);
     }),
