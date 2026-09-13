@@ -5,7 +5,7 @@ import CommonError from "../errors/CommonError.js";
 
 /**
  * Membuat instance UserController dengan Dependency Injection.
- * @param {import('../services/userService.js').UserService} userService
+ * @param {import('../application/users/UserUseCases.js').UserUseCases} userService
  * @returns {Object} Kumpulan method controller untuk manajemen user.
  */
 export const createUserController = (userService) => {
@@ -14,7 +14,7 @@ export const createUserController = (userService) => {
      * @description Mengambil data profil lengkap dari pengguna yang sedang login.
      * @route   GET /api/users/me
      */
-    getMyProfile: asyncHandler(async (req, res, next) => {
+    getMyProfile: asyncHandler(async (req, res) => {
       const userId = req.user.id;
 
       // [PERF] Skip userService.getMyProfile (which does Redis GET for
@@ -33,7 +33,7 @@ export const createUserController = (userService) => {
      * @description Memperbarui profil pengguna dan/atau foto profil dengan 3 skenario berbeda.
      * @route   PUT /api/users/me
      */
-    updateMyProfile: asyncHandler(async (req, res, next) => {
+    updateMyProfile: asyncHandler(async (req, res) => {
       const userId = req.user.id;
       const file = req.file;
       const { profilePictureId, ...updateData } = req.body;
@@ -77,7 +77,7 @@ export const createUserController = (userService) => {
      * @description Mengambil riwayat semua foto profil yang pernah diupload user.
      * @route   GET /api/users/me/pictures
      */
-    getProfilePictures: asyncHandler(async (req, res, next) => {
+    getProfilePictures: asyncHandler(async (req, res) => {
       const userId = req.user.id;
       const pictures = await userService.getUserProfilePictures(userId);
 
@@ -93,7 +93,7 @@ export const createUserController = (userService) => {
      * @description Menghapus salah satu foto dari riwayat profil.
      * @route   DELETE /api/users/me/pictures/:pictureId
      */
-    deleteProfilePicture: asyncHandler(async (req, res, next) => {
+    deleteProfilePicture: asyncHandler(async (req, res) => {
       const userId = req.user.id;
       const { pictureId } = req.params;
 
@@ -116,7 +116,7 @@ export const createUserController = (userService) => {
      * @description Mengambil informasi quota/limit penggunaan user.
      * @route   GET /api/users/me/quota
      */
-    getMyQuota: asyncHandler(async (req, res, next) => {
+    getMyQuota: asyncHandler(async (req, res) => {
       const userId = req.user.id;
       const quotaData = await userService.getUserQuota(userId);
       return sendSuccess(res, "Data kuota berhasil diambil.", quotaData);
@@ -126,7 +126,7 @@ export const createUserController = (userService) => {
      * @description Menandai bahwa user telah menyelesaikan tour/panduan tertentu.
      * @route   PATCH /api/users/me/tour-progress
      */
-    updateTourProgress: asyncHandler(async (req, res, next) => {
+    updateTourProgress: asyncHandler(async (req, res) => {
       const userId = req.user.id;
       const { tourKey } = req.body;
 
