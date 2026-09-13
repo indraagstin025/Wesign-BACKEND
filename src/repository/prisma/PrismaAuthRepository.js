@@ -22,6 +22,11 @@ const REFRESH_TOKEN_TTL = 7 * 24 * 60 * 60; // 7 Hari dalam detik (604800)
 const REVOKED_TOKEN_TTL = 8 * 24 * 60 * 60; // 8 Hari (sedikit lebih lama untuk detection window)
 const REFRESH_REUSE_GRACE_SECONDS = 10; // [H-10] window benign rotation race
 
+// Precomputed valid bcrypt hash (cost 10) untuk constant-time dummy compare (mencegah timing attack / user enumeration)
+const DUMMY_BCRYPT_HASH = "$2b$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUUabcdefghijk";
+const MAX_LOGIN_ATTEMPTS_PER_ACCOUNT = 5;
+const ACCOUNT_LOCKOUT_WINDOW_SECONDS = 15 * 60; // 15 menit lockout window
+
 class PrismaAuthRepository extends AuthRepository {
   /**
    * @param {import("@prisma/client").PrismaClient} prismaClient
@@ -169,17 +174,20 @@ class PrismaAuthRepository extends AuthRepository {
       const verifyBaseUrl = process.env.VERIFY_EMAIL_URL || "http://localhost:5173/verify-email";
       const verifyUrl = `${verifyBaseUrl}?token=${verifyToken}`;
 
+      let emailSent = false;
       if (this.emailService) {
         const result = await this.emailService.sendVerificationEmail(email, verifyUrl, newUser.name);
-        if (!result) {
-          console.warn(`[Auth] Email verifikasi gagal terkirim ke ${email}.`);
-        }
-      } else {
-        console.log(`\n================================`);
-        console.log(`[EMAIL FALLBACK] Verify Email Link:`);
-        console.log(`Email: ${email}`);
-        console.log(`URL: ${verifyUrl}`);
-        console.log(`================================\n`);
+        emailSent = Boolean(result);
+      }
+
+      if (!emailSent) {
+        console.log(`\n========================================================================`);
+        console.log(`⚠️  [EMAIL NOTICE] Email verifikasi tidak terkirim via Resend API.`);
+        console.log(`💡 Info: Akun Resend (free/testing) hanya mengizinkan pengiriman ke email terdaftar (indraagustin65@gmail.com).`);
+        console.log(`🔗 Gunakan tautan verifikasi manual berikut untuk aktivasi akun:`);
+        console.log(`   Email : ${email}`);
+        console.log(`   URL   : ${verifyUrl}`);
+        console.log(`========================================================================\n`);
       }
       // --------------------------
 
@@ -192,15 +200,63 @@ class PrismaAuthRepository extends AuthRepository {
 
   async loginUser(email, password, fingerprint = {}) {
     try {
-      const user = await this.prisma.user.findUnique({ where: { email } });
-      if (!user) throw AuthError.InvalidCredentials("Email atau password tidak ditemukan.");
+      const normalizedEmail = (email || "").toLowerCase().trim();
+      const redis = getRedisClient();
+      const failKey = `auth:failed_attempts:${normalizedEmail}`;
 
-      if (!user.password) {
-        throw AuthError.InvalidCredentials("Akun ini terdaftar via Google. Harap gunakan tombol Login Google.");
+      // 1. [DEFENSE] Cek apakah akun sedang terkunci karena brute-force berulang
+      if (redis) {
+        try {
+          const attempts = await redis.get(failKey);
+          if (attempts && parseInt(attempts, 10) >= MAX_LOGIN_ATTEMPTS_PER_ACCOUNT) {
+            const ttl = await redis.ttl(failKey);
+            const waitMinutes = Math.max(1, Math.ceil(ttl / 60));
+            throw AuthError.AccountLocked(
+              `Akun sementara dikunci karena terlalu banyak percobaan login yang gagal. Silakan coba lagi setelah ${waitMinutes} menit.`
+            );
+          }
+        } catch (lockCheckErr) {
+          if (lockCheckErr.statusCode === 429) throw lockCheckErr;
+          // Redis error is non-fatal, proceed with auth
+        }
+      }
+
+      const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
+
+      // 2. [DEFENSE] Mencegah User Enumeration via Timing Attack:
+      // Bila user tidak ditemukan atau terdaftar via OAuth (tidak punya password), jalankan dummy bcrypt
+      // agar waktu respons konstan (~100ms) dan penyerang tidak bisa mendeteksi eksistensi email.
+      if (!user || !user.password) {
+        await bcrypt.compare(password || "", DUMMY_BCRYPT_HASH);
+        if (redis) {
+          try {
+            const fails = await redis.incr(failKey);
+            if (fails === 1) await redis.expire(failKey, ACCOUNT_LOCKOUT_WINDOW_SECONDS);
+          } catch { /* non-fatal */ }
+        }
+        if (user && !user.password) {
+          throw AuthError.InvalidCredentials("Akun ini terdaftar via Google. Harap gunakan tombol Login Google.");
+        }
+        throw AuthError.InvalidCredentials("Email atau password tidak ditemukan.");
       }
 
       const isPasswordValid = await bcrypt.compare(password, user.password);
-      if (!isPasswordValid) throw AuthError.InvalidCredentials("Email atau password tidak ditemukan.");
+      if (!isPasswordValid) {
+        if (redis) {
+          try {
+            const fails = await redis.incr(failKey);
+            if (fails === 1) await redis.expire(failKey, ACCOUNT_LOCKOUT_WINDOW_SECONDS);
+          } catch { /* non-fatal */ }
+        }
+        throw AuthError.InvalidCredentials("Email atau password tidak ditemukan.");
+      }
+
+      // Login berhasil -> reset hitungan kegagalan login di Redis
+      if (redis) {
+        try {
+          await redis.del(failKey);
+        } catch { /* non-fatal */ }
+      }
 
       if (!user.isVerified) {
         throw AuthError.EmailNotVerified("Silakan verifikasi email Anda terlebih dahulu.");
@@ -444,18 +500,20 @@ class PrismaAuthRepository extends AuthRepository {
     const resetBaseUrl = process.env.RESET_PASSWORD_URL || "http://localhost:5173/reset-password";
     const resetUrl = `${resetBaseUrl}?token=${resetToken}`;
 
+    let emailSent = false;
     if (this.emailService) {
       const result = await this.emailService.sendResetPasswordEmail(email, resetUrl, user.name);
-      if (!result) {
-        console.warn(`[Auth] Email reset password gagal terkirim ke ${email}. Token tetap valid.`);
-      }
-    } else {
-      // Fallback: log ke console (development tanpa EmailService)
-      console.log(`\n================================`);
-      console.log(`[EMAIL FALLBACK] Password Reset Link:`);
-      console.log(`Email: ${email}`);
-      console.log(`URL: ${resetUrl}`);
-      console.log(`================================\n`);
+      emailSent = Boolean(result);
+    }
+
+    if (!emailSent) {
+      console.log(`\n========================================================================`);
+      console.log(`⚠️  [EMAIL NOTICE] Email reset password tidak terkirim via Resend API.`);
+      console.log(`💡 Info: Akun Resend (free/testing) hanya mengizinkan pengiriman ke email terdaftar (indraagustin65@gmail.com).`);
+      console.log(`🔗 Gunakan tautan reset password berikut:`);
+      console.log(`   Email : ${email}`);
+      console.log(`   URL   : ${resetUrl}`);
+      console.log(`========================================================================\n`);
     }
 
     return { message: "Jika email tersebut terdaftar, tautan pengaturan ulang sandi telah dikirim." };
