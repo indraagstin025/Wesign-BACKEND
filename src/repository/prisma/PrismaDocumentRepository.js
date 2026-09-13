@@ -350,7 +350,7 @@ export class PrismaDocumentRepository extends DocumentRepository {
     }
   }
 
-  _throwDomainDuplicateError(err, { title, hash } = {}) {
+  _throwDomainDuplicateError(err, { title } = {}) {
     if (err?.code !== "P2002") return;
 
     const target = Array.isArray(err.meta?.target)
