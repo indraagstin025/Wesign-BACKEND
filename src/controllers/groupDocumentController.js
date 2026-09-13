@@ -26,10 +26,10 @@ const normalizeSignerAvatars = (document) => {
  * Memisahkan logika dokumen dari manajemen keanggotaan grup.
  * 
  * @param {Object} groupDocumentService - Service khusus dokumen grup.
- * @param {Object} io - Socket.io instance untuk real-time update.
+ * @param {Object} _io - Socket.io instance untuk real-time update.
  * @returns {Object} Handler rute untuk dokumen grup.
  */
-export const createGroupDocumentController = (groupDocumentService, io) => {
+export const createGroupDocumentController = (groupDocumentService, _io) => {
   return {
     /**
      * Upload dokumen baru khusus untuk grup.
