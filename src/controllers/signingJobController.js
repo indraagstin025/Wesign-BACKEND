@@ -7,7 +7,7 @@ import CommonError from "../errors/CommonError.js";
 /**
  * Membuat instance SigningJobController dengan dependency injection.
  *
- * @param {import("../services/signingJobService.js").SigningJobService} signingJobService
+ * @param {import("../application/signing-jobs/SigningJobUseCases.js").SigningJobUseCases} signingJobService
  */
 export const createSigningJobController = (signingJobService) => {
   if (!signingJobService) {
