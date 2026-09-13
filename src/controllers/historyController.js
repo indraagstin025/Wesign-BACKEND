@@ -2,7 +2,7 @@ import asyncHandler from "../utils/asyncHandler.js";
 
 /**
  * Membuat instance HistoryController dengan dependency injection.
- * @param {import('../services/historyService.js').HistoryService} historyService
+ * @param {import('../application/history/HistoryUseCases.js').HistoryUseCases} historyService
  */
 export const createHistoryController = (historyService) => {
   if (!historyService) {
@@ -28,7 +28,7 @@ export const createHistoryController = (historyService) => {
      * @error {401} User tidak authenticated
      * @error {500} Server error
      */
-    getMyHistory: asyncHandler(async (req, res, next) => {
+    getMyHistory: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
 
       // [BE-20] Forward optional pagination ke service. Kalau frontend tidak
