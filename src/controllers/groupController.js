@@ -86,7 +86,7 @@ const parseGroupDocumentSortBy = (value) => {
 
 /**
  * Membuat instance GroupController dengan dependency injection.
- * @param {import('../services/groupService.js').GroupService} groupService - Instance logika bisnis grup.
+ * @param {import('../application/group-management/GroupUseCases.js').GroupUseCases} groupService - Instance logika bisnis grup.
  * @returns {object} Kumpulan method controller untuk manajemen grup.
  */
 export const createGroupController = (groupService) => {
