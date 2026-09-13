@@ -1,25 +1,15 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import { validateFiniteNumber } from "../utils/validationUtils.js";
+import { getRealIpAddress } from "../utils/requestHelper.js";
 import GroupError from "../errors/GroupError.js";
 
-/**
- * Helper IP Address
- */
-const getRealIpAddress = (req) => {
-  const forwardedFor = req.headers["x-forwarded-for"];
-  if (forwardedFor && typeof forwardedFor === "string") {
-    return forwardedFor.split(",")[0].trim();
-  }
-  return req.ip || req.connection.remoteAddress;
-};
-
-export const createGroupSignatureController = (groupSignatureService, groupDocumentService, io) => {
+export const createGroupSignatureController = (groupSignatureService, groupDocumentService, _io) => {
   return {
     /**
      * @description User menandatangani dokumen grup (Draft -> Final)
      */
-    signDocument: asyncHandler(async (req, res, next) => {
+    signDocument: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const documentId = req.params.documentId || req.body.documentId;
 
@@ -63,7 +53,7 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
     /**
      * @description Simpan draft tanda tangan (drop awal sebelum finalisasi)
      */
-    saveDraft: asyncHandler(async (req, res, next) => {
+    saveDraft: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { documentId } = req.params;
 
@@ -98,7 +88,7 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
     /**
      * @description Update posisi draft tanda tangan saat di-drag atau di-resize
      */
-    updateDraftPosition: asyncHandler(async (req, res, next) => {
+    updateDraftPosition: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { signatureId } = req.params;
       const { positionX, positionY, width, height, pageNumber } = req.body;
@@ -127,7 +117,7 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
     /**
      * @description Hapus draft tanda tangan
      */
-    deleteDraft: asyncHandler(async (req, res, next) => {
+    deleteDraft: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { signatureId } = req.params;
 
@@ -140,7 +130,7 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
     /**
      * @description Finalisasi dokumen grup setelah semua tanda tangan selesai
      */
-    finalizeGroupDocument: asyncHandler(async (req, res, next) => {
+    finalizeGroupDocument: asyncHandler(async (req, res) => {
       const adminId = req.user?.id;
       const { groupId, documentId } = req.body;
 
@@ -178,7 +168,7 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
      * @description Signer menolak dokumen grup (reject)
      * @route POST /api/group-signatures/:documentId/reject
      */
-    rejectDocument: asyncHandler(async (req, res, next) => {
+    rejectDocument: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { documentId } = req.params;
       const { reason } = req.body;
