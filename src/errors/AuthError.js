@@ -10,11 +10,6 @@ class AuthError extends BaseError {
     super(code, statusCode, message);
   }
 
-  /**
-   *
-   * @param message
-   * @returns {AuthError}
-   */
   static MissingToken(message = "Akses ditolak. Token tidak ditemukan.") {
     return new AuthError("MISSING_TOKEN", 401, message);
   }
@@ -31,11 +26,6 @@ class AuthError extends BaseError {
     return new AuthError("EMAIL_NOT_VERIFIED", 403, message);
   }
 
-  /**
-   *
-   * @param message
-   * @returns {AuthError}
-   */
   static UserNotFound(message = "User tidak ditemukan.") {
     return new AuthError("USER_NOT_FOUND", 404, message);
   }
@@ -48,15 +38,14 @@ class AuthError extends BaseError {
     return new AuthError("INVALID_CREDENTIALS", 401, message);
   }
 
+  static AccountLocked(message = "Akun sementara dikunci karena terlalu banyak percobaan login yang gagal. Silakan coba lagi setelah 15 menit.") {
+    return new AuthError("ACCOUNT_LOCKED", 429, message);
+  }
+
   static PasswordTooWeak(message = "Password tidak memenuhi syarat.") {
     return new AuthError("PASSWORD_TOO_WEAK", 400, message);
   }
 
-  /**
-   *
-   * @param message
-   * @returns {AuthError}
-   */
   static ResetPasswordExpired(message = "Token reset password kadaluarsa.") {
     return new AuthError("RESET_PASSWORD_EXPIRED", 400, message);
   }
@@ -65,17 +54,14 @@ class AuthError extends BaseError {
     return new AuthError("RESET_PASSWORD_INVALID", 400, message);
   }
 
-  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static SupabaseError(message = "Terjadi kesalahan pada Supabase Auth.") {
     return new AuthError("SUPABASE_ERROR", 502, message);
   }
 
-  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static DatabaseError(message = "Terjadi kesalahan pada database.") {
     return new AuthError("DATABASE_ERROR", 500, message);
   }
 
-  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
   static NetworkError(message = "Koneksi ke server lambat atau tidak stabil.") {
     return new AuthError("NETWORK_ERROR", 503, message);
   }
