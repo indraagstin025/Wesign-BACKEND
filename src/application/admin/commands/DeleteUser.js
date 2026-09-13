@@ -1,5 +1,5 @@
 import { invalidateAuthUserCache } from "../../../middleware/authMiddleware.js";
-import { invalidateUserCache } from "../../../services/userService.js";
+import { invalidateUserCache } from "../../users/UserCacheHelper.js";
 import AdminError from "../../../errors/AdminError.js";
 
 export default class DeleteUser {
