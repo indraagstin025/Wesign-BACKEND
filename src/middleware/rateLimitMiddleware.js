@@ -1,49 +1,100 @@
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import rateLimit, { MemoryStore } from "express-rate-limit";
 import { RedisStore } from "rate-limit-redis";
 import { getClient, isReady } from "../lib/cache.js";
+import { getRealIpAddress } from "../utils/requestHelper.js";
 
 /**
- * [Redis P3-3] Factory untuk Redis store rate-limit yang shared antar
- *   instance. Bila Redis tidak tersedia (REDIS_URL belum di-set, koneksi
- *   gagal), return undefined → express-rate-limit fallback ke in-memory store
- *   (single-instance behavior, sama seperti sebelumnya).
- *
- *   Multi-instance impact: tanpa Redis store, rate limit terhitung per-instance.
- *   Attacker dengan 5 percobaan login lewat 5 instance berbeda = 25 total
- *   percobaan. Dengan Redis shared, count global per IP/user.
- *
- * @param {string} prefix - Namespace key di Redis (mis. `rl:auth:`)
- * @returns {object|undefined}
+ * Dynamic Redis Store adapter untuk express-rate-limit.
+ * - Secara otomatis mengaktifkan RedisStore begitu Redis client siap (setelah initCache).
+ * - Fallback secara aman ke MemoryStore lokal bila Redis belum ready atau down.
+ * - Menjamin sinkronisasi rate limiting multi-instance di production tanpa masalah race condition saat import.
  */
-const _createRedisStore = (prefix) => {
-  // Bila cache module belum ready, pakai default in-memory store.
-  if (!isReady()) return undefined;
-  const client = getClient();
-  if (!client) return undefined;
+class DynamicRedisStore {
+  constructor({ prefix }) {
+    this.prefix = prefix;
+    this.memoryStore = new MemoryStore();
+    this.redisStore = null;
+    this.options = null;
+  }
 
-  return new RedisStore({
-    sendCommand: (...args) => client.sendCommand(args),
-    prefix,
-  });
-};
+  init(options) {
+    this.options = options;
+    this.memoryStore.init(options);
+  }
+
+  _getStore() {
+    if (isReady()) {
+      const client = getClient();
+      if (client && !this.redisStore) {
+        try {
+          this.redisStore = new RedisStore({
+            sendCommand: (...args) => client.sendCommand(args),
+            prefix: this.prefix,
+          });
+          if (this.options) {
+            this.redisStore.init(this.options);
+          }
+        } catch (err) {
+          console.warn(`[RateLimit] Gagal inisialisasi RedisStore (${this.prefix}):`, err.message);
+          this.redisStore = null;
+        }
+      }
+      if (this.redisStore) return this.redisStore;
+    }
+    return this.memoryStore;
+  }
+
+  async increment(key) {
+    try {
+      return await this._getStore().increment(key);
+    } catch (err) {
+      console.warn(`[RateLimit] Error pada store increment (${this.prefix}):`, err.message);
+      return await this.memoryStore.increment(key);
+    }
+  }
+
+  async decrement(key) {
+    try {
+      return await this._getStore().decrement(key);
+    } catch (err) {
+      return await this.memoryStore.decrement(key);
+    }
+  }
+
+  async resetKey(key) {
+    try {
+      return await this._getStore().resetKey(key);
+    } catch (err) {
+      return await this.memoryStore.resetKey(key);
+    }
+  }
+
+  async resetAll() {
+    try {
+      return await this._getStore().resetAll();
+    } catch (err) {
+      return await this.memoryStore.resetAll();
+    }
+  }
+}
 
 /**
  * Handler Khusus saat User Terkena Limit
- * Standard API menggunakan error 429
+ * Standard API menggunakan HTTP 429 dengan format JSON terstruktur
  */
 const rateLimitHandler = (req, res, next, options) => {
   return res.status(options.statusCode).json({
-    status: "error",
+    status: "fail",
+    code: "RATE_LIMIT_EXCEEDED",
     message: options.message,
     retryAfter: Math.ceil(options.windowMs / 1000), // Seconds
   });
 };
 
 /**
- * Rate Limiter Khusus Untuk Authentication (Login, Register).
+ * Rate Limiter Khusus Untuk Authentication (Login, Register, Forgot Password).
  * Membatasi setiap IP Address hanya boleh mencoba 5 kali per 15 Menit.
- *
- * [Redis P3-3] Kalau Redis tersedia, count shared antar instance.
+ * Menggunakan getRealIpAddress untuk mencegah bypass via rotasi header IP.
  */
 export const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 menit referensi waktu
@@ -51,13 +102,14 @@ export const authRateLimiter = rateLimit({
   message: "Terlalu banyak percobaan masuk/daftar. Silakan coba lagi setelah 15 menit untuk alasan keamanan.",
   standardHeaders: true, // Return X-RateLimit-* headers di Response
   legacyHeaders: false, // Disable X-RateLimit-* headers lama
+  keyGenerator: (req) => getRealIpAddress(req),
   handler: rateLimitHandler,
-  store: _createRedisStore("rl:auth:"),
+  store: new DynamicRedisStore({ prefix: "rl:auth:" }),
 });
 
 /**
  * Rate Limiter Khusus Untuk Unggah Dokumen.
- * Membatasi setiap IP Address hanya boleh mengunggah 20 file per Jam.
+ * Membatasi setiap user (atau IP) hanya boleh mengunggah 20 file per Jam.
  * Mencegah penyalahgunaan kapasitas penyimpanan (Spam Upload).
  */
 export const documentUploadRateLimiter = rateLimit({
@@ -66,12 +118,9 @@ export const documentUploadRateLimiter = rateLimit({
   message: "Batas unggah dokumen tercapai (20 file/jam). Silakan tinggalkan aplikasi sejenak dan coba lagi nanti.",
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
   handler: rateLimitHandler,
-  // [FIX SECURITY-L8] Limiter berjalan per-user (post-auth) bila tersedia,
-  // fallback ke IP. Mencegah bypass via rotasi IP / proxy pool untuk endpoint
-  // yang sudah ber-auth. Endpoint upload dokumen selalu di-protect authMiddleware.
-  keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
-  store: _createRedisStore("rl:docupload:"),
+  store: new DynamicRedisStore({ prefix: "rl:docupload:" }),
 });
 
 /**
@@ -85,9 +134,9 @@ export const packageUploadRateLimiter = rateLimit({
   message: "Batas upload paket tercapai (10 request/jam). Silakan coba lagi nanti.",
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
   handler: rateLimitHandler,
-  keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
-  store: _createRedisStore("rl:pkgupload:"),
+  store: new DynamicRedisStore({ prefix: "rl:pkgupload:" }),
 });
 
 /**
@@ -101,29 +150,15 @@ export const refreshTokenRateLimiter = rateLimit({
   message: "Terlalu banyak percobaan refresh token. Silakan coba lagi setelah beberapa saat.",
   standardHeaders: true,
   legacyHeaders: false,
-  // [FIX SECURITY-L4] Header bypass `x-skip-rate-limit` dihapus. Sebelumnya
-  // skip() mengembalikan true bila NODE_ENV === "development" DAN header
-  // tersebut diset. Bila NODE_ENV salah set di production (config drift),
-  // attacker dapat bypass limiter dan brute force refresh-token. Bypass
-  // dev-only sebaiknya dilakukan di tooling test (mock limiter), bukan
-  // di-bake ke binary production.
+  keyGenerator: (req) => getRealIpAddress(req),
   handler: rateLimitHandler,
-  store: _createRedisStore("rl:refresh:"),
+  store: new DynamicRedisStore({ prefix: "rl:refresh:" }),
 });
 
 /**
- * [BE-22] Rate Limiter Untuk Endpoint Verifikasi Publik (QR scan, PIN unlock,
- *   file hash check). Endpoint publik (tanpa auth) yang potensial di-abuse
- *   via UUID acak — setiap miss = 3× DB query worst case (BE-3 discovery
- *   mode). BE-3 cache sudah skip 2/3 round-trip pada repeat verify, tapi
- *   first-time miss tetap mahal — perlu rate limit per IP supaya brute force
- *   UUID tidak membanjiri DB.
- *
- *   30 req/menit = ~1 verify per 2 detik. User normal yang scan QR + unlock
- *   PIN + verify file dalam 1 sesi = ~3-5 request, jauh di bawah limit.
- *   Attacker yang spam UUID acak akan ter-blok.
- *
- *   Pakai `ipKeyGenerator` karena endpoint publik, tidak ada `req.user`.
+ * Rate Limiter Untuk Endpoint Verifikasi Publik (QR scan, PIN unlock, file hash check).
+ * Endpoint publik (tanpa auth) yang potensial di-abuse via UUID acak.
+ * 30 req/menit per IP.
  */
 export const verificationRateLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 menit
@@ -131,7 +166,7 @@ export const verificationRateLimiter = rateLimit({
   message: "Terlalu banyak permintaan verifikasi. Tunggu sebentar lalu coba lagi.",
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => ipKeyGenerator(req.ip),
+  keyGenerator: (req) => getRealIpAddress(req),
   handler: rateLimitHandler,
-  store: _createRedisStore("rl:verify:"),
+  store: new DynamicRedisStore({ prefix: "rl:verify:" }),
 });
