@@ -1,5 +1,5 @@
 import { invalidateAuthUserCache } from "../../../middleware/authMiddleware.js";
-import { invalidateUserCache } from "../../../services/userService.js";
+import { invalidateUserCache } from "../../users/UserCacheHelper.js";
 
 export default class UpdateUser {
   constructor(adminRepository) {
