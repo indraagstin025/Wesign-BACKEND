@@ -1,11 +1,13 @@
+import { getRealIpAddress } from "../../utils/requestHelper.js";
+
 export default class AuditService {
   constructor(auditRepository) {
     this.auditRepository = auditRepository;
   }
 
   async log(action, actorId, targetId, description, req = null) {
-    const ipAddress = req ? req.headers["x-forwarded-for"] || req.socket.remoteAddress : null;
-    const userAgent = req ? req.headers["user-agent"] : null;
+    const ipAddress = req ? getRealIpAddress(req) : null;
+    const userAgent = req ? req.headers?.["user-agent"] || null : null;
 
     return this.auditRepository.createLog({
       action,
