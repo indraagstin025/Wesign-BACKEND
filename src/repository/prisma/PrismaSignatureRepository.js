@@ -9,7 +9,7 @@ export class PrismaSignatureRepository extends SignatureRepository {
 
   async create(data) {
     try {
-      const { id, type, documentVersionId, userId, ...rest } = data;
+      const { documentVersionId, userId, ...rest } = data;
       return await this.prisma.signaturePersonal.create({
         data: {
           documentVersion: { connect: { id: documentVersionId } },
