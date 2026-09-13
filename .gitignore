@@ -4,7 +4,6 @@ node_modules
 
 /generated/prisma
 
-server.js
 .idea
 
 .env.example
