@@ -589,7 +589,7 @@ class PrismaAuthRepository extends AuthRepository {
     }
   }
 
-  async handleOAuthCallback(accessToken, refreshToken) {
+  async handleOAuthCallback(_accessToken, _refreshToken) {
     throw CommonError.InternalServerError("OAuth tidak didukung pada repository ini.");
   }
 }
