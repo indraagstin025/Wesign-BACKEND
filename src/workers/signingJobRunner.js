@@ -31,7 +31,7 @@ import { PrismaGroupDocumentWorkflowRepository } from "../repository/prisma/Pris
 import { PdfSigningThreadPool } from "./pdfSigningThreadPool.js";
 import { SigningJobProcessor } from "./signingJobProcessor.js";
 import { SigningOutcomeHandlers } from "./signingOutcomeHandlers.js";
-import { AuditService } from "../services/auditService.js";
+import AuditService from "../infrastructure/audit/AuditService.js";
 import { PrismaAuditLogRepository } from "../repository/prisma/PrismaAuditLogRepository.js";
 
 function resolveWorkerId() {
