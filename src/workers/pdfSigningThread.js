@@ -21,7 +21,7 @@ import "dotenv/config";
 import { parentPort, threadId } from "worker_threads";
 import { PrismaClient } from "@prisma/client";
 
-import { signPdfDocument } from "../services/pdfSigningCore.js";
+import { signPdfDocument } from "../infrastructure/pdf/PdfSigningCore.js";
 import { PrismaVersionRepository } from "../repository/prisma/PrismaVersionRepository.js";
 import BackblazeFileStorage from "../repository/backblaze/BackblazeFileStorage.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
