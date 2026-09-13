@@ -9,16 +9,7 @@ import {
   withReplayMarker,
 } from "../lib/idempotency.js";
 
-/**
- * Helper IP Address secara akurat (mendukung proxy/load balancer)
- */
-const getRealIpAddress = (req) => {
-  const forwardedFor = req.headers["x-forwarded-for"];
-  if (forwardedFor && typeof forwardedFor === "string") {
-    return forwardedFor.split(",")[0].trim();
-  }
-  return req.ip || req.connection.remoteAddress;
-};
+import { getRealIpAddress } from "../utils/requestHelper.js";
 
 const MAX_PACKAGE_PAGE_LIMIT = 50;
 
@@ -29,7 +20,7 @@ const parsePositiveInt = (value, fallback) => {
 
 /**
  * Membuat instance PackageController dengan dependency injection.
- * @param {import('../services/packageService.js').PackageService} packageService - Instance logika bisnis untuk paket dokumen.
+ * @param {import('../application/packages/PackageUseCases.js').PackageUseCases} packageService - Instance logika bisnis untuk paket dokumen.
  * @returns {object} Kumpulan method controller untuk manajemen paket tanda tangan.
  */
 export const createPackageController = (packageService) => {
@@ -42,7 +33,7 @@ export const createPackageController = (packageService) => {
      * @description Membuat paket baru (envelope) yang berisi beberapa dokumen untuk ditandatangani sekaligus.
      * @route   POST /api/packages
      */
-    createPackage: asyncHandler(async (req, res, next) => {
+    createPackage: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { documentIds, title, label } = req.body;
 
@@ -60,7 +51,7 @@ export const createPackageController = (packageService) => {
      *   gagal validasi dilaporkan per-file.
      * @route   POST /api/packages/upload
      */
-    uploadPackage: asyncHandler(async (req, res, next) => {
+    uploadPackage: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { title, label } = req.body;
       const files = req.files;
@@ -114,7 +105,7 @@ export const createPackageController = (packageService) => {
      * @description Mendapatkan batch presigned upload URLs untuk upload langsung (HTTP PUT) dokumen paket ke Backblaze B2.
      * @route   POST /api/packages/presigned-urls
      */
-    getBatchPresignedUrls: asyncHandler(async (req, res, next) => {
+    getBatchPresignedUrls: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { files } = req.body;
 
@@ -130,7 +121,7 @@ export const createPackageController = (packageService) => {
      * @description Konfirmasi direct upload untuk batch paket dokumen setelah selesai di-PUT ke Backblaze B2.
      * @route   POST /api/packages/confirm-upload
      */
-    confirmPackageUpload: asyncHandler(async (req, res, next) => {
+    confirmPackageUpload: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { title, label, documents } = req.body;
 
@@ -160,7 +151,7 @@ export const createPackageController = (packageService) => {
      * @description Mengambil detail lengkap sebuah paket.
      * @route   GET /api/packages/:packageId
      */
-    getPackageDetails: asyncHandler(async (req, res, next) => {
+    getPackageDetails: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { packageId } = req.params;
 
@@ -172,7 +163,7 @@ export const createPackageController = (packageService) => {
      * @description Get a list of all packages for the logged-in user with pagination.
      * @route   GET /api/packages?page=1&limit=5&status=&search=
      */
-    getAllPackages: asyncHandler(async (req, res, next) => {
+    getAllPackages: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const page = parsePositiveInt(req.query.page, 1);
       const limit = Math.min(parsePositiveInt(req.query.limit, 5), MAX_PACKAGE_PAGE_LIMIT);
@@ -187,7 +178,7 @@ export const createPackageController = (packageService) => {
      * @description Memproses tanda tangan untuk semua dokumen di dalam paket sekaligus.
      * @route   POST /api/packages/:packageId/sign
      */
-    signPackage: asyncHandler(async (req, res, next) => {
+    signPackage: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { packageId } = req.params;
       const { signatures, auditTrailMode } = req.body;
@@ -228,7 +219,7 @@ export const createPackageController = (packageService) => {
      * @description Update Paket (title, label)
      * @route   PUT /api/packages/:packageId
      */
-    updatePackage: asyncHandler(async (req, res, next) => {
+    updatePackage: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { packageId } = req.params;
       const { title, label } = req.body;
@@ -241,7 +232,7 @@ export const createPackageController = (packageService) => {
      * @description Hapus Paket
      * @route   DELETE /api/packages/:packageId
      */
-    deletePackage: asyncHandler(async (req, res, next) => {
+    deletePackage: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
       const { packageId } = req.params;
 
