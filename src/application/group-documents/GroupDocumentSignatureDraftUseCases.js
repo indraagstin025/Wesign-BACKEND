@@ -1,5 +1,4 @@
 import CommonError from "../../errors/CommonError.js";
-import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
 
 export class GroupDocumentSignatureDraftUseCases {
   constructor(context) {
@@ -31,7 +30,7 @@ export class GroupDocumentSignatureDraftUseCases {
     const payload = {
       userId: safeUserId,
       documentVersionId: document.currentVersionId,
-      status: "draft",
+      status: "DRAFT",
       method: signatureData.method || "canvas",
       category: signatureData.category || "signing",
       metadata: signatureData.metadata || undefined,
@@ -64,7 +63,7 @@ export class GroupDocumentSignatureDraftUseCases {
     const result = await ctx.groupSignatureRepository.updateConditional({
       id: signatureId,
       signerId: String(userId),
-      requireStatus: 'draft',
+      requireStatus: 'DRAFT',
       data: {
         positionX: positionData.positionX,
         positionY: positionData.positionY,
@@ -80,7 +79,7 @@ export class GroupDocumentSignatureDraftUseCases {
       if (String(existing.signerId) !== String(userId)) {
         throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
       }
-      if (existing.status !== "draft") {
+      if (existing.status !== "DRAFT" && existing.status !== "draft") {
         throw CommonError.BadRequest("Tanda tangan final tidak dapat diubah posisinya.");
       }
       throw CommonError.BadRequest("Update posisi gagal — silakan refresh halaman.");
@@ -97,7 +96,7 @@ export class GroupDocumentSignatureDraftUseCases {
     if (String(existing.signerId) !== String(userId)) {
       throw CommonError.Forbidden("Anda tidak memiliki izin menghapus tanda tangan ini.");
     }
-    if (existing.status !== "draft") {
+    if (existing.status !== "DRAFT" && existing.status !== "draft") {
       throw CommonError.BadRequest("Tanda tangan final tidak dapat dihapus.");
     }
 
