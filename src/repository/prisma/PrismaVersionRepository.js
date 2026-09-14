@@ -3,8 +3,6 @@ import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import {
   DocumentScope,
-  scopeFromDocument,
-  scopeToVersionData,
   scopeToWhere,
 } from "../../domain/DocumentScope.js";
 
@@ -32,17 +30,30 @@ export class PrismaVersionRepository extends VersionRepository {
         throw DocumentError.NotFound(data.documentId);
       }
 
-      const scope = scopeFromDocument(document);
+      // Hitung versionNumber berikutnya secara deterministik
+      let nextVersionNumber = data.versionNumber;
+      if (!nextVersionNumber) {
+        const lastVersion = await this.prisma.documentVersion.findFirst({
+          where: { documentId: data.documentId },
+          orderBy: { versionNumber: "desc" },
+          select: { versionNumber: true },
+        });
+        nextVersionNumber = (lastVersion?.versionNumber || 0) + 1;
+      }
 
       return await this.prisma.documentVersion.create({
         data: {
           documentId: data.documentId,
+          versionNumber: nextVersionNumber,
           userId: data.userId,
-          ...scopeToVersionData(scope, document.userId),
           url: data.url,
+          storageKey: data.storageKey || null,
           hash: data.hash,
+          fileSize: data.fileSize || null,
+          pageCount: data.pageCount || null,
           signedFileHash: data.signedFileHash || null,
           auditTrailUrl: data.auditTrailUrl || null,
+          description: data.description || null,
         },
       });
     } catch (err) {
@@ -143,8 +154,10 @@ export class PrismaVersionRepository extends VersionRepository {
         select: {
           id: true,
           documentId: true,
+          versionNumber: true,
           userId: true,
           url: true,
+          storageKey: true,
           hash: true,
           document: {
             select: { id: true, title: true },
@@ -199,9 +212,13 @@ export class PrismaVersionRepository extends VersionRepository {
         select: {
           id: true,
           documentId: true,
+          versionNumber: true,
           userId: true,
           url: true,
+          storageKey: true,
           hash: true,
+          fileSize: true,
+          pageCount: true,
           signedFileHash: true,
           auditTrailUrl: true,
           createdAt: true,
@@ -419,3 +436,5 @@ export class PrismaVersionRepository extends VersionRepository {
     }
   }
 }
+
+export default PrismaVersionRepository;
