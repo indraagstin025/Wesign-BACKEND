@@ -26,7 +26,11 @@ export class GroupDocumentSignatureSigningUseCases {
     const payload = {
       userId: safeUserId,
       documentVersionId: currentVersionId,
-      status: "final",
+      status: "SIGNED",
+      storageKey: signatureData.storageKey || null,
+      consentText: signatureData.consentText || null,
+      consentTimestamp: signatureData.consentTimestamp ? new Date(signatureData.consentTimestamp) : null,
+      signerPublicKey: signatureData.signerPublicKey || null,
       method: signatureData.method || "canvas",
       category: signatureData.category || "signing",
       metadata: signatureData.metadata || undefined,
@@ -86,7 +90,7 @@ export class GroupDocumentSignatureSigningUseCases {
     const existingRequest = await ctx.groupDocumentSignerRepository.findByUserAndDoc(safeUserId, documentId);
     const existingSignature = existingRequest?.signatureGroup;
 
-    if (existingRequest?.status === "SIGNED" && existingSignature?.status === "final") {
+    if (existingRequest?.status === "SIGNED" && (existingSignature?.status === "SIGNED" || existingSignature?.status === "final")) {
       const pendingCount = await ctx.groupDocumentSignerRepository.countPendingSigners(documentId);
 
       logger.info(`[GroupDocumentSignatureSigningUseCases] Group signer retry resolved as already signed: document=${documentId} user=${safeUserId}`);
