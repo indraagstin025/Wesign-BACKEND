@@ -57,7 +57,6 @@ class PrismaUserRepository extends UserRepository {
         profilePictureUrl: true,
         isSuperAdmin: true,
         userStatus: true,
-        premiumUntil: true,
         createdAt: true,
         updatedAt: true,
       },
@@ -114,7 +113,6 @@ class PrismaUserRepository extends UserRepository {
           address: true,
           profilePictureUrl: true,
           userStatus: true,
-          premiumUntil: true,
           updatedAt: true,
         },
       });
