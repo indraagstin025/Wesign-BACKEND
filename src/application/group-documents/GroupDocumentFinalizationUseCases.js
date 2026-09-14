@@ -44,7 +44,9 @@ export class GroupDocumentFinalizationUseCases {
     }
 
     const signaturesData = await ctx.groupSignatureRepository.findAllByVersionId(document.currentVersionId);
-    const allSignatures = (signaturesData || []).filter((signature) => signature.status === "final");
+    const allSignatures = (signaturesData || []).filter(
+      (signature) => signature.status === "SIGNED" || signature.status === "final"
+    );
 
     if (!allSignatures?.length) throw CommonError.BadRequest("Tidak ada tanda tangan final untuk dibakar.");
 
