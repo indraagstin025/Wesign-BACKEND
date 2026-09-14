@@ -1,7 +1,7 @@
 import GroupDocumentWorkflowRepository from "../interface/GroupDocumentWorkflowRepository.js";
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
-import { DocumentScope, scopeToVersionData, scopeToWhere } from "../../domain/DocumentScope.js";
+import { DocumentScope, scopeToWhere } from "../../domain/DocumentScope.js";
 import { DOCUMENT_STATUS } from "../../config/constants.js";
 
 const DEFAULT_TRANSACTION_MAX_WAIT_MS = 10000;
@@ -26,7 +26,18 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
     this.prisma = prisma;
   }
 
-  async createGroupDocumentAtomic({ userId, groupId, title, url, hash, signerUserIds = [], maxFiles }) {
+  async createGroupDocumentAtomic({
+    userId,
+    groupId,
+    title,
+    url,
+    hash,
+    signerUserIds = [],
+    maxFiles,
+    storageKey = null,
+    fileSize = null,
+    pageCount = null,
+  }) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this._lockGroup(tx, groupId);
@@ -36,7 +47,6 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
         await this._assertGroupTitleAvailable(tx, groupId, title);
         await this._assertAllMembers(tx, groupId, signerUserIds);
 
-        const groupScope = DocumentScope.group(groupId);
         const document = await tx.document.create({
           data: {
             userId,
@@ -49,9 +59,12 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
         const version = await tx.documentVersion.create({
           data: {
             documentId: document.id,
+            versionNumber: 1,
             userId,
-            ...scopeToVersionData(groupScope, userId),
             url,
+            storageKey,
+            fileSize,
+            pageCount,
             hash,
           },
         });
@@ -113,11 +126,6 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           include: { currentVersion: true },
         });
 
-        await tx.documentVersion.updateMany({
-          where: { documentId },
-          data: scopeToVersionData(DocumentScope.group(groupId), updatedDoc.userId),
-        });
-
         if (signerUserIds.length > 0) {
           await tx.groupDocumentSigner.createMany({
             data: this._uniqueUserIds(signerUserIds).map((signerId) => ({
@@ -172,11 +180,6 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
             status: DOCUMENT_STATUS.DRAFT,
           },
           include: { currentVersion: true },
-        });
-
-        await tx.documentVersion.updateMany({
-          where: { documentId },
-          data: scopeToVersionData(DocumentScope.personal(updatedDoc.userId), updatedDoc.userId),
         });
 
         return updatedDoc;
@@ -266,6 +269,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
     userId,
     publicUrl,
     signedFileHash,
+    storageKey = null,
     auditTrailUrl = null,
     firstSignatureId = null,
     accessCode = null,
@@ -283,6 +287,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
             currentVersionId: true,
             status: true,
             signedFileUrl: true,
+            signedStorageKey: true,
           },
         });
         if (!document || document.groupId !== groupId) {
@@ -315,12 +320,20 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
         }
 
         if (!version) {
+          const lastVersion = await tx.documentVersion.findFirst({
+            where: { documentId },
+            orderBy: { versionNumber: "desc" },
+            select: { versionNumber: true },
+          });
+          const nextVersionNumber = (lastVersion?.versionNumber || 0) + 1;
+
           version = await tx.documentVersion.create({
             data: {
               documentId,
+              versionNumber: nextVersionNumber,
               userId,
-              ...scopeToVersionData(DocumentScope.group(document.groupId), document.userId),
               url: publicUrl,
+              storageKey: storageKey || null,
               hash: signedFileHash,
               signedFileHash,
               auditTrailUrl,
@@ -342,6 +355,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
             currentVersionId: version.id,
             status: DOCUMENT_STATUS.COMPLETED,
             signedFileUrl: version.url,
+            signedStorageKey: version.storageKey || storageKey || null,
           },
         });
 
@@ -472,8 +486,10 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
     return {
       id: true,
       documentId: true,
+      versionNumber: true,
       userId: true,
       url: true,
+      storageKey: true,
       hash: true,
       signedFileHash: true,
       auditTrailUrl: true,
@@ -484,7 +500,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
   async _findFinalAccessCode(tx, documentId) {
     const signature = await tx.signatureGroup.findFirst({
       where: {
-        status: "final",
+        status: "SIGNED",
         accessCode: { not: null },
         requestData: {
           is: { documentId },
