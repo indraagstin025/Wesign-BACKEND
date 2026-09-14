@@ -164,6 +164,41 @@ export function applySoftDeleteExtension(prisma) {
           return query(args);
         },
       },
+      user: {
+        async delete({ model, operation, args, query }) {
+          return prisma.user.update({
+            where: args.where,
+            data: { deletedAt: new Date() },
+          });
+        },
+        async deleteMany({ model, operation, args, query }) {
+          return prisma.user.updateMany({
+            where: args.where,
+            data: { deletedAt: new Date() },
+          });
+        },
+        async findFirst({ model, operation, args, query }) {
+          if (!args.where) args.where = {};
+          if (args.where.deletedAt === undefined) {
+            args.where.deletedAt = null;
+          }
+          return query(args);
+        },
+        async findMany({ model, operation, args, query }) {
+          if (!args.where) args.where = {};
+          if (args.where.deletedAt === undefined) {
+            args.where.deletedAt = null;
+          }
+          return query(args);
+        },
+        async count({ model, operation, args, query }) {
+          if (!args.where) args.where = {};
+          if (args.where.deletedAt === undefined) {
+            args.where.deletedAt = null;
+          }
+          return query(args);
+        },
+      },
     },
   });
 }
