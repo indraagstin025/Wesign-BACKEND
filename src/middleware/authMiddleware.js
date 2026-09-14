@@ -82,7 +82,6 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
             profilePictureUrl: true,
             isSuperAdmin: true,
             userStatus: true,
-            premiumUntil: true,
             createdAt: true,
             updatedAt: true,
           },
@@ -105,7 +104,7 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
       email: user.email,
       name: user.name,
       role: user.isSuperAdmin ? "super_admin" : "basic_user",
-      userStatus: user.userStatus || "FREE",
+      userStatus: user.userStatus || "ACTIVE",
     };
 
     // [PERF] Attach full profile untuk downstream controller (e.g. /users/me)
