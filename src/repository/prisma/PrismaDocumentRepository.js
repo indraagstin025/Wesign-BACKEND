@@ -7,8 +7,6 @@ import DocumentError from "../../errors/DocumentError.js";
 import { DOCUMENT_TYPES } from "../../config/constants.js";
 import {
   DocumentScope,
-  scopeFromDocument,
-  scopeToVersionData,
   scopeToWhere,
 } from "../../domain/DocumentScope.js";
 
@@ -46,7 +44,7 @@ export class PrismaDocumentRepository extends DocumentRepository {
    * @throws {DocumentError} `AlreadyExists` bila hash sudah ada di dokumen personal user;
    *   `DuplicateTitle` bila judul sudah dipakai user.
    */
-  async createWithFirstVersion(userId, title, url, hash, type = "General") {
+  async createWithFirstVersion(userId, title, url, hash, type = "General", extraData = {}) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         if (!DocumentScope.isPackageItemType(type)) {
@@ -73,9 +71,6 @@ export class PrismaDocumentRepository extends DocumentRepository {
         }
 
         const initialStatus = type === "General" ? "pending" : "draft";
-        const scope = DocumentScope.isPackageItemType(type)
-          ? DocumentScope.packageItem(userId)
-          : DocumentScope.personal(userId);
 
         const document = await tx.document.create({
           data: {
@@ -89,9 +84,12 @@ export class PrismaDocumentRepository extends DocumentRepository {
         const version = await tx.documentVersion.create({
           data: {
             documentId: document.id,
+            versionNumber: 1,
             userId: userId,
-            ...scopeToVersionData(scope, userId),
             url,
+            storageKey: extraData?.storageKey || null,
+            fileSize: extraData?.fileSize || null,
+            pageCount: extraData?.pageCount || null,
             hash,
           },
         });
@@ -318,9 +316,12 @@ export class PrismaDocumentRepository extends DocumentRepository {
         const version = await tx.documentVersion.create({
           data: {
             documentId: document.id,
+            versionNumber: 1,
             userId,
-            ...scopeToVersionData(groupScope, userId),
             url,
+            storageKey: options?.storageKey || null,
+            fileSize: options?.fileSize || null,
+            pageCount: options?.pageCount || null,
             hash,
           },
         });
@@ -401,46 +402,16 @@ export class PrismaDocumentRepository extends DocumentRepository {
     }
 
     if (currentVersionId !== undefined) {
-      if (currentVersionId === null) {
-        finalData.currentVersion = { disconnect: true };
-      } else {
-        finalData.currentVersion = {
-          connect: { id: currentVersionId },
-        };
-      }
+      finalData.currentVersionId = currentVersionId;
     }
 
     try {
-      const shouldSyncVersionScope =
-        Object.prototype.hasOwnProperty.call(finalData, "groupId") ||
-        Object.prototype.hasOwnProperty.call(finalData, "type");
-
-      if (!shouldSyncVersionScope) {
-        return await this.prisma.document.update({
-          where: { id: documentId },
-          data: finalData,
-          include: {
-            currentVersion: true,
-          },
-        });
-      }
-
-      return await this.prisma.$transaction(async (tx) => {
-        const updatedDocument = await tx.document.update({
-          where: { id: documentId },
-          data: finalData,
-          include: {
-            currentVersion: true,
-          },
-        });
-
-        const scope = scopeFromDocument(updatedDocument);
-        await tx.documentVersion.updateMany({
-          where: { documentId },
-          data: scopeToVersionData(scope, updatedDocument.userId),
-        });
-
-        return updatedDocument;
+      return await this.prisma.document.update({
+        where: { id: documentId },
+        data: finalData,
+        include: {
+          currentVersion: true,
+        },
       });
     } catch (err) {
       if (err.code === "P2025") {
@@ -752,3 +723,5 @@ export class PrismaDocumentRepository extends DocumentRepository {
     };
   }
 }
+
+export default PrismaDocumentRepository;
