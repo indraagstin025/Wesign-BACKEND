@@ -32,6 +32,17 @@ class AuthRepository {
     throw new Error("Metode handleOAuthCallback belum diimplementasikan.");
   }
 
+  async handleGoogleAuth(googleProfile, fingerprint = {}) {
+    throw new Error("Metode handleGoogleAuth belum diimplementasikan.");
+  }
+
+  async createVerificationToken(userId, type, options = {}) {
+    throw new Error("Metode createVerificationToken belum diimplementasikan.");
+  }
+
+  async verifyAndConsumeToken(token, type) {
+    throw new Error("Metode verifyAndConsumeToken belum diimplementasikan.");
+  }
 }
 
 export default AuthRepository;
