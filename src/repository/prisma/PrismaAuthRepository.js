@@ -147,7 +147,12 @@ class PrismaAuthRepository extends AuthRepository {
   async registerUser(email, password, additionalData) {
     try {
       const existingUser = await this.prisma.user.findUnique({ where: { email } });
-      if (existingUser) throw AuthError.EmailAlreadyExist("Email sudah terdaftar.");
+      if (existingUser) {
+        if (existingUser.deletedAt) {
+          throw AuthError.EmailAlreadyExist("Email ini terikat dengan akun yang telah dinonaktifkan. Hubungi admin.");
+        }
+        throw AuthError.EmailAlreadyExist("Email sudah terdaftar.");
+      }
 
       const hashedPassword = await bcrypt.hash(password, 10);
 
@@ -164,15 +169,13 @@ class PrismaAuthRepository extends AuthRepository {
         select: { id: true, email: true, name: true }
       });
 
-      // --- EMAIL VERIFICATION ---
-      const verifyToken = jwt.sign(
-        { userId: newUser.id, action: 'verify_email' },
-        RESET_TOKEN_SECRET,
-        { expiresIn: "24h" }
-      );
+      // --- EMAIL VERIFICATION (Anti-Replay VerificationToken) ---
+      const dbVerifyToken = await this.createVerificationToken(newUser.id, "EMAIL_VERIFICATION", {
+        expiresInSeconds: 24 * 3600,
+      });
 
       const verifyBaseUrl = process.env.VERIFY_EMAIL_URL || "http://localhost:5173/verify-email";
-      const verifyUrl = `${verifyBaseUrl}?token=${verifyToken}`;
+      const verifyUrl = `${verifyBaseUrl}?token=${dbVerifyToken.token}`;
 
       let emailSent = false;
       if (this.emailService) {
@@ -223,6 +226,12 @@ class PrismaAuthRepository extends AuthRepository {
 
       const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
 
+      // [DEFENSE] Cek apakah akun dihapus (soft delete)
+      if (user && user.deletedAt) {
+        await bcrypt.compare(password || "", DUMMY_BCRYPT_HASH);
+        throw AuthError.InvalidCredentials("Akun ini telah dinonaktifkan atau dihapus. Silakan hubungi admin.");
+      }
+
       // 2. [DEFENSE] Mencegah User Enumeration via Timing Attack:
       // Bila user tidak ditemukan atau terdaftar via OAuth (tidak punya password), jalankan dummy bcrypt
       // agar waktu respons konstan (~100ms) dan penyerang tidak bisa mendeteksi eksistensi email.
@@ -258,6 +267,13 @@ class PrismaAuthRepository extends AuthRepository {
         } catch { /* non-fatal */ }
       }
 
+      // Check status keaktifan user
+      if (user.userStatus && user.userStatus !== "ACTIVE" && user.userStatus !== "FREE") {
+        throw AuthError.InvalidCredentials(
+          `Akun Anda telah ${user.userStatus === "SUSPENDED" ? "di-suspend" : "di-disable"}. Hubungi admin untuk informasi lebih lanjut.`
+        );
+      }
+
       if (!user.isVerified) {
         throw AuthError.EmailNotVerified("Silakan verifikasi email Anda terlebih dahulu.");
       }
@@ -279,7 +295,14 @@ class PrismaAuthRepository extends AuthRepository {
 
       const persistRedis = this._saveRefreshTokenToRedis(refreshToken, user.id, fingerprint);
 
-      await Promise.all([persistDb, persistRedis]);
+      const updateLastLogin = this.prisma.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      }).catch((err) => {
+        console.warn("[AUTH] Gagal update lastLoginAt:", err.message);
+      });
+
+      await Promise.all([persistDb, persistRedis, updateLastLogin]);
 
       return {
         session: { access_token: accessToken, refresh_token: refreshToken, expires_in: 900 },
@@ -343,6 +366,9 @@ class PrismaAuthRepository extends AuthRepository {
     });
     if (!storedToken) {
       throw AuthError.InvalidToken("Refresh token tidak ditemukan. Silakan login kembali.");
+    }
+    if (!storedToken.user || storedToken.user.deletedAt) {
+      throw AuthError.InvalidToken("Akun pengguna tidak ditemukan atau telah dinonaktifkan.");
     }
     return storedToken;
   }
@@ -484,21 +510,122 @@ class PrismaAuthRepository extends AuthRepository {
     return { success: true, message: "Berhasil keluar dan sesi dicabut." };
   }
 
+  // =============================================
+  // ✅ VERIFICATION TOKENS (Anti-Replay Security)
+  // =============================================
+
+  /**
+   * Membuat token verifikasi single-use (anti-replay) yang disimpan di tabel verification_tokens.
+   * Mendukung tipe: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'OTP_WHATSAPP'
+   *
+   * @param {string} userId - UUID user pemilik token
+   * @param {string} type - Tipe token ('EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'OTP_WHATSAPP')
+   * @param {object} [options]
+   * @param {number} [options.expiresInSeconds=900] - Default 15 menit (900 detik)
+   * @param {boolean} [options.isOtp=false] - Jika true, generate 6-digit numeric OTP
+   * @returns {Promise<object>} Objek VerificationToken yang tersimpan
+   */
+  async createVerificationToken(userId, type, { expiresInSeconds = 900, isOtp = false } = {}) {
+    if (!userId || !type) {
+      throw CommonError.BadRequest("userId dan type wajib disediakan untuk membuat VerificationToken.");
+    }
+
+    // Generate token string: 6-digit numeric OTP atau cryptographically random hex (64 chars)
+    let tokenString;
+    if (isOtp || type === "OTP_WHATSAPP") {
+      tokenString = String(crypto.randomInt(100000, 999999));
+    } else {
+      tokenString = crypto.randomBytes(32).toString("hex");
+    }
+
+    const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
+
+    // Tandai token lama bertipe sama milik user ini yang belum terpakai sebagai kadaluwarsa/isUsed: true
+    // agar hanya token terbaru yang aktif
+    await this.prisma.verificationToken.updateMany({
+      where: { userId, type, isUsed: false },
+      data: { isUsed: true },
+    }).catch(() => { /* non-fatal */ });
+
+    const verificationToken = await this.prisma.verificationToken.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId,
+        token: tokenString,
+        type,
+        expiresAt,
+        isUsed: false,
+      },
+    });
+
+    return verificationToken;
+  }
+
+  /**
+   * Memvalidasi dan langsung mengonsumsi token verifikasi (Anti-Replay Protection).
+   * Token yang sudah divalidasi akan otomatis di-update menjadi isUsed: true.
+   *
+   * @param {string} tokenString - String token atau kode OTP
+   * @param {string} [expectedType] - Validasi opsional terhadap tipe token
+   * @returns {Promise<{ token: object, user: object }>}
+   */
+  async verifyAndConsumeToken(tokenString, expectedType = null) {
+    if (!tokenString) {
+      throw AuthError.InvalidToken("Token verifikasi tidak boleh kosong.");
+    }
+
+    const record = await this.prisma.verificationToken.findUnique({
+      where: { token: tokenString },
+      include: { user: true },
+    });
+
+    if (!record) {
+      throw AuthError.InvalidToken("Token verifikasi tidak ditemukan atau tidak valid.");
+    }
+
+    if (expectedType && record.type !== expectedType) {
+      throw AuthError.InvalidToken(`Tipe token verifikasi tidak valid (diharapkan ${expectedType}).`);
+    }
+
+    if (record.isUsed) {
+      throw AuthError.InvalidToken("Token verifikasi ini sudah pernah digunakan (anti-replay). Silakan ajukan permintaan baru.");
+    }
+
+    if (new Date() > new Date(record.expiresAt)) {
+      throw AuthError.InvalidToken("Token verifikasi telah kedaluwarsa. Silakan ajukan permintaan baru.");
+    }
+
+    if (!record.user || record.user.deletedAt) {
+      throw AuthError.InvalidCredentials("Akun pengguna terkait telah dinonaktifkan atau dihapus.");
+    }
+
+    if (record.user.userStatus && record.user.userStatus !== "ACTIVE" && record.user.userStatus !== "FREE") {
+      throw AuthError.InvalidCredentials(
+        `Akun pengguna terkait telah ${record.user.userStatus === "SUSPENDED" ? "di-suspend" : "di-disable"}.`
+      );
+    }
+
+    // Konsumsi token (Anti-Replay): update isUsed menjadi true
+    const consumedToken = await this.prisma.verificationToken.update({
+      where: { id: record.id },
+      data: { isUsed: true },
+    });
+
+    return { token: consumedToken, user: record.user };
+  }
+
   async forgotPassword(email) {
     const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user) {
+    if (!user || user.deletedAt) {
       return { message: "Jika email tersebut terdaftar, tautan pengaturan ulang sandi telah dikirim." };
     }
 
-    const resetToken = jwt.sign(
-      { userId: user.id, action: 'reset_password' },
-      RESET_TOKEN_SECRET,
-      { expiresIn: "15m" }
-    );
+    // Buat database-backed VerificationToken anti-replay (berlaku 15 menit)
+    const dbToken = await this.createVerificationToken(user.id, "PASSWORD_RESET", { expiresInSeconds: 900 });
 
     // Kirim email reset password via EmailService
     const resetBaseUrl = process.env.RESET_PASSWORD_URL || "http://localhost:5173/reset-password";
-    const resetUrl = `${resetBaseUrl}?token=${resetToken}`;
+    const resetUrl = `${resetBaseUrl}?token=${dbToken.token}`;
 
     let emailSent = false;
     if (this.emailService) {
@@ -521,14 +648,26 @@ class PrismaAuthRepository extends AuthRepository {
 
   async resetPassword(token, newPassword) {
     try {
-      const decoded = jwt.verify(token, RESET_TOKEN_SECRET);
-      
-      if (decoded.action !== 'reset_password') {
-        throw AuthError.InvalidToken("Token tidak sah untuk reset password.");
-      }
+      let user;
 
-      const user = await this.prisma.user.findUnique({ where: { id: decoded.userId } });
-      if (!user) throw AuthError.UserNotFound("Pengguna tidak ditemukan.");
+      // 1. Cek apakah token tersimpan di basis data VerificationToken (Single-Use Anti-Replay)
+      const dbToken = await this.prisma.verificationToken.findUnique({
+        where: { token },
+        include: { user: true },
+      });
+
+      if (dbToken) {
+        const consumed = await this.verifyAndConsumeToken(token, "PASSWORD_RESET");
+        user = consumed.user;
+      } else {
+        // Fallback backward-compatible: verifikasi JWT legacy
+        const decoded = jwt.verify(token, RESET_TOKEN_SECRET);
+        if (decoded.action !== "reset_password") {
+          throw AuthError.InvalidToken("Token tidak sah untuk reset password.");
+        }
+        user = await this.prisma.user.findUnique({ where: { id: decoded.userId } });
+        if (!user || user.deletedAt) throw AuthError.UserNotFound("Pengguna tidak ditemukan.");
+      }
 
       // Cek apakah password baru sama dengan password lama
       if (user.password) {
@@ -542,7 +681,7 @@ class PrismaAuthRepository extends AuthRepository {
 
       await this.prisma.user.update({
         where: { id: user.id },
-        data: { password: hashedPassword }
+        data: { password: hashedPassword },
       });
 
       // ✅ [REDIS] Cabut semua refresh token aktif (user harus login ulang dengan password baru)
@@ -550,25 +689,36 @@ class PrismaAuthRepository extends AuthRepository {
 
       return { message: "Kata sandi Anda berhasil diperbarui. Silakan login kembali dengan kata sandi baru." };
     } catch (error) {
-      // Re-throw AuthError langsung (PasswordTooWeak, UserNotFound, dll)
       if (error instanceof AuthError) throw error;
-      if (error.name === 'TokenExpiredError') {
+      if (error.name === "TokenExpiredError") {
         throw AuthError.ResetPasswordExpired("Link reset kata sandi telah kedaluwarsa. Silakan request kembali.");
       }
-      throw AuthError.InvalidToken("Link reset kata sandi tidak valid atau rusak.");
+      throw AuthError.InvalidToken(error.message || "Link reset kata sandi tidak valid atau rusak.");
     }
   }
 
   async verifyEmail(token) {
     try {
-      const decoded = jwt.verify(token, RESET_TOKEN_SECRET);
-      
-      if (decoded.action !== 'verify_email') {
-        throw AuthError.InvalidToken("Token tidak sah untuk verifikasi email.");
-      }
+      let user;
 
-      const user = await this.prisma.user.findUnique({ where: { id: decoded.userId } });
-      if (!user) throw AuthError.UserNotFound("Pengguna tidak ditemukan.");
+      // 1. Cek apakah token tersimpan di basis data VerificationToken (Single-Use Anti-Replay)
+      const dbToken = await this.prisma.verificationToken.findUnique({
+        where: { token },
+        include: { user: true },
+      });
+
+      if (dbToken) {
+        const consumed = await this.verifyAndConsumeToken(token, "EMAIL_VERIFICATION");
+        user = consumed.user;
+      } else {
+        // Fallback backward-compatible: verifikasi JWT legacy
+        const decoded = jwt.verify(token, RESET_TOKEN_SECRET);
+        if (decoded.action !== "verify_email") {
+          throw AuthError.InvalidToken("Token tidak sah untuk verifikasi email.");
+        }
+        user = await this.prisma.user.findUnique({ where: { id: decoded.userId } });
+        if (!user || user.deletedAt) throw AuthError.UserNotFound("Pengguna tidak ditemukan.");
+      }
 
       if (user.isVerified) {
         return { message: "Email sudah terverifikasi sebelumnya." };
@@ -576,21 +726,144 @@ class PrismaAuthRepository extends AuthRepository {
 
       await this.prisma.user.update({
         where: { id: user.id },
-        data: { isVerified: true }
+        data: { isVerified: true },
       });
 
       return { message: "Email berhasil diverifikasi. Anda sekarang dapat login." };
     } catch (error) {
       if (error instanceof AuthError) throw error;
-      if (error.name === 'TokenExpiredError') {
+      if (error.name === "TokenExpiredError") {
         throw AuthError.InvalidToken("Link verifikasi email telah kedaluwarsa. Silakan request kembali.");
       }
-      throw AuthError.InvalidToken("Link verifikasi email tidak valid atau rusak.");
+      throw AuthError.InvalidToken(error.message || "Link verifikasi email tidak valid atau rusak.");
     }
   }
 
-  async handleOAuthCallback(_accessToken, _refreshToken) {
-    throw CommonError.InternalServerError("OAuth tidak didukung pada repository ini.");
+  /**
+   * Menangani alur login / registrasi instan Google OAuth 2.0.
+   * - Auto-provisioning akun baru (isVerified: true, authProvider: 'google')
+   * - Linking akun lama jika email cocok (tautkan googleId)
+   * - Blokir jika akun telah di-soft delete atau di-suspend
+   * - Penerbitan session JWT Access & Refresh Token
+   *
+   * @param {object} googleProfile
+   * @param {string} googleProfile.googleId - Sub identifier unik Google
+   * @param {string} googleProfile.email - Email pengguna dari Google
+   * @param {string} [googleProfile.name] - Nama lengkap dari Google
+   * @param {string} [googleProfile.picture] - URL foto profil dari Google
+   * @param {object} [fingerprint]
+   * @param {string} [fingerprint.ip]
+   * @param {string} [fingerprint.userAgent]
+   * @returns {Promise<{ session: object, user: object }>}
+   */
+  async handleGoogleAuth(googleProfile, fingerprint = {}) {
+    if (!googleProfile || !googleProfile.googleId || !googleProfile.email) {
+      throw AuthError.InvalidCredentials("Data profil Google tidak valid atau tidak lengkap.");
+    }
+
+    const email = googleProfile.email.toLowerCase().trim();
+    const googleId = String(googleProfile.googleId);
+    const name = googleProfile.name?.trim() || email.split("@")[0];
+    const picture = googleProfile.picture || null;
+
+    try {
+      // 1. Cari user berdasarkan email atau googleId (menggunakan findUnique agar tidak ter-bypass soft delete)
+      const existingUserByEmail = await this.prisma.user.findUnique({ where: { email } });
+      let user = existingUserByEmail;
+      if (!user && googleId) {
+        user = await this.prisma.user.findUnique({ where: { googleId } });
+      }
+
+      // 2. Jika user ditemukan, periksa apakah akun non-aktif / di-soft delete / di-suspend
+      if (user) {
+        if (user.deletedAt) {
+          throw AuthError.InvalidCredentials("Akun ini telah dinonaktifkan atau dihapus. Silakan hubungi admin.");
+        }
+
+        if (user.userStatus && user.userStatus !== "ACTIVE" && user.userStatus !== "FREE") {
+          throw AuthError.InvalidCredentials(
+            `Akun Anda telah ${user.userStatus === "SUSPENDED" ? "di-suspend" : "di-disable"}. Hubungi admin untuk informasi lebih lanjut.`
+          );
+        }
+
+        // Anomali keamanan: email cocok tapi akun sudah terikat googleId berbeda
+        if (user.googleId && user.googleId !== googleId) {
+          throw AuthError.InvalidCredentials("Email ini sudah terikat dengan akun Google yang berbeda.");
+        }
+
+        // Update data user: tautkan googleId jika belum ada, update lastLoginAt, avatarUrl jika kosong
+        user = await this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            googleId,
+            authProvider: user.authProvider === "local" ? "google" : user.authProvider,
+            isVerified: true,
+            lastLoginAt: new Date(),
+            ...(picture && !user.profilePictureUrl ? { profilePictureUrl: picture } : {}),
+          },
+        });
+      } else {
+        // 3. User baru -> Auto-provisioning akun baru via Google SSO
+        user = await this.prisma.user.create({
+          data: {
+            id: crypto.randomUUID(),
+            email,
+            name,
+            password: null, // Akun SSO Google tidak memiliki password lokal
+            googleId,
+            authProvider: "google",
+            profilePictureUrl: picture,
+            isVerified: true,
+            userStatus: "ACTIVE",
+            lastLoginAt: new Date(),
+          },
+        });
+      }
+
+      // 4. Terbitkan token sesi (Access Token & Refresh Token)
+      const accessToken = this._generateAccessToken(user);
+      const refreshToken = this._generateRefreshToken(user);
+
+      const persistDb = this.prisma.refreshToken.create({
+        data: {
+          token: refreshToken,
+          userId: user.id,
+          ipAddress: fingerprint?.ip || null,
+          userAgent: fingerprint?.userAgent || null,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        },
+      }).catch((err) => {
+        console.warn("[AUTH] Gagal persist refresh token ke Postgres:", err.message);
+      });
+
+      const persistRedis = this._saveRefreshTokenToRedis(refreshToken, user.id, fingerprint);
+
+      await Promise.all([persistDb, persistRedis]);
+
+      return {
+        session: { access_token: accessToken, refresh_token: refreshToken, expires_in: 900 },
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          profilePictureUrl: user.profilePictureUrl || null,
+          authProvider: user.authProvider,
+          isSuperAdmin: user.isSuperAdmin,
+          isVerified: user.isVerified,
+          userStatus: user.userStatus,
+        },
+      };
+    } catch (error) {
+      if (error instanceof AuthError) throw error;
+      if (error.code === "P2002") {
+        throw AuthError.InvalidCredentials("Akun Google atau email ini telah digunakan oleh akun lain.");
+      }
+      throw CommonError.InternalServerError("Terjadi kesalahan pada server saat memproses autentikasi Google.");
+    }
+  }
+
+  async handleOAuthCallback(googleProfile, fingerprint = {}) {
+    return this.handleGoogleAuth(googleProfile, fingerprint);
   }
 }
 
