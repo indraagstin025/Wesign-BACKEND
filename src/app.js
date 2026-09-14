@@ -8,6 +8,7 @@
 import express from "express";
 import "dotenv/config";
 import cors from "cors";
+import cookieParser from "cookie-parser";
 import morgan from "morgan";
 import swaggerUi from "swagger-ui-express";
 import swaggerJsdoc from "swagger-jsdoc";
@@ -149,6 +150,7 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   };
   app.use(morgan(":method :url :status :res[content-length] - :response-time ms", { stream: morganStream }));
 
+  app.use(cookieParser());
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
