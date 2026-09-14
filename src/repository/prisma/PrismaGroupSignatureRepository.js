@@ -1,5 +1,6 @@
 import GroupSignatureRepository from "../interface/GroupSignatureRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import { normalizeSignatureStatus } from "../../config/constants.js";
 
 export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
     constructor(prisma) {
@@ -20,6 +21,11 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
         const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
         if (!VALID_METHODS.includes(method)) method = 'canvas';
 
+        const status = normalizeSignatureStatus(rest.status || (rest.signedAt ? "SIGNED" : "DRAFT"));
+        const signedAt = rest.signedAt !== undefined
+            ? rest.signedAt
+            : (status === "SIGNED" ? new Date() : null);
+
         return this.prisma.signatureGroup.create({
             data: {
                 id: id,
@@ -33,18 +39,22 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                 width: parseFloat(rest.width || 0),
                 height: parseFloat(rest.height || 0),
                 signatureImageUrl: rest.signatureImageUrl || "",
+                storageKey: rest.storageKey || null,
+                consentText: rest.consentText || null,
+                consentTimestamp: rest.consentTimestamp ? new Date(rest.consentTimestamp) : null,
+                signerPublicKey: rest.signerPublicKey || null,
                 method,
                 category: rest.category || "signing",
                 metadata: rest.metadata || undefined,
-                status: rest.status || "draft",
+                status,
 
                 // [FIX] Data Audit & Security (PENTING)
                 ipAddress: rest.ipAddress || null,
                 userAgent: rest.userAgent || null,
                 accessCode: rest.accessCode || null,
 
-                // ✅ Use signedAt from payload if provided, otherwise use current time
-                signedAt: rest.signedAt || new Date(),
+                // PP 71/2019: signedAt diisi saat ditandatangani, null saat draft
+                signedAt,
             },
             include: {
                 signer: { select: { id: true, name: true, email: true } },
@@ -128,11 +138,13 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
         if (data.height !== undefined) cleanData.height = data.height;
         if (data.pageNumber !== undefined) cleanData.pageNumber = data.pageNumber;
 
+        const normalizedRequireStatus = requireStatus ? normalizeSignatureStatus(requireStatus) : undefined;
+
         return this.prisma.signatureGroup.updateMany({
             where: {
                 id,
                 signerId,
-                ...(requireStatus ? { status: requireStatus } : {}),
+                ...(normalizedRequireStatus ? { status: normalizedRequireStatus } : {}),
             },
             data: cleanData,
         });
@@ -217,7 +229,7 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
     async findFinalAccessCodeByDocumentId(documentId) {
         const signature = await this.prisma.signatureGroup.findFirst({
             where: {
-                status: "final",
+                status: "SIGNED",
                 accessCode: { not: null },
                 requestData: {
                     is: { documentId },
@@ -234,16 +246,20 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
      * [UPDATE]
      * [FIX #15] Logika `signedAt` dibuat eksplisit:
      *   - Jika caller memberikan `signedAt`, pakai itu.
-     *   - Jika status diset ke 'final' dan caller tidak memberikan `signedAt`, set ke `new Date()`.
+     *   - Jika status diset ke 'SIGNED' / 'final' dan caller tidak memberikan `signedAt`, set ke `new Date()`.
      *   - Selain itu, biarkan undefined (tidak menggeser nilai existing).
-     * Tidak lagi men-trigger update `signedAt` hanya berdasarkan kehadiran `ipAddress`.
      */
     async update(id, data) {
         try {
+            let statusValue;
+            if (data.status !== undefined) {
+                statusValue = normalizeSignatureStatus(data.status);
+            }
+
             let signedAtValue;
             if (data.signedAt !== undefined) {
                 signedAtValue = data.signedAt;
-            } else if (data.status === "final") {
+            } else if (statusValue === "SIGNED" || data.status === "final") {
                 signedAtValue = new Date();
             } else {
                 signedAtValue = undefined;
@@ -264,8 +280,12 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                     height: data.height !== undefined ? parseFloat(data.height) : undefined,
                     pageNumber: data.pageNumber,
                     signatureImageUrl: data.signatureImageUrl,
+                    storageKey: data.storageKey,
+                    consentText: data.consentText,
+                    consentTimestamp: data.consentTimestamp !== undefined ? (data.consentTimestamp ? new Date(data.consentTimestamp) : null) : undefined,
+                    signerPublicKey: data.signerPublicKey,
                     method,
-                    status: data.status,
+                    status: statusValue,
                     ipAddress: data.ipAddress,
                     userAgent: data.userAgent,
                     accessCode: data.accessCode,
@@ -306,7 +326,7 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
         return this.prisma.signatureGroup.deleteMany({
             where: {
                 signerId: userId,
-                status: "draft",
+                status: "DRAFT",
                 documentVersion: {
                     documentId: documentId,
                 },
@@ -335,7 +355,7 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
      * [H-1, H-2] Atomic transaction untuk flow signing group:
      *   1. SELECT FOR UPDATE pada Document row → serialize concurrent signers
      *      pada dokumen yang sama (mencegah race count pending → notif ganda).
-     *   2. Create/update signature row (final).
+     *   2. Create/update signature row (SIGNED).
      *   3. Update GroupDocumentSigner status PENDING → SIGNED.
      *   4. Count pending signers → decide isReadyToFinalize.
      *
@@ -364,6 +384,9 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
             if (method === 'signature') method = 'canvas';
             if (!VALID_METHODS.includes(method)) method = 'canvas';
 
+            const status = "SIGNED";
+            const signedAt = payload.signedAt ? new Date(payload.signedAt) : new Date();
+
             let finalSignature;
             if (existingSignatureId) {
                 finalSignature = await tx.signatureGroup.update({
@@ -375,12 +398,16 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                         height: parseFloat(payload.height || 0),
                         pageNumber: payload.pageNumber,
                         signatureImageUrl: payload.signatureImageUrl,
+                        storageKey: payload.storageKey || null,
+                        consentText: payload.consentText || null,
+                        consentTimestamp: payload.consentTimestamp ? new Date(payload.consentTimestamp) : null,
+                        signerPublicKey: payload.signerPublicKey || null,
                         method,
-                        status: payload.status || "final",
+                        status,
                         ipAddress: payload.ipAddress || null,
                         userAgent: payload.userAgent || null,
                         accessCode: payload.accessCode ?? null,
-                        signedAt: payload.signedAt || new Date(),
+                        signedAt,
                     },
                     include: {
                         signer: { select: { id: true, name: true, email: true } },
@@ -397,14 +424,18 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                         width: parseFloat(payload.width || 0),
                         height: parseFloat(payload.height || 0),
                         signatureImageUrl: payload.signatureImageUrl || "",
+                        storageKey: payload.storageKey || null,
+                        consentText: payload.consentText || null,
+                        consentTimestamp: payload.consentTimestamp ? new Date(payload.consentTimestamp) : null,
+                        signerPublicKey: payload.signerPublicKey || null,
                         method,
                         category: payload.category || "signing",
                         metadata: payload.metadata || undefined,
-                        status: payload.status || "final",
+                        status,
                         ipAddress: payload.ipAddress || null,
                         userAgent: payload.userAgent || null,
                         accessCode: payload.accessCode ?? null,
-                        signedAt: payload.signedAt || new Date(),
+                        signedAt,
                     },
                     include: {
                         signer: { select: { id: true, name: true, email: true } },
@@ -442,3 +473,5 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
         });
     }
 }
+
+export default PrismaGroupSignatureRepository;
