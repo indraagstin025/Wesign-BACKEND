@@ -34,6 +34,7 @@ import { EmailService } from "./infrastructure/email/EmailService.js";
 import AuditService from "./infrastructure/audit/AuditService.js";
 import WhatsAppNotificationService from "./infrastructure/notifications/WhatsAppNotificationService.js";
 import { PDFService } from "./infrastructure/pdf/PdfService.js";
+import { GoogleOAuthService } from "./infrastructure/auth/GoogleOAuthService.js";
 
 // Use Cases (Application Layer)
 import { AuthUseCases } from "./application/auth/AuthUseCases.js";
@@ -78,6 +79,7 @@ export const createContainer = (prisma, io = null) => {
   const emailService = new EmailService();
   const fileStorage = new BackblazeFileStorage();
   const avatarStorage = new SupabaseAvatarStorage();
+  const googleOAuthService = new GoogleOAuthService();
 
   // 2. Repositories
   const authRepository = new PrismaAuthRepository(prisma, { emailService });
@@ -110,7 +112,7 @@ export const createContainer = (prisma, io = null) => {
     groupMemberRepository,
   });
 
-  const authUseCases = new AuthUseCases(authRepository);
+  const authUseCases = new AuthUseCases(authRepository, googleOAuthService);
   const userUseCases = new UserUseCases(userRepository, avatarStorage);
   const adminUseCases = new AdminUseCases(adminRepository, auditService, fileStorage);
   const dashboardUseCases = new DashboardUseCases(dashboardRepository, groupDocumentSignerRepository);
@@ -242,6 +244,7 @@ export const createContainer = (prisma, io = null) => {
       fileStorage,
       avatarStorage,
       emailService,
+      googleOAuthService,
       auditService,
       notificationService,
       pdfService,
