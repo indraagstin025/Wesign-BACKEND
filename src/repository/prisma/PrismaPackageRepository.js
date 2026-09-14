@@ -1,5 +1,6 @@
 import PackageRepository from "../interface/PackageRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import { normalizeSignatureStatus } from "../../config/constants.js";
 
 export class PrismaPackageRepository extends PackageRepository {
   constructor(prisma) {
@@ -79,20 +80,23 @@ export class PrismaPackageRepository extends PackageRepository {
         }
 
         // Step 2: Create DocumentVersion (signed).
-        // scopeKind/scopeUserId/scopeGroupId mengikuti scope dokumen induk.
-        const scopeKind = document.groupId ? "group" : "personal";
-        const scopeUserId = document.userId;
-        const scopeGroupId = document.groupId || null;
+        const lastVersion = await tx.documentVersion.findFirst({
+          where: { documentId },
+          orderBy: { versionNumber: "desc" },
+          select: { versionNumber: true },
+        });
+        const nextVersionNumber = (lastVersion?.versionNumber || 0) + 1;
 
         const newVersion = await tx.documentVersion.create({
           data: {
             documentId,
+            versionNumber: nextVersionNumber,
             userId: newVersionData.userId,
-            scopeKind,
-            scopeUserId,
-            scopeGroupId,
             url: newVersionData.url,
+            storageKey: newVersionData.storageKey || null,
             hash: newVersionData.hash,
+            fileSize: newVersionData.fileSize || null,
+            pageCount: newVersionData.pageCount || null,
             signedFileHash: newVersionData.signedFileHash || null,
             auditTrailUrl: newVersionData.auditTrailUrl || null,
           },
@@ -299,6 +303,18 @@ export class PrismaPackageRepository extends PackageRepository {
         if (d.method === 'signature') d.method = 'canvas';
         if (d.method && !VALID_METHODS.includes(d.method)) d.method = 'canvas';
         if (!d.method) d.method = 'canvas';
+
+        d.status = normalizeSignatureStatus(d.status || (d.signedAt ? 'SIGNED' : 'DRAFT'));
+        if (d.status === 'SIGNED' && !d.signedAt) {
+          d.signedAt = new Date();
+        } else if (d.status === 'DRAFT' && !d.signedAt) {
+          d.signedAt = null;
+        }
+
+        if (d.consentTimestamp && typeof d.consentTimestamp === 'string') {
+          d.consentTimestamp = new Date(d.consentTimestamp);
+        }
+
         // Hapus field undefined agar Prisma tidak error
         if (d.metadata === undefined) delete d.metadata;
         if (d.category === undefined) delete d.category;
@@ -465,13 +481,27 @@ export class PrismaPackageRepository extends PackageRepository {
    */
   async updateSignature(signatureId, data) {
     try {
-      return await this.prisma.packageSignature.update({
-        where: {id: signatureId},
-        data: {
-          accessCode: data.accessCode,
-          retryCount: data.retryCount,
-          lockedUntil: data.lockedUntil,
+      const updateData = {};
+      if (data.accessCode !== undefined) updateData.accessCode = data.accessCode;
+      if (data.retryCount !== undefined) updateData.retryCount = data.retryCount;
+      if (data.lockedUntil !== undefined) updateData.lockedUntil = data.lockedUntil;
+      if (data.storageKey !== undefined) updateData.storageKey = data.storageKey;
+      if (data.consentText !== undefined) updateData.consentText = data.consentText;
+      if (data.consentTimestamp !== undefined) {
+        updateData.consentTimestamp = data.consentTimestamp ? new Date(data.consentTimestamp) : null;
+      }
+      if (data.signerPublicKey !== undefined) updateData.signerPublicKey = data.signerPublicKey;
+      if (data.status !== undefined) {
+        updateData.status = normalizeSignatureStatus(data.status);
+        if (updateData.status === 'SIGNED' && data.signedAt === undefined) {
+          updateData.signedAt = new Date();
         }
+      }
+      if (data.signedAt !== undefined) updateData.signedAt = data.signedAt;
+
+      return await this.prisma.packageSignature.update({
+        where: { id: signatureId },
+        data: updateData,
       });
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal update signature paket: ${error.message}`);
@@ -649,3 +679,5 @@ export class PrismaPackageRepository extends PackageRepository {
     }
   }
 }
+
+export default PrismaPackageRepository;
