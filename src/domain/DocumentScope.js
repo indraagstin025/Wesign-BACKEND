@@ -40,16 +40,13 @@ export function scopeFromDocument(document) {
   return DocumentScope.personal(document.userId);
 }
 
-export function scopeToVersionData(scope, ownerUserId = null) {
-  if (!scope?.kind) {
-    throw new Error("DocumentScope tidak valid.");
-  }
-
-  return {
-    scopeKind: scope.kind,
-    scopeUserId: scope.userId ?? ownerUserId,
-    scopeGroupId: scope.groupId ?? null,
-  };
+/**
+ * @deprecated Kolom scopeKind, scopeUserId, scopeGroupId sudah dinormalisasi dan dihapus dari document_versions.
+ * Scope kini sepenuhnya dikelola di level model Document (userId & groupId).
+ * Method ini dipertahankan sebagai no-op untuk mencegah breaking change pada modul pemanggil lama.
+ */
+export function scopeToVersionData(_scope, _ownerUserId = null) {
+  return {};
 }
 
 export function scopeToWhere(scope) {
