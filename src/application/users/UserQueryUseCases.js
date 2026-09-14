@@ -30,7 +30,7 @@ export class UserQueryUseCases {
   /**
    * Mengambil profil user login.
    * Mengubah path file menjadi Public URL bersih.
-   * [NOTE] Data 'userStatus' dan 'premiumUntil' otomatis terbawa karena
+   * [NOTE] Data 'userStatus' otomatis terbawa karena
    * update pada PrismaUserRepository.
    */
   async getMyProfile(userId) {
