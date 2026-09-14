@@ -332,19 +332,26 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
         UPDATE "public"."signing_jobs"
         SET
           "status" = 'processing'::"signing_job_status",
-          "locked_at" = NOW(),
+          "locked_at" = (NOW() AT TIME ZONE 'UTC'),
           "locked_by" = ${workerId},
-          "started_at" = COALESCE("started_at", NOW()),
+          "lease_until" = (NOW() AT TIME ZONE 'UTC') + (${lockTimeoutMs}::int * INTERVAL '1 millisecond'),
+          "started_at" = COALESCE("started_at", (NOW() AT TIME ZONE 'UTC')),
           "attempt_count" = "attempt_count" + 1,
-          "updated_at" = NOW()
+          "updated_at" = (NOW() AT TIME ZONE 'UTC')
         WHERE "id" = (
           SELECT "id"
           FROM "public"."signing_jobs"
           WHERE
-            "status" = 'queued'::"signing_job_status"
+            (
+              "status" = 'queued'::"signing_job_status"
+              AND ("next_retry_at" IS NULL OR "next_retry_at" <= (NOW() AT TIME ZONE 'UTC'))
+            )
             OR (
               "status" = 'processing'::"signing_job_status"
-              AND "locked_at" < NOW() - (${lockTimeoutMs}::int * INTERVAL '1 millisecond')
+              AND (
+                ("lease_until" IS NOT NULL AND "lease_until" < (NOW() AT TIME ZONE 'UTC'))
+                OR ("lease_until" IS NULL AND "locked_at" < (NOW() AT TIME ZONE 'UTC') - (${lockTimeoutMs}::int * INTERVAL '1 millisecond'))
+              )
             )
           ORDER BY "created_at" ASC
           LIMIT 1
@@ -362,9 +369,10 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
   /**
    * @inheritdoc
    */
-  async heartbeat({ jobId, workerId }) {
+  async heartbeat({ jobId, workerId, lockTimeoutMs = 60000 }) {
     if (!jobId || !workerId) return false;
     try {
+      const leaseUntil = new Date(Date.now() + lockTimeoutMs);
       const result = await this.prisma.signingJob.updateMany({
         where: {
           id: jobId,
@@ -373,6 +381,7 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
         },
         data: {
           lockedAt: new Date(),
+          leaseUntil,
         },
       });
       return result.count > 0;
@@ -427,6 +436,7 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
           errorCode: null,
           lockedAt: null,
           lockedBy: null,
+          leaseUntil: null,
         },
       });
       return result.count > 0;
@@ -458,6 +468,7 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
             failedAt: new Date(),
             lockedAt: null,
             lockedBy: null,
+            leaseUntil: null,
           },
         });
         if (result.count > 0) {
@@ -474,11 +485,12 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
   /**
    * @inheritdoc
    */
-  async requeueTransient({ jobId, workerId, errorCode, errorMessage }) {
+  async requeueTransient({ jobId, workerId, errorCode, errorMessage, retryDelayMs = null }) {
     if (!jobId || !workerId) {
       throw CommonError.BadRequest("jobId dan workerId wajib diisi untuk requeueTransient.");
     }
     try {
+      const nextRetryAt = retryDelayMs ? new Date(Date.now() + retryDelayMs) : null;
       const result = await this.prisma.signingJob.updateMany({
         where: {
           id: jobId,
@@ -489,6 +501,8 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
           status: "queued",
           lockedAt: null,
           lockedBy: null,
+          leaseUntil: null,
+          nextRetryAt,
           errorCode: errorCode || null,
           errorMessage: errorMessage || null,
         },
@@ -546,6 +560,8 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
             status: "queued",
             lockedAt: null,
             lockedBy: null,
+            leaseUntil: null,
+            nextRetryAt: null,
             errorCode: null,
             errorMessage: null,
             failedAt: null,
@@ -588,6 +604,8 @@ export class PrismaSigningJobRepository extends SigningJobRepository {
       maxAttempts: row.max_attempts,
       lockedAt: row.locked_at,
       lockedBy: row.locked_by,
+      leaseUntil: row.lease_until,
+      nextRetryAt: row.next_retry_at,
       startedAt: row.started_at,
       completedAt: row.completed_at,
       failedAt: row.failed_at,
