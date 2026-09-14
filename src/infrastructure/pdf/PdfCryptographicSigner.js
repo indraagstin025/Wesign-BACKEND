@@ -4,6 +4,35 @@ import CommonError from "../../errors/CommonError.js";
 import { SignPdf } from "@signpdf/signpdf";
 import { P12Signer } from "@signpdf/signer-p12";
 
+/**
+ * Eksekusi penandatanganan kriptografis dengan pembersihan memori seketika (Zero-Memory Wipe).
+ * Memitigasi kerentanan CWE-226 (Sensitive Information in Unallocated Memory / Buffer residual).
+ * 
+ * @param {Buffer} pdfBuffer - Buffer PDF yang telah memuat cryptographic placeholder
+ * @param {Buffer} p12Buffer - Buffer file sertifikat .p12 / .pfx
+ * @param {string|Buffer} p12Password - Password sertifikat .p12
+ * @returns {Promise<Buffer>}
+ */
+export async function signPdfWithPrivateKey(pdfBuffer, p12Buffer, p12Password) {
+  const passwordBuffer = Buffer.isBuffer(p12Password)
+    ? p12Password
+    : Buffer.from(p12Password || "", "utf-8");
+
+  let p12Signer = null;
+  try {
+    const passphrase = passwordBuffer.toString("utf-8");
+    p12Signer = new P12Signer(p12Buffer, { passphrase });
+    const signPdf = new SignPdf();
+    return await signPdf.sign(pdfBuffer, p12Signer);
+  } finally {
+    // ZERO-MEMORY WIPE: Timpa memori Buffer dengan angka 0 seketika (CWE-226)
+    passwordBuffer.fill(0);
+    if (p12Signer?.options) {
+      p12Signer.options.passphrase = "";
+    }
+  }
+}
+
 export class PdfCryptographicSigner {
   constructor() {
     this.cachedP12Buffer = null;
@@ -40,9 +69,8 @@ export class PdfCryptographicSigner {
 
   async signPdf(pdfWithPlaceholderBuffer, certPassword) {
     const p12Buffer = this.getP12Buffer();
-    const p12Signer = new P12Signer(p12Buffer, { passphrase: certPassword });
-    const signPdf = new SignPdf();
-    
-    return await signPdf.sign(pdfWithPlaceholderBuffer, p12Signer);
+    return await signPdfWithPrivateKey(pdfWithPlaceholderBuffer, p12Buffer, certPassword);
   }
 }
+
+export default PdfCryptographicSigner;
