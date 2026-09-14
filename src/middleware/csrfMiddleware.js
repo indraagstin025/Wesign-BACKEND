@@ -17,6 +17,7 @@ const PUBLIC_CSRF_PATHS = Object.freeze([
   "/api/auth/reset-password",
   "/api/auth/refresh-token",
   "/api/auth/verify-email",
+  "/api/auth/google",
 ]);
 
 const memoryStore = new Map();
