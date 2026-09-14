@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import asyncHandler from "../utils/asyncHandler.js";
 import { getFingerprint } from "../utils/requestUtils.js";
 import { sendSuccess } from "../utils/responseHelper.js";
@@ -127,6 +128,92 @@ export const createAuthController = (authService) => {
         user: req.user,
         csrfToken: csrfToken,
       });
+    }),
+
+    /**
+     * Endpoint untuk inisiasi otorisasi Google OAuth 2.0 (SSO).
+     * Membentuk token state acak anti-CSRF, menyimpannya di cookie HttpOnly,
+     * dan mengarahkan browser pengguna ke halaman otorisasi Google.
+     */
+    googleAuth: asyncHandler(async (req, res) => {
+      const state = crypto.randomBytes(32).toString("hex");
+
+      res.cookie("oauth_state", state, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        maxAge: 5 * 60 * 1000, // 5 menit
+        path: "/",
+      });
+
+      const authUrl = authService.getGoogleAuthUrl(state);
+      return res.redirect(authUrl);
+    }),
+
+    /**
+     * Endpoint callback Google OAuth 2.0.
+     * Memvalidasi parameter state anti-CSRF dari cookie, menukarkan authorization code,
+     * dan mengarahkan user ke Frontend dengan token sesi.
+     */
+    googleCallback: asyncHandler(async (req, res) => {
+      const { code, state, error: googleError } = req.query;
+      const storedState =
+        req.cookies?.oauth_state ||
+        (req.headers.cookie && req.headers.cookie.match(/oauth_state=([^;]+)/)?.[1]);
+      const frontendUrl = (
+        process.env.FRONTEND_URL ||
+        process.env.CLIENT_URL ||
+        "http://localhost:5173"
+      ).replace(/\/$/, "");
+
+      // Selalu bersihkan cookie oauth_state setelah digunakan
+      res.clearCookie("oauth_state", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
+      });
+
+      // 1. Tangani jika pengguna membatalkan izin / Google mengembalikan error
+      if (googleError) {
+        console.warn("[OAuth] Google OAuth callback error:", googleError);
+        return res.redirect(
+          `${frontendUrl}/login?error=access_denied&details=${encodeURIComponent(String(googleError))}`
+        );
+      }
+
+      // 2. Proteksi Anti-CSRF: Validasi kecocokan state
+      if (!state || !storedState || state !== storedState) {
+        console.warn("[OAuth] State mismatch atau cookie hilang. Kemungkinan serangan CSRF.", {
+          receivedState: state,
+          storedState,
+        });
+        return res.redirect(`${frontendUrl}/login?error=csrf_detected`);
+      }
+
+      // 3. Validasi keberadaan authorization code
+      if (!code || typeof code !== "string" || code.trim() === "") {
+        return res.redirect(`${frontendUrl}/login?error=missing_code`);
+      }
+
+      // 4. Eksekusi use case Google Callback
+      const fingerprint = getFingerprint(req);
+      try {
+        const { session } = await authService.handleGoogleCallback(code.trim(), fingerprint);
+        const redirectUrl = new URL(`${frontendUrl}/auth/callback`);
+        redirectUrl.searchParams.set("token", session.access_token);
+        redirectUrl.searchParams.set("refresh_token", session.refresh_token);
+        if (session.expires_in) {
+          redirectUrl.searchParams.set("expires_in", String(session.expires_in));
+        }
+        return res.redirect(redirectUrl.toString());
+      } catch (err) {
+        console.error("[OAuth] Gagal memproses callback Google:", err.message);
+        const errorCode = err.code || "oauth_failed";
+        return res.redirect(
+          `${frontendUrl}/login?error=${encodeURIComponent(errorCode)}&message=${encodeURIComponent(err.message)}`
+        );
+      }
     }),
   };
 };
