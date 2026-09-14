@@ -1,5 +1,6 @@
 import SignatureRepository from "../interface/SignatureRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import { normalizeSignatureStatus } from "../../config/constants.js";
 
 export class PrismaSignatureRepository extends SignatureRepository {
   constructor(prisma) {
@@ -10,6 +11,11 @@ export class PrismaSignatureRepository extends SignatureRepository {
   async create(data) {
     try {
       const { documentVersionId, userId, ...rest } = data;
+      const status = normalizeSignatureStatus(rest.status || (rest.signedAt ? "SIGNED" : "DRAFT"));
+      const signedAt = rest.signedAt !== undefined
+        ? rest.signedAt
+        : (status === "SIGNED" ? new Date() : null);
+
       return await this.prisma.signaturePersonal.create({
         data: {
           documentVersion: { connect: { id: documentVersionId } },
@@ -20,10 +26,15 @@ export class PrismaSignatureRepository extends SignatureRepository {
           width: parseFloat(rest.width || 0),
           height: parseFloat(rest.height || 0),
           signatureImageUrl: rest.signatureImageUrl || "",
+          storageKey: rest.storageKey || null,
+          consentText: rest.consentText || null,
+          consentTimestamp: rest.consentTimestamp ? new Date(rest.consentTimestamp) : null,
+          signerPublicKey: rest.signerPublicKey || null,
           method: rest.method || "canvas",
           category: rest.category || "signing",
           metadata: rest.metadata || undefined,
-          status: rest.status || "final",
+          status,
+          signedAt,
           ipAddress: rest.ipAddress || null,
           userAgent: rest.userAgent || null,
           accessCode: rest.accessCode || null,
@@ -53,30 +64,12 @@ export class PrismaSignatureRepository extends SignatureRepository {
         }
       }
 
-      if (this.prisma.signaturePersonal.createManyAndReturn) {
-        return await this.prisma.signaturePersonal.createManyAndReturn({
-          data: dataArray.map((data) => ({
-            documentVersionId: data.documentVersionId,
-            signerId: data.userId,
-            pageNumber: data.pageNumber,
-            positionX: parseFloat(data.positionX),
-            positionY: parseFloat(data.positionY),
-            width: parseFloat(data.width || 0),
-            height: parseFloat(data.height || 0),
-            signatureImageUrl: data.signatureImageUrl || "",
-            method: data.method || "canvas",
-            category: data.category || "signing",
-            metadata: data.metadata || undefined,
-            status: data.status || "final",
-            ipAddress: data.ipAddress || null,
-            userAgent: data.userAgent || null,
-          })),
-        });
-      }
-
-      // Fallback: createMany + findMany
-      await this.prisma.signaturePersonal.createMany({
-        data: dataArray.map((data) => ({
+      const mapItem = (data) => {
+        const status = normalizeSignatureStatus(data.status || "SIGNED");
+        const signedAt = data.signedAt !== undefined
+          ? data.signedAt
+          : (status === "SIGNED" ? new Date() : null);
+        return {
           documentVersionId: data.documentVersionId,
           signerId: data.userId,
           pageNumber: data.pageNumber,
@@ -85,13 +78,29 @@ export class PrismaSignatureRepository extends SignatureRepository {
           width: parseFloat(data.width || 0),
           height: parseFloat(data.height || 0),
           signatureImageUrl: data.signatureImageUrl || "",
+          storageKey: data.storageKey || null,
+          consentText: data.consentText || null,
+          consentTimestamp: data.consentTimestamp ? new Date(data.consentTimestamp) : null,
+          signerPublicKey: data.signerPublicKey || null,
           method: data.method || "canvas",
           category: data.category || "signing",
           metadata: data.metadata || undefined,
-          status: data.status || "final",
+          status,
+          signedAt,
           ipAddress: data.ipAddress || null,
           userAgent: data.userAgent || null,
-        })),
+        };
+      };
+
+      if (this.prisma.signaturePersonal.createManyAndReturn) {
+        return await this.prisma.signaturePersonal.createManyAndReturn({
+          data: dataArray.map(mapItem),
+        });
+      }
+
+      // Fallback: createMany + findMany
+      await this.prisma.signaturePersonal.createMany({
+        data: dataArray.map(mapItem),
       });
 
       // Fetch back by documentVersionId + signerId (unique enough for this batch)
@@ -173,7 +182,7 @@ export class PrismaSignatureRepository extends SignatureRepository {
     try {
       const signature = await this.prisma.signaturePersonal.findFirst({
         where: {
-          status: "final",
+          status: "SIGNED",
           accessCode: { not: null },
           documentVersion: {
             documentId,
@@ -191,21 +200,34 @@ export class PrismaSignatureRepository extends SignatureRepository {
 
   async update(id, data) {
     try {
+      const updateData = {};
+      if (data.positionX !== undefined) updateData.positionX = parseFloat(data.positionX);
+      if (data.positionY !== undefined) updateData.positionY = parseFloat(data.positionY);
+      if (data.width !== undefined) updateData.width = parseFloat(data.width);
+      if (data.height !== undefined) updateData.height = parseFloat(data.height);
+      if (data.pageNumber !== undefined) updateData.pageNumber = data.pageNumber;
+      if (data.signatureImageUrl !== undefined) updateData.signatureImageUrl = data.signatureImageUrl;
+      if (data.storageKey !== undefined) updateData.storageKey = data.storageKey;
+      if (data.consentText !== undefined) updateData.consentText = data.consentText;
+      if (data.consentTimestamp !== undefined) {
+        updateData.consentTimestamp = data.consentTimestamp ? new Date(data.consentTimestamp) : null;
+      }
+      if (data.signerPublicKey !== undefined) updateData.signerPublicKey = data.signerPublicKey;
+      if (data.method !== undefined) updateData.method = data.method;
+      if (data.status !== undefined) {
+        updateData.status = normalizeSignatureStatus(data.status);
+        if (updateData.status === "SIGNED" && data.signedAt === undefined) {
+          updateData.signedAt = new Date();
+        }
+      }
+      if (data.signedAt !== undefined) updateData.signedAt = data.signedAt;
+      if (data.accessCode !== undefined) updateData.accessCode = data.accessCode;
+      if (data.retryCount !== undefined) updateData.retryCount = data.retryCount;
+      if (data.lockedUntil !== undefined) updateData.lockedUntil = data.lockedUntil;
+
       return await this.prisma.signaturePersonal.update({
         where: { id },
-        data: {
-          positionX: data.positionX !== undefined ? parseFloat(data.positionX) : undefined,
-          positionY: data.positionY !== undefined ? parseFloat(data.positionY) : undefined,
-          width: data.width !== undefined ? parseFloat(data.width) : undefined,
-          height: data.height !== undefined ? parseFloat(data.height) : undefined,
-          pageNumber: data.pageNumber,
-          signatureImageUrl: data.signatureImageUrl,
-          method: data.method,
-          status: data.status,
-          accessCode: data.accessCode,
-          retryCount: data.retryCount,
-          lockedUntil: data.lockedUntil,
-        },
+        data: updateData,
       });
     } catch (error) {
       if (error.code === "P2025") return null;
@@ -256,3 +278,5 @@ export class PrismaSignatureRepository extends SignatureRepository {
     }
   }
 }
+
+export default PrismaSignatureRepository;
