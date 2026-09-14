@@ -22,6 +22,13 @@ export default (authController) => {
   router.post("/verify-email", authRateLimiter, authController.verifyEmail);
 
   /**
+   * Rute Google OAuth 2.0 (SSO) Publik
+   * Alur: Rate Limit -> Controller (Set Anti-CSRF Cookie & Redirect ke Google)
+   */
+  router.get("/google", authRateLimiter, authController.googleAuth);
+  router.get("/google/callback", authRateLimiter, authController.googleCallback);
+
+  /**
    * Rute Semi-Publik (Tidak memerlukan Access Token, hanya Refresh Token di body)
    * Alur: Rate Limit -> Controller
    * PENTING: Endpoint ini TIDAK menggunakan authMiddleware karena
