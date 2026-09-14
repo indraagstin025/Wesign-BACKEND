@@ -36,6 +36,30 @@ export const DOCUMENT_STATUS = {
   ARCHIVED: "archived",
 };
 
+export const SIGNATURE_STATUS = Object.freeze({
+  DRAFT: "DRAFT",
+  PENDING: "PENDING",
+  SIGNED: "SIGNED",
+  REJECTED: "REJECTED",
+});
+
+export const AUDIT_TARGET_TYPE = Object.freeze({
+  USER: "USER",
+  DOCUMENT: "DOCUMENT",
+  DOCUMENT_VERSION: "DOCUMENT_VERSION",
+  SIGNATURE: "SIGNATURE",
+  PACKAGE: "PACKAGE",
+  GROUP: "GROUP",
+});
+
+export function normalizeSignatureStatus(status) {
+  if (!status) return SIGNATURE_STATUS.DRAFT;
+  const s = String(status).toUpperCase();
+  if (s === "FINAL") return SIGNATURE_STATUS.SIGNED;
+  if (Object.values(SIGNATURE_STATUS).includes(s)) return s;
+  return SIGNATURE_STATUS.DRAFT;
+}
+
 export const DOCUMENT_TYPES = {
   GENERAL: "General",
   GROUP: "Group",
