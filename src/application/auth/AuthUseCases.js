@@ -12,19 +12,29 @@ import VerifyEmail from "./commands/VerifyEmail.js";
  * UseCases untuk menangani logika bisnis autentikasi.
  */
 export class AuthUseCases {
-  constructor(authRepository) {
+  constructor(authRepository, googleOAuthService = null) {
     if (!authRepository) {
       throw CommonError.InternalServerError("AuthRepository harus disediakan.");
     }
-    
+
+    this.authRepository = authRepository;
+    this.googleOAuthService = googleOAuthService;
+
     this.registerUserUseCase = new RegisterUser(authRepository);
     this.loginUserUseCase = new LoginUser(authRepository);
     this.refreshTokenUseCase = new RefreshToken(authRepository);
     this.logoutUserUseCase = new LogoutUser(authRepository);
     this.forgotPasswordUseCase = new ForgotPassword(authRepository);
     this.resetPasswordUseCase = new ResetPassword(authRepository);
-    this.handleGoogleCallbackUseCase = new HandleGoogleCallback(authRepository);
+    this.handleGoogleCallbackUseCase = new HandleGoogleCallback(authRepository, googleOAuthService);
     this.verifyEmailUseCase = new VerifyEmail(authRepository);
+  }
+
+  getGoogleAuthUrl(state, options = {}) {
+    if (!this.googleOAuthService) {
+      throw CommonError.InternalServerError("GoogleOAuthService belum dikonfigurasi.");
+    }
+    return this.googleOAuthService.getAuthorizationUrl(state, options);
   }
 
   async registerUser(email, password, additionalData) {
@@ -51,8 +61,8 @@ export class AuthUseCases {
     return this.resetPasswordUseCase.execute(token, newPassword);
   }
 
-  async handleGoogleCallback(accessToken, refreshToken) {
-    return this.handleGoogleCallbackUseCase.execute(accessToken, refreshToken);
+  async handleGoogleCallback(codeOrParams, fingerprint) {
+    return this.handleGoogleCallbackUseCase.execute(codeOrParams, fingerprint);
   }
 
   async verifyEmail(token) {
