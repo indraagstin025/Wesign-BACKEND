@@ -20,7 +20,7 @@ async function runT18SecurityTests() {
   console.log("=======================================================\n");
 
   let passedCount = 0;
-  const totalTests = 8;
+  const totalTests = 9;
 
   // -------------------------------------------------------------
   // TEST 1: CSRF Security - Penolakan State Mismatch
@@ -271,6 +271,82 @@ async function runT18SecurityTests() {
     passedCount++;
   } catch (err) {
     console.error("  ❌ FAILED [TEST 8]:", err.message);
+  }
+
+  // -------------------------------------------------------------
+  // TEST 9: Anti-Collision Identity Defense (Task T-3.3)
+  // -------------------------------------------------------------
+  try {
+    console.log("\n▶ [TEST 9] Anti-Collision Defense: Deteksi konflik identitas akun Google & email ganda...");
+    const authRepo = container.repositories.authRepository;
+
+    const emailA = `collision.usera.${suffix}@example.com`;
+    const emailB = `collision.userb.${suffix}@example.com`;
+
+    const userA_Id = crypto.randomUUID();
+    const userA = await basePrisma.user.create({
+      data: {
+        id: userA_Id,
+        email: emailA,
+        name: "User A with Google",
+        googleId: `google-sub-a-${suffix}`,
+        authProvider: "google",
+        isVerified: true,
+        userStatus: "ACTIVE",
+      },
+    });
+    createdUserIds.push(userA.id);
+
+    const userB_Id = crypto.randomUUID();
+    const userB = await basePrisma.user.create({
+      data: {
+        id: userB_Id,
+        email: emailB,
+        name: "User B Local",
+        googleId: null,
+        authProvider: "local",
+        isVerified: true,
+        userStatus: "ACTIVE",
+      },
+    });
+    createdUserIds.push(userB.id);
+
+    // Kasus 1: googleId menunjuk ke User A, tapi email menunjuk ke User B
+    let threwCollision = false;
+    try {
+      await authRepo.handleGoogleAuth({
+        googleId: `google-sub-a-${suffix}`,
+        email: emailB,
+        name: "Conflicted User",
+      });
+    } catch (err) {
+      threwCollision = true;
+      if (!err.message.includes("Konflik identitas")) {
+        throw new Error(`Pesan error konflik identitas tidak sesuai: ${err.message}`, { cause: err });
+      }
+    }
+    if (!threwCollision) throw new Error("Collision akun Google (User A vs User B) gagal dideteksi!");
+
+    // Kasus 2: Email user sudah terikat googleId lain
+    let threwBound = false;
+    try {
+      await authRepo.handleGoogleAuth({
+        googleId: `different-google-sub-${suffix}`,
+        email: emailA,
+        name: "Hijack Attempt",
+      });
+    } catch (err) {
+      threwBound = true;
+      if (!err.message.includes("Email sudah terikat")) {
+        throw new Error(`Pesan error email terikat Google lain tidak sesuai: ${err.message}`, { cause: err });
+      }
+    }
+    if (!threwBound) throw new Error("Percobaan mengikat email yang sudah punya googleId berbeda gagal ditolak!");
+
+    console.log("  ✅ SUCCESS: Anti-collision berhasil menolak konflik identitas ganda dan pembajakan tautan Google ID.");
+    passedCount++;
+  } catch (err) {
+    console.error("  ❌ FAILED [TEST 9]:", err.message);
   }
 
   // Cleanup Database

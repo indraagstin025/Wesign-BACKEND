@@ -21,7 +21,7 @@ async function runT13Tests() {
   console.log("=======================================================\n");
 
   let passedCount = 0;
-  const totalTests = 7;
+  const totalTests = 8;
 
   // Mock Google OAuth Service
   const createMockOAuthService = (options = {}) => {
@@ -302,6 +302,50 @@ async function runT13Tests() {
     passedCount++;
   } catch (err) {
     console.error("  ❌ FAILED [TEST 7]:", err.message);
+  }
+
+  // -------------------------------------------------------------
+  // TEST 8: NEGATIVE PATH - Profil Google Email Belum Verified (Task T-3.1)
+  // -------------------------------------------------------------
+  try {
+    console.log("\n▶ [TEST 8] Negative Path: Profil Google dengan email belum verified ditolak...");
+    let repoCalled = false;
+    const mockRepo = {
+      handleGoogleAuth: async () => {
+        repoCalled = true;
+      },
+    };
+
+    const unverifiedOAuthService = {
+      exchangeCodeForTokens: async () => ({ access_token: "mock-access-token" }),
+      getUserInfo: async () => ({
+        googleId: "unverified-google-id-123",
+        email: "unverified@example.com",
+        name: "Unverified User",
+        picture: null,
+        isVerified: false, // Email belum diverifikasi di Google!
+      }),
+    };
+
+    const handleCallback = new HandleGoogleCallback(mockRepo, unverifiedOAuthService);
+
+    let threw = false;
+    try {
+      await handleCallback.execute("valid-code-for-unverified");
+    } catch (err) {
+      threw = true;
+      if (err.code !== "EMAIL_NOT_VERIFIED") {
+        throw new Error(`Seharusnya melempar EMAIL_NOT_VERIFIED, tapi mendapat: ${err.code} - ${err.message}`, { cause: err });
+      }
+    }
+
+    if (!threw) throw new Error("Seharusnya melempar error saat isVerified false.");
+    if (repoCalled) throw new Error("Repository tidak boleh dipanggil jika email Google belum verified.");
+
+    console.log("  ✅ SUCCESS: Profil Google belum verified berhasil ditolak dengan EMAIL_NOT_VERIFIED.");
+    passedCount++;
+  } catch (err) {
+    console.error("  ❌ FAILED [TEST 8]:", err.message);
   }
 
   // Cleanup DB

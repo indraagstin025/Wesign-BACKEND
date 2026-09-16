@@ -8,7 +8,7 @@ async function runT11Tests() {
   console.log("=======================================================\n");
 
   let passedCount = 0;
-  const totalTests = 9;
+  const totalTests = 10;
 
   const MOCK_CLIENT_ID = "mock-google-client-id-12345.apps.googleusercontent.com";
   const MOCK_CLIENT_SECRET = "mock-client-secret-xyz";
@@ -412,6 +412,47 @@ async function runT11Tests() {
     passedCount++;
   } catch (err) {
     console.error("  ❌ FAILED [TEST 9]:", err.message);
+  }
+
+  // -------------------------------------------------------------
+  // TEST 10: SECURITY - exchangeCodeForTokens tidak melakukan retry (Task T-3.2)
+  // -------------------------------------------------------------
+  try {
+    console.log("\n▶ [TEST 10] Security: exchangeCodeForTokens tidak melakukan retry saat gagal...");
+    let callCount = 0;
+    const mockFailingFetch = async () => {
+      callCount++;
+      return {
+        ok: false,
+        status: 500,
+        statusText: "Internal Server Error",
+        json: async () => ({ error: "server_error" }),
+      };
+    };
+
+    const service = new GoogleOAuthService({
+      clientId: MOCK_CLIENT_ID,
+      clientSecret: MOCK_CLIENT_SECRET,
+      callbackUrl: MOCK_CALLBACK_URL,
+      fetchFn: mockFailingFetch,
+    });
+
+    let threw = false;
+    try {
+      await service.exchangeCodeForTokens("mock-auth-code-123");
+    } catch {
+      threw = true;
+    }
+
+    if (!threw) throw new Error("Seharusnya melempar error saat HTTP 500");
+    if (callCount !== 1) {
+      throw new Error(`exchangeCodeForTokens memanggil fetch sebanyak ${callCount} kali. Seharusnya tepat 1 kali tanpa retry!`);
+    }
+
+    console.log("  ✅ SUCCESS: exchangeCodeForTokens dieksekusi tepat 1 kali tanpa retry.");
+    passedCount++;
+  } catch (err) {
+    console.error("  ❌ FAILED [TEST 10]:", err.message);
   }
 
   console.log("\n=======================================================");
