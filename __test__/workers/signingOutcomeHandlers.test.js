@@ -1,11 +1,11 @@
 import { jest } from "@jest/globals";
 
-jest.mock("../../src/services/groupCacheService.js", () => ({
+jest.mock("../../src/application/group-management/GroupCacheHelper.js", () => ({
   invalidateGroupDocumentMutationCache: jest.fn().mockResolvedValue(undefined),
 }));
 
 import { SigningOutcomeHandlers } from "../../src/workers/signingOutcomeHandlers.js";
-import { invalidateGroupDocumentMutationCache } from "../../src/services/groupCacheService.js";
+import { invalidateGroupDocumentMutationCache } from "../../src/application/group-management/GroupCacheHelper.js";
 
 describe("SigningOutcomeHandlers group_finalize", () => {
   it("GD-19: memakai finalizeGroupOutcomeAtomic dan tidak menulis outcome terpisah", async () => {

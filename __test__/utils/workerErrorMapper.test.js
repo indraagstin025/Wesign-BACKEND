@@ -224,13 +224,13 @@ describe("workerErrorMapper — fallback", () => {
     expect(r.transient).toBe(false);
   });
 
-  it("errorMessage diteruskan dari err.message bila ada", () => {
+  it("err tanpa pattern dikenali → menggunakan pesan fallback generik yang aman", () => {
     const r = mapWorkerError({ message: "Specific message" });
-    expect(r.errorMessage).toBe("Specific message");
+    expect(r.errorMessage).toBe("Terjadi kesalahan internal pada sistem saat memproses dokumen.");
   });
 
-  it("err.message kosong → fallback string default", () => {
+  it("err.message kosong → menggunakan pesan fallback generik yang aman", () => {
     const r = mapWorkerError({});
-    expect(r.errorMessage).toMatch(/Unknown/i);
+    expect(r.errorMessage).toBe("Terjadi kesalahan internal pada sistem saat memproses dokumen.");
   });
 });
