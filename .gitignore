@@ -28,3 +28,10 @@ docs/
 .idea/
 
 .github/
+
+# Temporary logs, reports, and scratch scripts
+*_output.txt
+*.html
+scripts/fix*
+.snyk
+.snykignore
