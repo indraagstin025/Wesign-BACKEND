@@ -79,7 +79,9 @@ export class VerificationQueryUseCases {
                     await set(sigTypeCacheKey(signatureId), type, SIG_TYPE_CACHE_TTL_SECONDS);
                     return details;
                 }
-            } catch (e) {}
+            } catch {
+                // Ignore failure and try next verification type
+            }
         }
         return null;
     }

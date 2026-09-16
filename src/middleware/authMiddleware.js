@@ -3,6 +3,7 @@ import { getPrisma } from "../config/prismaClient.js";
 import AuthError from "../errors/AuthError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { cacheAside } from "../lib/cache.js";
+import { ACCESS_COOKIE_NAME } from "../utils/authCookieHelper.js";
 
 const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
 
@@ -24,7 +25,7 @@ if (!ACCESS_TOKEN_SECRET) {
  * userStatus; sisanya di-cache untuk dipakai userService tanpa DB query ulang.
  *
  * TTL: 300 detik (5 menit). Trade-off: status change (suspend/disable)
- * tidak immediately effective — max 5 menit lag.
+ * tidak immediately effective â€” max 5 menit lag.
  */
 const AUTH_CACHE_TTL_SECONDS = 5 * 60;
 const profileCacheKey = (userId) => `user:profile:${userId}`;
@@ -49,10 +50,15 @@ export const invalidateAuthUserCache = async (userId) => {
  * Middleware untuk memproteksi rute privat menggunakan JWT Kustom.
  */
 const authMiddleware = asyncHandler(async (req, res, next) => {
-  let token;
+  let token = req.cookies?.[ACCESS_COOKIE_NAME];
 
-  // 1. Cek token di Header Authorization
-  if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
+  // [FASE-3 TRANSISI] Fallback: Cek token di Header Authorization.
+  // WAJIB DIHAPUS sebelum deployment production (cutover Fase 4 selesai).
+  // Setelah frontend migrasikan semua request ke cookie sesi, baris ini TIDAK
+  // boleh dipertahankan â€” jalur Bearer permanen membuka pintu bagi XSS yang
+  // membaca token dari localStorage dan memforwarding-nya via Authorization header.
+  // Target penghapusan: saat frontend telah lulus E2E cookie auth test.
+  if (!token && req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
     token = req.headers.authorization.split(" ")[1];
   }
 
@@ -64,7 +70,7 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
     // 3. Verifikasi JWT
     const decoded = jwt.verify(token, ACCESS_TOKEN_SECRET);
 
-    // 4. Cari user di Database (dengan cache 5 menit — [BE-15]).
+    // 4. Cari user di Database (dengan cache 5 menit â€” [BE-15]).
     //    [PERF] Pakai key `user:profile:{userId}` yang sama dengan
     //    userService.getMyProfile. Satu cache entry = satu Redis GET.
     const user = await cacheAside(
@@ -82,6 +88,7 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
             profilePictureUrl: true,
             isSuperAdmin: true,
             userStatus: true,
+            deletedAt: true,
             createdAt: true,
             updatedAt: true,
           },
@@ -91,6 +98,13 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
 
     if (!user) {
       throw AuthError.UserNotFound("Akun pengguna tidak ditemukan di sistem kami.");
+    }
+
+    // [FASE-4] Tolak user yang sudah di-soft-delete.
+    // Tanpa guard ini, token yang diterbitkan sebelum soft-delete tetap valid
+    // sampai expired (maks 15 menit) dan bisa digunakan untuk akses API.
+    if (user.deletedAt) {
+      throw AuthError.InvalidCredentials("Akun ini telah dinonaktifkan. Silakan hubungi administrator.");
     }
 
     // Check if user account is active/suspended
@@ -113,16 +127,21 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
 
     next();
   } catch (error) {
+    // Rethrow AuthError yang sudah spesifik (e.g. UserNotFound, InvalidCredentials)
+    if (error instanceof AuthError) {
+      throw error;
+    }
+
     // [FIX SECURITY-L3] Log nama error saja (mis. `TokenExpiredError`,
-    // `JsonWebTokenError`) — bukan `error.message` yang bisa berisi detail
+    // `JsonWebTokenError`) â€” bukan `error.message` yang bisa berisi detail
     // implementasi (`"jwt malformed"`, `"invalid signature"`, dll). Detail
     // tersebut bermanfaat untuk debug tapi memberi profile sistem ke pihak
     // yang membaca log aggregator. Nama error cukup untuk diagnostik umum.
     //
-    // [LOG-NOISE] TokenExpiredError adalah expected behavior — access token
+    // [LOG-NOISE] TokenExpiredError adalah expected behavior â€” access token
     // short-lived akan expired secara natural dan frontend handle via
     // auto-refresh interceptor di services/api.js. Tiap user aktif
-    // generate ini setiap ~15 menit — tidak ada nilai diagnostik untuk
+    // generate ini setiap ~15 menit â€” tidak ada nilai diagnostik untuk
     // di-log. Suppress totally. JsonWebTokenError (signature invalid,
     // malformed) tetap log error level karena indikasi tampering atau bug.
     if (error.name === "TokenExpiredError") {

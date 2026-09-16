@@ -57,12 +57,6 @@
  *           enum: [FREE, PREMIUM, ENTERPRISE]
  *           example: "FREE"
  *           description: Status subscription user
- *         premiumUntil:
- *           type: string
- *           format: date-time
- *           nullable: true
- *           example: "2026-12-31T23:59:59Z"
- *           description: Tanggal kadaluarsa premium subscription
  *         tourProgress:
  *           type: object
  *           example: { "documentCreation": true, "groupInvitation": false }

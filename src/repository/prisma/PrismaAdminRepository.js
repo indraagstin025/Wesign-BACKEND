@@ -1,6 +1,7 @@
 import AdminRepository from "../interface/AdminRepository.js";
 import bcrypt from "bcrypt";
 import CommonError from "../../errors/CommonError.js";
+import { normalizeEmail } from "../../utils/emailHelper.js";
 
 export class PrismaAdminRepository extends AdminRepository {
   constructor(prisma) {
@@ -38,7 +39,7 @@ export class PrismaAdminRepository extends AdminRepository {
     try {
       return await this.prisma.user.create({
         data: {
-          email,
+          email: normalizeEmail(email),
           password: hashedPassword,
           name,
           isSuperAdmin,
@@ -56,6 +57,10 @@ export class PrismaAdminRepository extends AdminRepository {
       if (dbError.code === "P2025") {
         throw CommonError.NotFound(`User dengan ID ${userId} tidak ditemukan di database lokal.`);
       }
+      // [FASE-4] P2003: user masih memiliki relasi FK aktif (dokumen, paket, dll)
+      if (dbError.code === "P2003") {
+        throw CommonError.Conflict("User masih memiliki data aktif dan tidak dapat dihapus. Pastikan semua dokumen dan paket user telah dihapus terlebih dahulu.");
+      }
       throw CommonError.DatabaseError(dbError.message);
     }
   }
@@ -63,6 +68,10 @@ export class PrismaAdminRepository extends AdminRepository {
   async updateUserById(userId, dataToUpdate) {
     const prismaUpdateData = { ...dataToUpdate };
     
+    if (Object.prototype.hasOwnProperty.call(prismaUpdateData, "email") && prismaUpdateData.email !== undefined) {
+      prismaUpdateData.email = normalizeEmail(prismaUpdateData.email);
+    }
+
     // Hash password if updating
     if (prismaUpdateData.password) {
         prismaUpdateData.password = await bcrypt.hash(prismaUpdateData.password, 10);

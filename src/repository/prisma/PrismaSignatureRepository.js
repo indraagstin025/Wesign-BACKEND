@@ -109,7 +109,10 @@ export class PrismaSignatureRepository extends SignatureRepository {
           documentVersionId: dataArray[0].documentVersionId,
           signerId: dataArray[0].userId,
         },
-        orderBy: { signedAt: "desc" },
+        orderBy: [
+          { signedAt: { sort: "desc", nulls: "last" } },
+          { id: "desc" }
+        ],
         take: dataArray.length,
       });
     } catch (err) {

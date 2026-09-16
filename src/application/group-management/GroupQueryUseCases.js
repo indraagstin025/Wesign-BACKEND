@@ -14,7 +14,7 @@ import {
 
 const _hashGroupFilters = (filters) =>
   crypto
-    .createHash("md5")
+    .createHash("sha256")
     .update(JSON.stringify(filters))
     .digest("hex")
     .slice(0, 8);

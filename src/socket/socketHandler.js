@@ -3,6 +3,8 @@ import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { get, set } from '../lib/cache.js';
+import { parse as parseCookies } from 'cookie';
+import { ACCESS_COOKIE_NAME } from '../utils/authCookieHelper.js';
 
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
@@ -90,23 +92,29 @@ export const initSocket = (io) => {
         console.log('☕ Socket.IO Redis Adapter disabled: menggunakan memory adapter lokal');
     }
 
-    // --- 2. MIDDLEWARE AUTH (LocalStorage / Bearer Token) ---
-    // Token dikirim dari frontend via socket.handshake.auth.token (dari localStorage)
-    // Konsisten dengan authMiddleware.js yang membaca dari Authorization: Bearer header
+    // --- 2. MIDDLEWARE AUTH (Cookie / Handshake Auth Token) ---
     io.use(async (socket, next) => {
         try {
             let accessToken = null;
 
-            // PRIMARY: Token dari handshake auth (frontend kirim dari localStorage).
-            // [M-1] Fallback `socket.handshake.query.token` dihapus — token via
-            // query string ter-log di proxy/access log dan browser history,
-            // memunculkan resiko leakage. Frontend wajib pakai handshake.auth.token.
-            if (socket.handshake.auth?.token) {
+            // 1. PRIMARY: Baca cookie wesign_access dari handshake header cookie (Pola HttpOnly Cookie)
+            const rawCookies = socket.handshake.headers?.cookie;
+            if (rawCookies) {
+                try {
+                    const parsed = parseCookies(rawCookies);
+                    accessToken = parsed[ACCESS_COOKIE_NAME];
+                } catch {
+                    // Abaikan kesalahan parsing cookie
+                }
+            }
+
+            // 2. FALLBACK: Token dari handshake auth (masa kompatibilitas frontend)
+            if (!accessToken && socket.handshake.auth?.token) {
                 accessToken = socket.handshake.auth.token;
             }
 
             if (!accessToken) {
-                return next(new Error("Authentication error: Access token missing. Kirim token via handshake.auth.token."));
+                return next(new Error("Authentication error: Access token missing."));
             }
 
             // Validasi JWT Token

@@ -14,7 +14,10 @@ export class PrismaHistoryRepository extends HistoryRepository {
     try {
       return await this.prisma.signaturePersonal.findMany({
         where: { signerId: userId },
-        orderBy: { signedAt: "desc" },
+        orderBy: [
+          { signedAt: { sort: "desc", nulls: "last" } },
+          { id: "desc" },
+        ],
         select: {
           id: true,
           signedAt: true,
@@ -35,7 +38,10 @@ export class PrismaHistoryRepository extends HistoryRepository {
     try {
       return await this.prisma.signatureGroup.findMany({
         where: { signerId: userId },
-        orderBy: { signedAt: "desc" },
+        orderBy: [
+          { signedAt: { sort: "desc", nulls: "last" } },
+          { id: "desc" },
+        ],
         select: {
           id: true,
           signedAt: true,

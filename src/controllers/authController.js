@@ -4,6 +4,11 @@ import { getFingerprint } from "../utils/requestUtils.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import AuthError from "../errors/AuthError.js";
 import { generateCsrfToken } from "../middleware/csrfMiddleware.js";
+import {
+  setSessionCookies,
+  clearSessionCookies,
+  REFRESH_COOKIE_NAME,
+} from "../utils/authCookieHelper.js";
 
 /**
  * Controller untuk menangani endpoint autentikasi.
@@ -41,48 +46,52 @@ export const createAuthController = (authService) => {
 
       const { session, user } = await authService.loginUser(email, password, fingerprint);
 
+      setSessionCookies(res, session);
+
       return sendSuccess(res, "Login berhasil", {
         user,
-        token: session.access_token,
-        refresh_token: session.refresh_token,
         expires_in: session.expires_in,
       });
     }),
 
     /**
      * Endpoint untuk menukarkan refresh token.
-     * Tidak memerlukan access token karena tujuannya adalah mendapatkan access token baru
-     * ketika yang lama sudah expired. Validasi dilakukan via refresh token itu sendiri.
+     * Mengambil refresh token HANYA dari cookie wesign_refresh (cookie-only, Fase 3).
+     * Rotasi sesi dan set cookie baru di response.
      */
     refreshToken: asyncHandler(async (req, res) => {
-      const { refresh_token } = req.body;
+      const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
       const fingerprint = getFingerprint(req);
 
-      if (!refresh_token) {
-        throw AuthError.InvalidToken("Refresh token tidak ditemukan dalam request body.");
+      if (!refreshToken) {
+        throw AuthError.InvalidToken("Refresh token tidak ditemukan.");
       }
 
-      const { session, user } = await authService.refreshToken(refresh_token, fingerprint);
+      const { session, user } = await authService.refreshToken(refreshToken, fingerprint);
+
+      setSessionCookies(res, session);
 
       return sendSuccess(res, "Token berhasil diperbarui", {
-        token: session.access_token,
-        refresh_token: session.refresh_token,
         user,
+        expires_in: session.expires_in,
       });
     }),
 
     /**
      * Endpoint untuk logout user.
+     * Mencabut sesi dan membersihkan kedua cookie wesign_access dan wesign_refresh.
+     * Refresh token dibaca HANYA dari cookie wesign_refresh (cookie-only, Fase 3).
      */
     logout: asyncHandler(async (req, res) => {
       const userId = req.user?.id; // Selalu gunakan user ID dari token yang sudah diverifikasi
-      const refreshToken = req.body.refresh_token;
+      const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
 
       if (!userId) {
         throw AuthError.MissingToken("User tidak terautentikasi.");
       }
 
       await authService.logoutUser(userId, refreshToken);
+      clearSessionCookies(res);
 
       return sendSuccess(res, "Anda telah berhasil Logout.");
     }),
@@ -110,7 +119,6 @@ export const createAuthController = (authService) => {
      */
     verifyEmail: asyncHandler(async (req, res) => {
       const { token } = req.body;
-      console.log("[VERIFY-EMAIL] Received token:", token);
       const result = await authService.verifyEmail(token);
       return sendSuccess(res, result.message);
     }),
@@ -177,22 +185,23 @@ export const createAuthController = (authService) => {
       // 1. Tangani jika pengguna membatalkan izin / Google mengembalikan error
       if (googleError) {
         console.warn("[OAuth] Google OAuth callback error:", googleError);
-        return res.redirect(
-          `${frontendUrl}/login?error=access_denied&details=${encodeURIComponent(String(googleError))}`
-        );
+        res.set("Cache-Control", "no-store");
+        res.set("Referrer-Policy", "no-referrer");
+        return res.redirect(`${frontendUrl}/login?error=access_denied`);
       }
 
       // 2. Proteksi Anti-CSRF: Validasi kecocokan state
       if (!state || !storedState || state !== storedState) {
-        console.warn("[OAuth] State mismatch atau cookie hilang. Kemungkinan serangan CSRF.", {
-          receivedState: state,
-          storedState,
-        });
+        console.warn("[OAuth] State mismatch atau cookie hilang. Kemungkinan serangan CSRF.");
+        res.set("Cache-Control", "no-store");
+        res.set("Referrer-Policy", "no-referrer");
         return res.redirect(`${frontendUrl}/login?error=csrf_detected`);
       }
 
       // 3. Validasi keberadaan authorization code
       if (!code || typeof code !== "string" || code.trim() === "") {
+        res.set("Cache-Control", "no-store");
+        res.set("Referrer-Policy", "no-referrer");
         return res.redirect(`${frontendUrl}/login?error=missing_code`);
       }
 
@@ -200,19 +209,16 @@ export const createAuthController = (authService) => {
       const fingerprint = getFingerprint(req);
       try {
         const { session } = await authService.handleGoogleCallback(code.trim(), fingerprint);
-        const redirectUrl = new URL(`${frontendUrl}/auth/callback`);
-        redirectUrl.searchParams.set("token", session.access_token);
-        redirectUrl.searchParams.set("refresh_token", session.refresh_token);
-        if (session.expires_in) {
-          redirectUrl.searchParams.set("expires_in", String(session.expires_in));
-        }
-        return res.redirect(redirectUrl.toString());
+        setSessionCookies(res, session);
+        res.set("Cache-Control", "no-store");
+        res.set("Referrer-Policy", "no-referrer");
+        return res.redirect(`${frontendUrl}/dashboard`);
       } catch (err) {
         console.error("[OAuth] Gagal memproses callback Google:", err.message);
         const errorCode = err.code || "oauth_failed";
-        return res.redirect(
-          `${frontendUrl}/login?error=${encodeURIComponent(errorCode)}&message=${encodeURIComponent(err.message)}`
-        );
+        res.set("Cache-Control", "no-store");
+        res.set("Referrer-Policy", "no-referrer");
+        return res.redirect(`${frontendUrl}/login?error=${encodeURIComponent(errorCode)}`);
       }
     }),
   };

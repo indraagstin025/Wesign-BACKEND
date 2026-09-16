@@ -1,3 +1,5 @@
+import { normalizeEmail } from "../../../utils/emailHelper.js";
+
 export default class CreateNewUser {
   constructor(adminRepository, auditService) {
     this.adminRepository = adminRepository;
@@ -7,7 +9,7 @@ export default class CreateNewUser {
   async execute(userData, adminId, req) {
     const normalizedUserData = {
       ...userData,
-      email: userData.email.toLowerCase(),
+      email: normalizeEmail(userData.email),
     };
 
     const newUser = await this.adminRepository.createUser(normalizedUserData);

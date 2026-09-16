@@ -280,11 +280,10 @@ export class PrismaDocumentRepository extends DocumentRepository {
    * sini memutus race window antara cek dengan create — sama dengan pattern
    * `createWithFirstVersion` (FIX #43).
    */
-  async createGroupDocument(userId, groupId, title, url, hash, signerUserIds) {
+  async createGroupDocument(userId, groupId, title, url, hash, signerUserIds, options = {}) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const groupScopeWhere = scopeToWhere(DocumentScope.group(groupId));
-        const groupScope = DocumentScope.group(groupId);
         const dupHash = await tx.documentVersion.findFirst({
           where: {
             hash,
@@ -621,6 +620,10 @@ export class PrismaDocumentRepository extends DocumentRepository {
     } catch (err) {
       if (err.code === "P2025") {
         return { count: 0 };
+      }
+      // [FASE-4] P2003: dokumen masih memiliki relasi FK aktif yang mencegah penghapusan
+      if (err.code === "P2003") {
+        throw CommonError.Conflict("Dokumen masih memiliki relasi aktif (paket atau versi yang direferensikan). Selesaikan atau hapus relasi terlebih dahulu.");
       }
       throw CommonError.DatabaseError(`Gagal menghapus dokumen '${documentId}': ${err.message}`);
     }

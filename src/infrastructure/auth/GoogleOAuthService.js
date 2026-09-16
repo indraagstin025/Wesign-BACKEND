@@ -87,37 +87,32 @@ export class GoogleOAuthService {
       grant_type: "authorization_code",
     });
 
-    return withNetworkRetry(
-      async () => {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
-        try {
-          const res = await this.fetch("https://oauth2.googleapis.com/token", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-            },
-            body: body.toString(),
-            signal: controller.signal,
-          });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const res = await this.fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+        signal: controller.signal,
+      });
 
-          const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => ({}));
 
-          if (!res.ok) {
-            const errorMsg =
-              data.error_description || data.error || `HTTP ${res.status} ${res.statusText}`;
-            const err = new Error(`Google token exchange failed: ${errorMsg}`);
-            err.status = res.status;
-            throw err;
-          }
+      if (!res.ok) {
+        const errorMsg =
+          data.error_description || data.error || `HTTP ${res.status} ${res.statusText}`;
+        const err = new Error(`Google token exchange failed: ${errorMsg}`);
+        err.status = res.status;
+        throw err;
+      }
 
-          return data;
-        } finally {
-          clearTimeout(timeout);
-        }
-      },
-      { label: "GoogleOAuth:exchangeTokens", maxRetries: 2 }
-    );
+      return data;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   /**

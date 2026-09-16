@@ -17,7 +17,6 @@ const PUBLIC_CSRF_PATHS = Object.freeze([
   "/api/auth/reset-password",
   "/api/auth/refresh-token",
   "/api/auth/verify-email",
-  "/api/auth/google",
 ]);
 
 const memoryStore = new Map();
@@ -41,7 +40,7 @@ const MIN_REFRESH_INTERVAL_MS = 60 * 1000;
 
 const shouldSkipCsrfValidation = (req) =>
   SAFE_METHODS.has(req.method) ||
-  PUBLIC_CSRF_PATHS.some((path) => req.path.startsWith(path));
+  PUBLIC_CSRF_PATHS.includes(req.path);
 
 const getMemoryCsrfTokenData = (csrfToken) => {
   const cached = memoryStore.get(csrfToken);

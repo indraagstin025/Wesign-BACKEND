@@ -126,7 +126,7 @@ export const assertSafeOutboundUrl = async (rawUrl, { skipDnsCheck = false } = {
     }
   } catch (err) {
     if (err.message?.includes("ditolak")) throw err;
-    throw new Error(`DNS lookup gagal untuk '${parsed.hostname}': ${err.message}`);
+    throw new Error(`DNS lookup gagal untuk '${parsed.hostname}': ${err.message}`, { cause: err });
   }
 };
 

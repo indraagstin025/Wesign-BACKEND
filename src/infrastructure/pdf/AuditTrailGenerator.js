@@ -95,18 +95,18 @@ export class AuditTrailGenerator {
     const ctx = { pdfDoc, fonts, data, width: 0, height: 0 };
 
     // ═══ PAGE 1: Document Evidence & Access ═══
-    let { page, yPos } = this._newPage(pdfDoc, ctx, fonts, data);
+    let { page, yPos } = this._newPage(pdfDoc, ctx, fonts);
     yPos = this._drawDocumentEvidence(page, fonts, yPos, ctx.width, data);
     yPos = this._drawHashSection(page, fonts, yPos, ctx.width, data);
-    yPos = await this._drawQrSection(pdfDoc, page, fonts, yPos, ctx.width, data);
+    await this._drawQrSection(pdfDoc, page, fonts, yPos, ctx.width, data);
     this._drawPageFooter(page, fonts, data.documentId, ctx.width);
 
     // ═══ PAGE 2: Participants ═══
-    ({ page, yPos } = this._newPage(pdfDoc, ctx, fonts, data));
-    yPos = await this._drawParticipantsPage(pdfDoc, page, fonts, yPos, ctx.width, data, ctx);
+    ({ page, yPos } = this._newPage(pdfDoc, ctx, fonts));
+    await this._drawParticipantsPage(pdfDoc, page, fonts, yPos, ctx.width, data, ctx);
 
     // ═══ PAGE 3: Terms Definitions ═══
-    ({ page, yPos } = this._newPage(pdfDoc, ctx, fonts, data));
+    ({ page, yPos } = this._newPage(pdfDoc, ctx, fonts));
     this._drawTermsPage(page, fonts, yPos, ctx.width);
     this._drawPageFooter(page, fonts, data.documentId, ctx.width);
   }
@@ -123,7 +123,7 @@ export class AuditTrailGenerator {
 
   // ─── Page Management ──────────────────────────────────────────────────────
 
-  _newPage(pdfDoc, ctx, fonts, data) {
+  _newPage(pdfDoc, ctx, fonts) {
     const page = pdfDoc.addPage();
     const { width, height } = page.getSize();
     ctx.width = width;

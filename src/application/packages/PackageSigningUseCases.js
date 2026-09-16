@@ -244,6 +244,8 @@ export class PackageSigningUseCases {
       method: sig.method || 'canvas',
       category: sig.category || 'signing',
       metadata: sig.metadata || undefined,
+      consentText: "Saya menyetujui dokumen ini secara elektronik dan mengikat secara hukum.",
+      consentTimestamp: new Date(),
       ipAddress: userIpAddress,
     }));
 

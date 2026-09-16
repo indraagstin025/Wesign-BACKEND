@@ -56,6 +56,11 @@ export const allowedOrigins = [
   "https://we-sign-frontend-version2.vercel.app",
 ];
 
+const envFrontendUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL)?.replace(/\/$/, "");
+if (envFrontendUrl && !allowedOrigins.includes(envFrontendUrl)) {
+  allowedOrigins.push(envFrontendUrl);
+}
+
 export const corsOptions = {
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
@@ -93,6 +98,7 @@ export const corsOptions = {
  */
 export const createApp = ({ prisma = null, io = null } = {}) => {
   const app = express();
+  app.disable("x-powered-by");
 
   // 1. Prisma setup
   const effectivePrisma = prisma || applySoftDeleteExtension(getPrisma());

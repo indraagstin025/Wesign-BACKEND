@@ -24,34 +24,34 @@ export function applySoftDeleteExtension(prisma) {
     name: 'softDelete',
     query: {
       document: {
-        async delete({ model, operation, args, query }) {
+        async delete({ args }) {
           // Intercept delete → soft delete (set deletedAt)
           return prisma.document.update({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async deleteMany({ model, operation, args, query }) {
+        async deleteMany({ args }) {
           return prisma.document.updateMany({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async findFirst({ model, operation, args, query }) {
+        async findFirst({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async findMany({ model, operation, args, query }) {
+        async findMany({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async count({ model, operation, args, query }) {
+        async count({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
@@ -60,33 +60,33 @@ export function applySoftDeleteExtension(prisma) {
         },
       },
       signatureGroup: {
-        async delete({ model, operation, args, query }) {
+        async delete({ args }) {
           return prisma.signatureGroup.update({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async deleteMany({ model, operation, args, query }) {
+        async deleteMany({ args }) {
           return prisma.signatureGroup.updateMany({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async findFirst({ model, operation, args, query }) {
+        async findFirst({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async findMany({ model, operation, args, query }) {
+        async findMany({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async count({ model, operation, args, query }) {
+        async count({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
@@ -95,33 +95,33 @@ export function applySoftDeleteExtension(prisma) {
         },
       },
       signaturePersonal: {
-        async delete({ model, operation, args, query }) {
+        async delete({ args }) {
           return prisma.signaturePersonal.update({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async deleteMany({ model, operation, args, query }) {
+        async deleteMany({ args }) {
           return prisma.signaturePersonal.updateMany({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async findFirst({ model, operation, args, query }) {
+        async findFirst({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async findMany({ model, operation, args, query }) {
+        async findMany({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async count({ model, operation, args, query }) {
+        async count({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
@@ -130,33 +130,33 @@ export function applySoftDeleteExtension(prisma) {
         },
       },
       signingPackage: {
-        async delete({ model, operation, args, query }) {
+        async delete({ args }) {
           return prisma.signingPackage.update({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async deleteMany({ model, operation, args, query }) {
+        async deleteMany({ args }) {
           return prisma.signingPackage.updateMany({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async findFirst({ model, operation, args, query }) {
+        async findFirst({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async findMany({ model, operation, args, query }) {
+        async findMany({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async count({ model, operation, args, query }) {
+        async count({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
@@ -165,33 +165,33 @@ export function applySoftDeleteExtension(prisma) {
         },
       },
       user: {
-        async delete({ model, operation, args, query }) {
+        async delete({ args }) {
           return prisma.user.update({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async deleteMany({ model, operation, args, query }) {
+        async deleteMany({ args }) {
           return prisma.user.updateMany({
             where: args.where,
             data: { deletedAt: new Date() },
           });
         },
-        async findFirst({ model, operation, args, query }) {
+        async findFirst({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async findMany({ model, operation, args, query }) {
+        async findMany({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;
           }
           return query(args);
         },
-        async count({ model, operation, args, query }) {
+        async count({ args, query }) {
           if (!args.where) args.where = {};
           if (args.where.deletedAt === undefined) {
             args.where.deletedAt = null;

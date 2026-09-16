@@ -173,6 +173,8 @@ export class DocumentSignatureUseCases {
       method: sig.method || "canvas",
       category: sig.category || "signing",
       metadata: sig.metadata || null,
+      consentText: "Saya menyetujui dokumen ini secara elektronik dan mengikat secara hukum.",
+      consentTimestamp: new Date(),
       ipAddress: auditData.ipAddress,
       userAgent: auditData.userAgent,
     }));

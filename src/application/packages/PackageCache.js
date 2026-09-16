@@ -13,7 +13,7 @@ export const PKGS_LIST_CACHE_TTL_SECONDS = 60;
 
 export const hashPkgFilters = (filters) =>
   crypto
-    .createHash("md5")
+    .createHash("sha256")
     .update(JSON.stringify(filters))
     .digest("hex")
     .slice(0, 8);

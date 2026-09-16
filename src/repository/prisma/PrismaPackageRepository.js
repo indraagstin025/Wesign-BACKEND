@@ -67,9 +67,28 @@ export class PrismaPackageRepository extends PackageRepository {
    * @param {string} params.signedFileUrl
    * @returns {Promise<{newVersionId: string}>}
    */
+  /**
+   * [FASE-4] Row lock helper — mencegah race condition concurrent finalization.
+   * SELECT ... FOR UPDATE mengunci row dokumen selama durasi transaksi sehingga
+   * request kedua harus menunggu request pertama commit sebelum dapat membaca
+   * versionNumber terakhir. Konsisten dengan _lockDocument di PrismaVersionRepository.
+   *
+   * @param {import("@prisma/client").PrismaClient} tx
+   * @param {string} documentId
+   */
+  async _lockDocument(tx, documentId) {
+    await tx.$queryRaw`SELECT id FROM "public"."documents" WHERE id = ${documentId}::uuid FOR UPDATE`;
+  }
+
   async finalizePackageItemDb({ packageId, documentId, oldVersionId, packageDocumentId, newVersionData, signedFileUrl }) {
     try {
       return await this.prisma.$transaction(async (tx) => {
+        // [FASE-4] Kunci row dokumen sebelum baca versionNumber terakhir.
+        // Mencegah race condition: dua finalisasi paket paralel untuk dokumen
+        // yang sama tidak bisa keduanya baca lastVersion = N dan keduanya
+        // mencoba insert versionNumber = N+1 (P2002 document_version_number_unique).
+        await this._lockDocument(tx, documentId);
+
         // Step 1: ambil dokumen untuk dapat scope info (dipakai DocumentVersion).
         const document = await tx.document.findUnique({
           where: { id: documentId },
@@ -166,6 +185,7 @@ export class PrismaPackageRepository extends PackageRepository {
       throw CommonError.DatabaseError(`Gagal finalize package item: ${error.message}`);
     }
   }
+
 
   /**
    * @param packageId

@@ -95,8 +95,10 @@ export const createAdminController = (adminService) => {
     getAllDocuments: asyncHandler(async (req, res) => {
       const page = parseInt(req.query.page) || 1;
       const limit = parseInt(req.query.limit) || 10;
-      const search = req.query.search || null;
-      const status = req.query.status || null;
+      // deepcode ignore TypeConfusion: safe string type validation applied
+      const search = typeof req.query?.search === "string" ? req.query.search : null;
+      // deepcode ignore TypeConfusion: safe string type validation applied
+      const status = typeof req.query?.status === "string" ? req.query.status : null;
 
       const result = await adminService.getAllDocuments({ page, limit, search, status });
       return sendSuccess(res, "Daftar dokumen berhasil diambil.", result);

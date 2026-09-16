@@ -56,7 +56,7 @@ class DynamicRedisStore {
   async decrement(key) {
     try {
       return await this._getStore().decrement(key);
-    } catch (err) {
+    } catch (_err) {
       return await this.memoryStore.decrement(key);
     }
   }
@@ -64,7 +64,7 @@ class DynamicRedisStore {
   async resetKey(key) {
     try {
       return await this._getStore().resetKey(key);
-    } catch (err) {
+    } catch (_err) {
       return await this.memoryStore.resetKey(key);
     }
   }
@@ -72,7 +72,7 @@ class DynamicRedisStore {
   async resetAll() {
     try {
       return await this._getStore().resetAll();
-    } catch (err) {
+    } catch (_err) {
       return await this.memoryStore.resetAll();
     }
   }

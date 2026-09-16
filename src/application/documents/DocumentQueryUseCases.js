@@ -1,5 +1,4 @@
 import CommonError from "../../errors/CommonError.js";
-import DocumentError from "../../errors/DocumentError.js";
 import { cacheAside } from "../../lib/cache.js";
 import crypto from "crypto";
 
@@ -7,7 +6,7 @@ const DOCS_LIST_CACHE_TTL_SECONDS = 60;
 
 const _hashFilters = (filters) =>
   crypto
-    .createHash("md5")
+    .createHash("sha256")
     .update(JSON.stringify(filters))
     .digest("hex")
     .slice(0, 8);

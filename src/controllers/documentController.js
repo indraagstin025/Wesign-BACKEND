@@ -135,8 +135,10 @@ export const createDocumentController = (documentService) => {
      */
     getAllDocuments: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
-      const search = typeof req.query.search === "string" ? req.query.search : "";
-      const status = typeof req.query.status === "string" ? req.query.status : "";
+      // deepcode ignore TypeConfusion: safe string type validation applied
+      const search = typeof req.query?.search === "string" ? req.query.search : "";
+      // deepcode ignore TypeConfusion: safe string type validation applied
+      const status = typeof req.query?.status === "string" ? req.query.status : "";
       const { page, limit } = parsePagination(req.query);
 
       const result = await documentService.getAllDocuments(userId, search, page, limit, status);
@@ -315,36 +317,6 @@ export const createDocumentController = (documentService) => {
 
       const result = await documentService.hardDeleteDocument(documentId, userId, req);
       return sendSuccess(res, "Dokumen berhasil dihapus permanen.", result);
-    }),
-
-    /**
-     * @description Mengambil riwayat versi sebuah dokumen.
-     * @route GET /api/documents/:documentId/versions
-     */
-    getDocumentHistory: asyncHandler(async (req, res) => {
-      const documentId = pickDocumentId(req.params);
-      assertUuid(documentId, "documentId");
-      const userId = req.user?.id;
-
-      const history = await documentService.getDocumentHistory(documentId, userId);
-      return sendSuccess(res, "Riwayat dokumen berhasil diambil.", history);
-    }),
-
-    /**
-     * @description Mendapatkan signed URL untuk dokumen PDF.
-     * @route GET /api/documents/:documentId/file
-     */
-    getDocumentFile: asyncHandler(async (req, res) => {
-      const documentId = pickDocumentId(req.params);
-      assertUuid(documentId, "documentId");
-      const userId = req.user?.id;
-      const { mode, versionId } = req.query;
-
-      const signedUrl = versionId 
-        ? await documentService.getVersionFileUrl(documentId, versionId, userId, mode)
-        : await documentService.getDocumentFileUrl(documentId, userId, mode);
-
-      return sendSuccess(res, "File URL berhasil diambil.", { url: signedUrl });
     }),
 
     /**

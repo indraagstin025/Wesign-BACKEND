@@ -53,6 +53,10 @@ export default class HandleGoogleCallback {
     // 2. Ambil informasi profil user dari Google UserInfo endpoint
     const googleProfile = await this.googleOAuthService.getUserInfo(tokens.access_token);
 
+    if (!googleProfile || googleProfile.isVerified !== true) {
+      throw AuthError.EmailNotVerified("Email akun Google belum diverifikasi.");
+    }
+
     // 3. Provisioning atau sinkronisasi user di database via auth repository
     return await this.authRepository.handleGoogleAuth(googleProfile, fingerprint);
   }

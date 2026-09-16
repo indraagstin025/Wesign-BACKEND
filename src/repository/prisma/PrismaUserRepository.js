@@ -2,6 +2,7 @@ import UserRepository from "../interface/UserRepository.js";
 import bcrypt from "bcrypt";
 import UserError from "../../errors/UserError.js";
 import CommonError from "../../errors/CommonError.js";
+import { normalizeEmail } from "../../utils/emailHelper.js";
 
 /**
  * @description Implementasi UserRepository menggunakan Prisma.
@@ -28,7 +29,7 @@ class PrismaUserRepository extends UserRepository {
       return await this.prisma.user.create({
         data: {
           name: userData.name,
-          email: userData.email,
+          email: normalizeEmail(userData.email),
           password: hashedPassword,
         },
         select: { id: true, name: true, email: true, createdAt: true },
@@ -96,6 +97,9 @@ class PrismaUserRepository extends UserRepository {
    */
   async update(id, userData) {
     const updateData = { ...userData };
+    if (Object.prototype.hasOwnProperty.call(updateData, "email") && updateData.email !== undefined) {
+      updateData.email = normalizeEmail(updateData.email);
+    }
     if (updateData.password) {
       updateData.password = await bcrypt.hash(updateData.password, 10);
     }

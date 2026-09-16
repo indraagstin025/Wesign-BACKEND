@@ -15,7 +15,7 @@ import { P12Signer } from "@signpdf/signer-p12";
  */
 export async function signPdfWithPrivateKey(pdfBuffer, p12Buffer, p12Password) {
   const passwordBuffer = Buffer.isBuffer(p12Password)
-    ? p12Password
+    ? Buffer.from(p12Password)
     : Buffer.from(p12Password || "", "utf-8");
 
   let p12Signer = null;

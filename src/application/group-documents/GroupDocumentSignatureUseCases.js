@@ -1,5 +1,4 @@
 import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
-import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
 import { GroupDocumentSignatureDraftUseCases } from "./GroupDocumentSignatureDraftUseCases.js";
 import { GroupDocumentSignatureSigningUseCases } from "./GroupDocumentSignatureSigningUseCases.js";
 import { GroupDocumentSignatureRejectionUseCases } from "./GroupDocumentSignatureRejectionUseCases.js";

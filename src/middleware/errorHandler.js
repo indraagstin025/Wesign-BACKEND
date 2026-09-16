@@ -191,7 +191,7 @@ const sendInternalServerError = (err, res) => {
   }));
 };
 
-const errorHandler = (err, req, res, next) => {
+const errorHandler = (err, req, res, _next) => {
   _logError(err, req);
 
   return sendJsonSyntaxError(err, res)

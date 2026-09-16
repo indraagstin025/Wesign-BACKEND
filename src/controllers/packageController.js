@@ -167,8 +167,10 @@ export const createPackageController = (packageService) => {
       const userId = req.user?.id;
       const page = parsePositiveInt(req.query.page, 1);
       const limit = Math.min(parsePositiveInt(req.query.limit, 5), MAX_PACKAGE_PAGE_LIMIT);
-      const status = req.query.status || null;
-      const search = req.query.search || null;
+      // deepcode ignore TypeConfusion: safe string type validation applied
+      const status = typeof req.query?.status === "string" ? req.query.status : null;
+      // deepcode ignore TypeConfusion: safe string type validation applied
+      const search = typeof req.query?.search === "string" ? req.query.search : null;
 
       const result = await packageService.getAllPackages(userId, { page, limit, status, search });
       return sendSuccess(res, "Daftar paket berhasil diambil.", result);

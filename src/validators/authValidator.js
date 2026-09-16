@@ -5,7 +5,7 @@ import { validatePasswordStrength } from "../utils/validationUtils.js";
  * Validasi untuk registrasi user baru.
  */
 const registerValidation = [
-  body("email").isEmail().withMessage("Format email tidak valid"),
+  body("email").trim().toLowerCase().isEmail().withMessage("Format email tidak valid"),
   body("name").notEmpty().withMessage("Nama tidak boleh kosong"),
   body("password").custom((value) => {
     // Menggunakan utilitas pusat agar aturan password konsisten di seluruh aplikasi
@@ -17,12 +17,17 @@ const registerValidation = [
 /**
  * Validasi untuk login user.
  */
-const loginValidation = [body("email").isEmail().withMessage("Format email tidak valid"), body("password").notEmpty().withMessage("Password tidak boleh kosong")];
+const loginValidation = [
+  body("email").trim().toLowerCase().isEmail().withMessage("Format email tidak valid"),
+  body("password").notEmpty().withMessage("Password tidak boleh kosong"),
+];
 
 /**
  * Validasi untuk permintaan lupa password.
  */
-const forgotPasswordValidation = [body("email").isEmail().withMessage("Format email tidak valid")];
+const forgotPasswordValidation = [
+  body("email").trim().toLowerCase().isEmail().withMessage("Format email tidak valid"),
+];
 
 /**
  * Validasi untuk reset password.

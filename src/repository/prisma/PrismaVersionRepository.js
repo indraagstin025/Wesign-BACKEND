@@ -16,45 +16,68 @@ export class PrismaVersionRepository extends VersionRepository {
     this.prisma = prisma;
   }
 
+  /**
+   * [FASE-4] Row lock helper — mencegah race condition saat dua request
+   * concurrent membaca versionNumber terakhir lalu keduanya menghasilkan
+   * nextVersionNumber yang sama dan salah satunya kena P2002.
+   *
+   * Pola: SELECT ... FOR UPDATE mengunci row dokumen selama durasi transaksi,
+   * memaksa request kedua menunggu sampai transaksi pertama selesai (commit/rollback).
+   * Konsisten dengan `_lockDocument()` di PrismaGroupDocumentWorkflowRepository.
+   *
+   * @param {import("@prisma/client").PrismaClient} tx - Prisma transaction client
+   * @param {string} documentId
+   */
+  async _lockDocument(tx, documentId) {
+    await tx.$queryRaw`SELECT id FROM "public"."documents" WHERE id = ${documentId}::uuid FOR UPDATE`;
+  }
+
   async create(data) {
     try {
-      const document = await this.prisma.document.findUnique({
-        where: { id: data.documentId },
-        select: {
-          userId: true,
-          groupId: true,
-          type: true,
-        },
-      });
-      if (!document) {
-        throw DocumentError.NotFound(data.documentId);
-      }
+      return await this.prisma.$transaction(async (tx) => {
+        // [FASE-4] Kunci row dokumen sebelum baca versionNumber terakhir.
+        // Mencegah race condition: dua request parallel tidak bisa keduanya
+        // baca lastVersion = N dan keduanya mencoba insert versionNumber = N+1.
+        await this._lockDocument(tx, data.documentId);
 
-      // Hitung versionNumber berikutnya secara deterministik
-      let nextVersionNumber = data.versionNumber;
-      if (!nextVersionNumber) {
-        const lastVersion = await this.prisma.documentVersion.findFirst({
-          where: { documentId: data.documentId },
-          orderBy: { versionNumber: "desc" },
-          select: { versionNumber: true },
+        const document = await tx.document.findUnique({
+          where: { id: data.documentId },
+          select: {
+            userId: true,
+            groupId: true,
+            type: true,
+          },
         });
-        nextVersionNumber = (lastVersion?.versionNumber || 0) + 1;
-      }
+        if (!document) {
+          throw DocumentError.NotFound(data.documentId);
+        }
 
-      return await this.prisma.documentVersion.create({
-        data: {
-          documentId: data.documentId,
-          versionNumber: nextVersionNumber,
-          userId: data.userId,
-          url: data.url,
-          storageKey: data.storageKey || null,
-          hash: data.hash,
-          fileSize: data.fileSize || null,
-          pageCount: data.pageCount || null,
-          signedFileHash: data.signedFileHash || null,
-          auditTrailUrl: data.auditTrailUrl || null,
-          description: data.description || null,
-        },
+        // Hitung versionNumber berikutnya secara deterministik (di dalam lock)
+        let nextVersionNumber = data.versionNumber;
+        if (!nextVersionNumber) {
+          const lastVersion = await tx.documentVersion.findFirst({
+            where: { documentId: data.documentId },
+            orderBy: { versionNumber: "desc" },
+            select: { versionNumber: true },
+          });
+          nextVersionNumber = (lastVersion?.versionNumber || 0) + 1;
+        }
+
+        return await tx.documentVersion.create({
+          data: {
+            documentId: data.documentId,
+            versionNumber: nextVersionNumber,
+            userId: data.userId,
+            url: data.url,
+            storageKey: data.storageKey || null,
+            hash: data.hash,
+            fileSize: data.fileSize || null,
+            pageCount: data.pageCount || null,
+            signedFileHash: data.signedFileHash || null,
+            auditTrailUrl: data.auditTrailUrl || null,
+            description: data.description || null,
+          },
+        });
       });
     } catch (err) {
       if (err.code === "P2002") {
@@ -410,6 +433,10 @@ export class PrismaVersionRepository extends VersionRepository {
     } catch (err) {
       if (err?.code === "P2025") {
         throw CommonError.NotFound("Versi dokumen tidak ditemukan.");
+      }
+      // [FASE-4] P2003: versi masih direferensikan FK (mis. PackageDocument.docVersionId)
+      if (err?.code === "P2003") {
+        throw CommonError.Conflict("Versi dokumen masih direferensikan oleh paket aktif. Hapus atau selesaikan paket terlebih dahulu.");
       }
       throw CommonError.DatabaseError(`Gagal menghapus versi dokumen: ${err.message}`);
     }
