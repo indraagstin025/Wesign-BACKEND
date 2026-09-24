@@ -1,7 +1,9 @@
+import path from "node:path";
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import { DOCUMENT_LIMITS } from "../../config/constants.js";
 import { isPdfEncrypted, isPdfImageOnly } from "../../utils/pdfValidator.js";
+import { checkMagicBytes } from "../../utils/fileSignature.js";
 import { Hasher } from "../hashing/Hasher.js";
 import { get, set } from "../../lib/cache.js";
 
@@ -56,6 +58,13 @@ export class FileUploadPipeline {
     if (file.mimetype !== "application/pdf") {
       throw CommonError.BadRequest("Hanya file PDF yang diperbolehkan.");
     }
+    // [P1-10] Magic bytes validation: pastikan isi file benar-benar PDF,
+    // bukan file lain yang Content-Type header-nya di-spoof.
+    if (!checkMagicBytes(file.buffer, "application/pdf")) {
+      throw CommonError.BadRequest(
+        "Konten file tidak sesuai format PDF. Kemungkinan file telah dimanipulasi."
+      );
+    }
 
     // Cache hit → skip ~150-300ms pdf parse
     if (hashHex) {
@@ -74,7 +83,10 @@ export class FileUploadPipeline {
       }
     } catch (error) {
       if (error instanceof DocumentError || error.status) throw error;
-      throw CommonError.BadRequest(error.message || "Gagal memvalidasi konten PDF.");
+      // [P1-11] Jangan leak internal error message ke client.
+      // Log asli untuk debugging server-side, return generic message.
+      console.error("[FileUploadPipeline] PDF validation error:", error);
+      throw CommonError.BadRequest("Gagal memvalidasi konten PDF.");
     }
 
     // Validasi pass → simpan hash di cache supaya re-upload skip parsing.
@@ -100,7 +112,9 @@ export class FileUploadPipeline {
 
     await this.validate(file, hash);
 
-    const filePath = await this.fileStorage.uploadDocument(file, userId);
+    // [P1-12] Sanitize userId sebelum digunakan sebagai path component.
+    const sanitizedUserId = path.basename(String(userId));
+    const filePath = await this.fileStorage.uploadDocument(file, sanitizedUserId);
 
     return { hash, filePath };
   }

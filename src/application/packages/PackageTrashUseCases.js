@@ -49,7 +49,7 @@ export class PackageTrashUseCases {
       throw CommonError.Forbidden("Hanya pemilik paket yang dapat menghapus paket ini.");
     }
 
-    for (const packageDoc of pkg.documents) {
+    for (const packageDoc of (pkg.documents || [])) {
       const docId = packageDoc.docVersion?.document?.id;
       if (!docId) continue;
       try {
@@ -85,12 +85,8 @@ export class PackageTrashUseCases {
    * Hanya pemilik yang boleh restore.
    */
   async restoreMyPackage(packageId, userId) {
-    const pkg = await this.packageRepository.findDeletedPackageById(packageId);
+    const pkg = await this.packageRepository.findDeletedPackageById(packageId, userId);
     if (!pkg) throw CommonError.NotFound("Paket tidak ditemukan di trash.");
-
-    if (String(pkg.userId) !== String(userId)) {
-      throw CommonError.Forbidden("Anda hanya bisa me-restore paket milik sendiri.");
-    }
 
     const restored = await this.packageRepository.restorePackage(packageId);
 
@@ -108,13 +104,9 @@ export class PackageTrashUseCases {
    * Menghapus file fisik dari S3 (via cleanupUploadedPackageFiles) dan record dari DB.
    */
   async hardDeletePackage(packageId, userId) {
-    const pkg = await this.packageRepository.findDeletedPackageById(packageId);
+    const pkg = await this.packageRepository.findDeletedPackageById(packageId, userId);
     if (!pkg) {
       throw CommonError.NotFound("Paket tidak ditemukan di trash.");
-    }
-
-    if (String(pkg.userId) !== String(userId)) {
-      throw CommonError.Forbidden("Anda hanya bisa menghapus permanen paket milik sendiri.");
     }
 
     // Kumpulkan URL file dari semua dokumen di dalam paket untuk dihapus secara fisik
@@ -128,11 +120,14 @@ export class PackageTrashUseCases {
       }
     }
 
-    // Hapus file fisik di background
+    // Await cleanup file fisik sebelum DB delete agar tidak ada orphaned files
+    // jika proses crash setelah DB record terhapus tapi file belum selesai dihapus.
     if (urlsToDelete.length > 0 && this._cleanupUploadedPackageFiles) {
-      this._cleanupUploadedPackageFiles(urlsToDelete).catch((err) => {
+      try {
+        await this._cleanupUploadedPackageFiles(urlsToDelete);
+      } catch (err) {
         logger.error(`[PackageTrash] Gagal menghapus file fisik paket ${packageId}: ${err.message}`);
-      });
+      }
     }
 
     // Hard delete dokumen yang bertipe package_item milik paket ini.

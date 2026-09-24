@@ -1,12 +1,19 @@
 import express from "express";
+import { param, body } from "express-validator";
 import authMiddleware from "../middleware/authMiddleware.js";
 import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
+import { validate } from "../middleware/validate.js";
+
+const validateDocumentId = param("documentId").isUUID().withMessage("ID Dokumen tidak valid (UUID).");
+const validateSignatureId = param("signatureId").isUUID().withMessage("ID Signature tidak valid (UUID).");
 
 export const createGroupSignatureRoutes = (groupSignatureController) => {
     const router = express.Router();
 
+    router.use(authMiddleware);
+
     // =================================================================
-    //  👇 REALTIME DRAFT & DRAG-AND-DROP (GROUP) 👇
+    //  REALTIME DRAFT & DRAG-AND-DROP (GROUP)
     // =================================================================
 
     /**
@@ -16,7 +23,8 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
      */
     router.post(
         "/draft/:documentId",
-        authMiddleware,
+        validateDocumentId,
+        validate,
         groupSignatureController.saveDraft
     );
 
@@ -27,7 +35,8 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
      */
     router.patch(
         "/:signatureId/position",
-        authMiddleware,
+        validateSignatureId,
+        validate,
         groupSignatureController.updateDraftPosition
     );
 
@@ -38,12 +47,13 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
      */
     router.delete(
         "/:signatureId",
-        authMiddleware,
+        validateSignatureId,
+        validate,
         groupSignatureController.deleteDraft
     );
 
     // =================================================================
-    //  👇 GROUP SIGNING ACTIONS 👇
+    //  GROUP SIGNING ACTIONS
     // =================================================================
 
     /**
@@ -53,7 +63,8 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
      */
     router.post(
         "/:documentId/sign",
-        authMiddleware,
+        validateDocumentId,
+        validate,
         groupSignatureController.signDocument
     );
 
@@ -64,7 +75,8 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
      */
     router.post(
         "/:documentId/reject",
-        authMiddleware,
+        validateDocumentId,
+        validate,
         groupSignatureController.rejectDocument
     );
 
@@ -79,8 +91,10 @@ export const createGroupSignatureRoutes = (groupSignatureController) => {
      * Phase 4: header `Idempotency-Key` (atau `X-Idempotency-Key`) wajib diisi.
      */
     router.post(
-        "/", // Menjadi base URL dari group-signatures
-        authMiddleware,
+        "/",
+        body("groupId").notEmpty().withMessage("Group ID wajib diisi."),
+        body("documentId").isUUID().withMessage("Document ID tidak valid (UUID)."),
+        validate,
         requireIdempotencyKey,
         groupSignatureController.finalizeGroupDocument
     );

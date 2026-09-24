@@ -1,5 +1,8 @@
 import multer from 'multer';
+
 import { DOCUMENT_LIMITS } from '../config/constants.js';
+import { checkMagicBytes } from '../utils/fileSignature.js';
+
 
 // 1. Konfigurasi Storage (Wajib MemoryStorage karena Service butuh Buffer)
 const storage = multer.memoryStorage();
@@ -127,5 +130,84 @@ export const uploadPackageDocument = withErrorHandling(uploadPackageDocRaw, DOCU
 export const uploadDocument = uploadPersonalDocument;
 export const uploadImage = withErrorHandling(uploadImgRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
 export const uploadPdfForVerification = withErrorHandling(uploadPdfRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
-export const uploadPackageDocumentsArray = uploadPackageDocument.array("documentFiles", 5);
+// ==========================================
+// [BUG-27 FIX] Limit file untuk Multer upload.
+// ==========================================
+// Multer pakai memoryStorage → seluruh file masuk RAM sebelum diproses.
+// 50 file × 10 MB = 500 MB RAM per request → OOM risk di container 512 MB.
+// Karena itu Multer path dibatasi angka kecil (5), sedangkan presigned-URL
+// path (yang tidak lewat RAM backend) boleh sampai MAX_PACKAGE_DOCUMENTS.
+// Angka 5 ini SENGAJA dipertahankan konsisten dengan bisnis rule
+// "maks 5 dokumen per paket via multipart upload".
+const MAX_MULTER_PACKAGE_FILES = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS;
+// [P1-01] Magic bytes validation untuk semua upload types.
+// Menggunakan utility checkMagicBytes dari src/utils/fileSignature.js
+// yang mendukung PDF, DOC, DOCX, JPEG, PNG, dan WEBP.
+
+const validateFilesMagicBytes = (files) => {
+    for (const file of files) {
+        if (!checkMagicBytes(file.buffer, file.mimetype)) {
+            const err = new Error(
+                `File "${file.originalname}" tidak sesuai format yang dideklarasikan ` +
+                `(${file.mimetype}). Kemungkinan file telah dimanipulasi.`,
+            );
+            err.code = 'INVALID_FILE_CONTENT';
+            err.status = 'fail';
+            err.statusCode = 400;
+            err.isUploadError = true;
+            throw err;
+        }
+    }
+};
+
+const validatePackageDocumentsMagicBytes = (req, _res, next) => {
+    try {
+        validateFilesMagicBytes(req.files || []);
+        next();
+    } catch (err) {
+        next(err);
+    }
+};
+
+// [P1-01] Middleware magic bytes untuk single file upload (dokumen personal/group/image).
+const validateSingleFileMagicBytes = (req, _res, next) => {
+    try {
+        if (req.file) {
+            validateFilesMagicBytes([req.file]);
+        }
+        next();
+    } catch (err) {
+        next(err);
+    }
+};
+
+// Gabung: multer.array + magic byte validation sebagai satu rantai middleware.
+// Express menerima array of middleware — flatten otomatis.
+export const uploadPackageDocumentsArray = [
+    uploadPackageDocument.array("documentFiles", MAX_MULTER_PACKAGE_FILES),
+    validatePackageDocumentsMagicBytes,
+];
+
+// Alias lama — tetap kompatibel dengan import yang sudah ada.
 export const uploadDocumentsArray = uploadPackageDocumentsArray;
+
+// [P1-01] Wrapper dengan magic bytes validation untuk single file uploads.
+export const uploadPersonalDocumentWithValidation = [
+    uploadPersonalDocument.single("file"),
+    validateSingleFileMagicBytes,
+];
+
+export const uploadGroupDocumentWithValidation = [
+    uploadGroupDocument.single("file"),
+    validateSingleFileMagicBytes,
+];
+
+export const uploadImageWithValidation = [
+    uploadImage.single("file"),
+    validateSingleFileMagicBytes,
+];
+
+export const uploadPdfForVerificationWithValidation = [
+    uploadPdfForVerification.single("file"),
+    validateSingleFileMagicBytes,
+];

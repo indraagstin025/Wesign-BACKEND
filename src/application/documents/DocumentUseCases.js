@@ -5,6 +5,8 @@ import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeli
 import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
 import { invalidatePattern } from "../../lib/cache.js";
+import { docsListInvalidationPattern } from "../../utils/cacheKeys.js";
+import logger from "../../utils/logger.js";
 
 import { DocumentUploadUseCases } from "./DocumentUploadUseCases.js";
 import { DocumentQueryUseCases } from "./DocumentQueryUseCases.js";
@@ -12,8 +14,6 @@ import { DocumentMetadataUseCases } from "./DocumentMetadataUseCases.js";
 import { DocumentVersionUseCases } from "./DocumentVersionUseCases.js";
 import { DocumentTrashUseCases } from "./DocumentTrashUseCases.js";
 import { DocumentFileUrlUseCases } from "./DocumentFileUrlUseCases.js";
-
-const _docsListInvalidationPattern = (userId) => `docs:list:${userId}:*`;
 
 export class DocumentUseCases {
   constructor({
@@ -61,25 +61,64 @@ export class DocumentUseCases {
     return this.storageCleaner.safeDelete(filePath);
   }
 
-  _cleanupUploadedFilesInBackground(filePaths, context = "storage cleanup") {
+  /**
+   * N-06: Cleanup file(s) dari storage secara RELIABLE (bukan fire-and-forget).
+   *
+   * Strategi:
+   * 1. Jika `cleanupQueue` tersedia → enqueue ke background worker (BullMQ).
+   *    Response cepat, cleanup dijamin oleh worker (dengan retry built-in).
+   * 2. Jika tidak ada queue → await inline. Response lebih lambat, tapi reliable.
+   * 3. TIDAK ADA pola `void (async () => {})()`. Di serverless, IIFE ini bisa
+   *    di-freeze sebelum selesai → file orphan menumpuk di B2.
+   *
+   * @param {string[]} filePaths - Daftar storage key/path.
+   * @param {string} [context] - Label untuk logging.
+   * @returns {Promise<{ queued: boolean, deleted: number, failed: number }>}
+   */
+  async _cleanupUploadedFiles(filePaths, context = "storage cleanup") {
     const safePaths = Array.isArray(filePaths) ? filePaths.filter(Boolean) : [];
-    if (!safePaths.length) return;
+    if (!safePaths.length) {
+      return { queued: false, deleted: 0, failed: 0 };
+    }
 
-    void (async () => {
-      for (const filePath of safePaths) {
-        try {
-          await this._safeDeleteUploadedFile(filePath);
-        } catch (err) {
-          console.warn(`[${context}] Gagal cleanup file ${filePath}: ${err.message}`);
-        }
+    // ─── Jalur 1: queue tersedia → enqueue, tidak blocking ─────────────────
+    if (this.cleanupQueue && typeof this.cleanupQueue.enqueue === "function") {
+      try {
+        await this.cleanupQueue.enqueue({
+          type: "delete_files",
+          paths: safePaths,
+          context,
+        });
+        return { queued: true, deleted: 0, failed: 0 };
+      } catch (err) {
+        logger.warn(
+          `[${context}] Enqueue cleanup gagal, fallback ke inline: ${err.message}`
+        );
+        // Lanjut ke jalur 2
       }
-    })().catch((err) => {
-      console.warn(`[${context}] Background cleanup gagal: ${err.message}`);
-    });
+    }
+
+    // ─── Jalur 2: fallback inline — await penuh, reliable ──────────────────
+    let deleted = 0;
+    let failed = 0;
+    for (const filePath of safePaths) {
+      try {
+        await this._safeDeleteUploadedFile(filePath);
+        deleted += 1;
+      } catch (err) {
+        failed += 1;
+        logger.warn(`[${context}] Gagal cleanup file ${filePath}: ${err.message}`);
+      }
+    }
+    return { queued: false, deleted, failed };
   }
 
   async _verifyAccess(document, userId, errorMessage) {
     return this.accessGuard.verifyAccess(document, userId, errorMessage);
+  }
+
+  _verifyOwnership(document, userId, errorMessage) {
+    return this.accessGuard.verifyOwnership(document, userId, errorMessage);
   }
 
   _emitToGroup(groupId, event, data) {
@@ -88,7 +127,11 @@ export class DocumentUseCases {
 
   async _invalidateDocsListCache(userId) {
     if (!userId) return;
-    await invalidatePattern(_docsListInvalidationPattern(userId));
+    try {
+      await invalidatePattern(docsListInvalidationPattern(userId));
+    } catch (err) {
+      logger.warn(`[DocumentUseCases] Gagal invalidasi cache docs list untuk user ${userId}: ${err.message}`);
+    }
   }
 
   async getDocumentById(documentId, userId) {
@@ -98,67 +141,77 @@ export class DocumentUseCases {
     return document;
   }
 
-  createDocument(...args) {
-    return this.uploadUseCases.createDocument(...args);
+  // ─── Facade — D-17/N-05: signature eksplisit, tanpa `...rest` ─────────────
+
+  // Upload
+  createDocument(userId, file, title, manualType) {
+    return this.uploadUseCases.createDocument(userId, file, title, manualType);
   }
 
-  getPresignedUrl(...args) {
-    return this.uploadUseCases.getPresignedUrl(...args);
+  getPresignedUrl(userId, fileName, contentType = "application/pdf") {
+    return this.uploadUseCases.getPresignedUrl(userId, fileName, contentType);
   }
 
-  confirmDirectUpload(...args) {
-    return this.uploadUseCases.confirmDirectUpload(...args);
+  confirmDirectUpload(userId, payload) {
+    return this.uploadUseCases.confirmDirectUpload(userId, payload);
   }
 
-  getAllDocuments(...args) {
-    return this.queryUseCases.getAllDocuments(...args);
+  // Query
+  getAllDocuments(userId, search = "", page = 1, limit = 10, status = "") {
+    return this.queryUseCases.getAllDocuments(userId, search, page, limit, status);
   }
 
-  getDocumentHistory(...args) {
-    return this.queryUseCases.getDocumentHistory(...args);
+  getDocumentHistory(documentId, userId) {
+    return this.queryUseCases.getDocumentHistory(documentId, userId);
   }
 
-  updateDocument(...args) {
-    return this.metadataUseCases.updateDocument(...args);
+  // Metadata
+  updateDocument(documentId, userId, updates) {
+    return this.metadataUseCases.updateDocument(documentId, userId, updates);
   }
 
-  deleteVersion(...args) {
-    return this.versionUseCases.deleteVersion(...args);
+  // Version
+  deleteVersion(documentId, versionId, userId, req = null) {
+    return this.versionUseCases.deleteVersion(documentId, versionId, userId, req);
   }
 
-  useOldVersion(...args) {
-    return this.versionUseCases.useOldVersion(...args);
+  useOldVersion(documentId, versionId, userId, req = null) {
+    return this.versionUseCases.useOldVersion(documentId, versionId, userId, req);
   }
 
-  deleteDocument(...args) {
-    return this.trashUseCases.deleteDocument(...args);
+  // Trash
+  deleteDocument(documentId, userId, req = null) {
+    return this.trashUseCases.deleteDocument(documentId, userId, req);
   }
 
-  getMyDeletedDocuments(...args) {
-    return this.trashUseCases.getMyDeletedDocuments(...args);
+  getMyDeletedDocuments(userId, { page = 1, limit = 10 } = {}) {
+    return this.trashUseCases.getMyDeletedDocuments(userId, { page, limit });
   }
 
-  restoreMyDocument(...args) {
-    return this.trashUseCases.restoreMyDocument(...args);
+  restoreMyDocument(documentId, userId) {
+    return this.trashUseCases.restoreMyDocument(documentId, userId);
   }
 
-  hardDeleteDocument(...args) {
-    return this.trashUseCases.hardDeleteDocument(...args);
+  hardDeleteDocument(documentId, userId, req = null) {
+    return this.trashUseCases.hardDeleteDocument(documentId, userId, req);
   }
 
-  getDocumentFileUrl(...args) {
-    return this.fileUrlUseCases.getDocumentFileUrl(...args);
+  // File URL
+  getDocumentFileUrl(documentId, userId, isDownload = false) {
+    return this.fileUrlUseCases.getDocumentFileUrl(documentId, userId, isDownload);
   }
 
-  getVersionFileUrl(...args) {
-    return this.fileUrlUseCases.getVersionFileUrl(...args);
+  getVersionFileUrl(documentId, versionId, userId, isDownload = false) {
+    return this.fileUrlUseCases.getVersionFileUrl(documentId, versionId, userId, isDownload);
   }
 
-  getDocumentFilePath(...args) {
-    return this.fileUrlUseCases.getDocumentFilePath(...args);
+  getDocumentFilePath(documentId, userId) {
+    return this.fileUrlUseCases.getDocumentFilePath(documentId, userId);
   }
 
-  getAuditTrailUrl(...args) {
-    return this.fileUrlUseCases.getAuditTrailUrl(...args);
+  getAuditTrailUrl(documentId, userId) {
+    return this.fileUrlUseCases.getAuditTrailUrl(documentId, userId);
   }
 }
+
+export default DocumentUseCases;

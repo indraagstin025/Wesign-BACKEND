@@ -1,9 +1,12 @@
 import { invalidatePattern } from "../../lib/cache.js";
+import { GroupCacheTTL } from "../../config/documentConstants.js";
 
-export const GROUP_SUMMARY_TTL_SECONDS = 3 * 60;
-export const GROUP_MEMBERS_TTL_SECONDS = 60;
-export const GROUP_DOCUMENTS_TTL_SECONDS = 45;
-export const GROUPS_USER_LIST_TTL_SECONDS = 60;
+// Re-export TTL constants untuk backward compatibility.
+// Nilai aslinya sekarang terpusat di `documentConstants.js` → GroupCacheTTL.
+export const GROUP_SUMMARY_TTL_SECONDS = GroupCacheTTL.SUMMARY_SECONDS;
+export const GROUP_MEMBERS_TTL_SECONDS = GroupCacheTTL.MEMBERS_SECONDS;
+export const GROUP_DOCUMENTS_TTL_SECONDS = GroupCacheTTL.DOCUMENTS_SECONDS;
+export const GROUPS_USER_LIST_TTL_SECONDS = GroupCacheTTL.USER_LIST_SECONDS;
 
 export const groupSummaryKey = (groupId) => `group:${groupId}:summary`;
 export const groupMembersKey = (groupId, page, limit, filterHash) =>

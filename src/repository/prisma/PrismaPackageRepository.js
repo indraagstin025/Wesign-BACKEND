@@ -1,6 +1,9 @@
 import PackageRepository from "../interface/PackageRepository.js";
 import CommonError from "../../errors/CommonError.js";
 import { normalizeSignatureStatus } from "../../config/constants.js";
+import { SIGNATURE_VALID_METHODS_LIST, SignatureStatus, DocumentStatus, SignatureValidMethods } from "../../config/documentConstants.js";
+import { isSameId } from "../../utils/idUtils.js";
+import logger from "../../utils/logger.js";
 
 export class PrismaPackageRepository extends PackageRepository {
   constructor(prisma) {
@@ -25,7 +28,7 @@ export class PrismaPackageRepository extends PackageRepository {
             userId: userId,
             title: title || "Paket Dokumen Baru",
             label: label || "General",
-            status: "draft",
+            status: DocumentStatus.DRAFT,
           },
         });
 
@@ -158,7 +161,7 @@ export class PrismaPackageRepository extends PackageRepository {
           if (result.count === 0) {
             throw CommonError.Conflict(
               `Tidak ada PackageDocument cocok untuk packageId=${packageId} oldVersionId=${oldVersionId}; ` +
-                `kemungkinan sudah di-finalize oleh request lain.`,
+              `kemungkinan sudah di-finalize oleh request lain.`,
             );
           }
           if (result.count > 1) {
@@ -173,7 +176,7 @@ export class PrismaPackageRepository extends PackageRepository {
           where: { id: documentId },
           data: {
             currentVersion: { connect: { id: newVersion.id } },
-            status: "completed",
+            status: DocumentStatus.COMPLETED,
             signedFileUrl,
           },
         });
@@ -261,8 +264,8 @@ export class PrismaPackageRepository extends PackageRepository {
   async updatePackageStatus(packageId, status) {
     try {
       return await this.prisma.signingPackage.update({
-        where: {id: packageId},
-        data: {status: status},
+        where: { id: packageId },
+        data: { status: status },
       });
     } catch (error) {
       if (error.code === "P2025") {
@@ -294,7 +297,7 @@ export class PrismaPackageRepository extends PackageRepository {
       });
 
       if (result.count === 0) {
-        console.warn(`[Repo] PackageDocument tidak ditemukan untuk dipindahkan. Pkg: ${packageId}, Ver: ${oldVersionId}`);
+        logger.warn(`[Repo] PackageDocument tidak ditemukan untuk dipindahkan. Pkg: ${packageId}, Ver: ${oldVersionId}`);
       }
 
       return result;
@@ -303,31 +306,49 @@ export class PrismaPackageRepository extends PackageRepository {
     }
   }
 
-  /**
-   * @description Menyimpan banyak signature sekaligus dalam 1 round-trip.
+    /**
+   * @description Menyimpan banyak signature sekaligus dalam SATU transaksi
+   * dengan **jaminan urutan** hasil sesuai urutan input.
    *
-   * [QP-1] Sebelumnya: `Promise.all(map(create))` — N individual INSERT
-   * (N round-trips ke DB). Untuk 5 dokumen × 3 TTD = 15 round-trips.
-   * Sekarang: `createManyAndReturn` (Prisma 5.14+) — 1 round-trip.
-   * Fallback: `createMany` + `findMany` untuk Prisma < 5.14.
+   * [BUG-01 FIX] Sebelumnya memakai `createManyAndReturn` (Prisma 5.14+)
+   * yang mengembalikan row dalam urutan **arbitrary** — Prisma tidak
+   * menjamin urutan return. Caller melakukan index-based mapping
+   * `createdSignatures[i].id` sehingga ID signature bisa tertukar antar
+   * posisi. Akibatnya PDF final menampilkan tanda tangan di koordinat
+   * salah dan audit trail merujuk signer yang salah.
+   *
+   * Perbaikan: selalu pakai `$transaction([...])`. Prisma **menjamin**
+   * urutan array hasil sama dengan urutan array promise input.
+   *
+   * Trade-off: N individual INSERT dalam 1 transaksi (bukan 1 bulk).
+   * Untuk paket (≤5 dok × ≤3 TTD = max 15 insert), dampak performa
+   * negligible dibanding risiko data integrity yang signifikan.
    *
    * @param {object[]} signaturesData
-   * @returns {Promise<object[]>} Array of created signatures with IDs
+   * @returns {Promise<object[]>} Array of created signatures dengan urutan
+   *   **dijamin identik** dengan `signaturesData`.
    */
   async createPackageSignatures(signaturesData) {
     try {
-      // Validasi & sanitasi method sebelum kirim ke Prisma
-      const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+    
       const sanitized = signaturesData.map(data => {
         const d = { ...data };
-        if (d.method === 'signature') d.method = 'canvas';
-        if (d.method && !VALID_METHODS.includes(d.method)) d.method = 'canvas';
-        if (!d.method) d.method = 'canvas';
 
-        d.status = normalizeSignatureStatus(d.status || (d.signedAt ? 'SIGNED' : 'DRAFT'));
-        if (d.status === 'SIGNED' && !d.signedAt) {
+        // 1. Normalisasi: transform nilai ekuivalen yang diketahui
+        if (d.method === 'signature') d.method = SignatureValidMethods.CANVAS;
+
+        // 2. Default: jika method tidak disediakan
+        if (!d.method) d.method = SignatureValidMethods.CANVAS;
+
+        // 3. Validasi: tolak method yang tidak dikenali (bukan silent fallback)
+        if (!SIGNATURE_VALID_METHODS_LIST.includes(d.method)) {
+          throw CommonError.BadRequest(`Method tanda tangan tidak valid: '${d.method}'. Method yang diizinkan: ${SIGNATURE_VALID_METHODS_LIST.join(', ')}`);
+        }
+
+        d.status = normalizeSignatureStatus(d.status || (d.signedAt ? SignatureStatus.SIGNED : SignatureStatus.DRAFT));
+        if (d.status === SignatureStatus.SIGNED && !d.signedAt) {
           d.signedAt = new Date();
-        } else if (d.status === 'DRAFT' && !d.signedAt) {
+        } else if (d.status === SignatureStatus.DRAFT && !d.signedAt) {
           d.signedAt = null;
         }
 
@@ -341,12 +362,7 @@ export class PrismaPackageRepository extends PackageRepository {
         return d;
       });
 
-      // Prisma 5.14+ supports createManyAndReturn
-      if (this.prisma.packageSignature.createManyAndReturn) {
-        return await this.prisma.packageSignature.createManyAndReturn({
-          data: sanitized,
-        });
-      }
+
 
       // Fallback for older Prisma: create rows inside one transaction so the
       // caller receives exactly the records created for this request.
@@ -366,7 +382,7 @@ export class PrismaPackageRepository extends PackageRepository {
   async findPackageSignatureById(signatureId) {
     try {
       return await this.prisma.packageSignature.findUnique({
-        where: {id: signatureId},
+        where: { id: signatureId },
         include: {
           signer: {
             select: {
@@ -380,7 +396,7 @@ export class PrismaPackageRepository extends PackageRepository {
               docVersion: {
                 include: {
                   document: {
-                    select: {title: true},
+                    select: { title: true },
                   },
                 },
               },
@@ -413,11 +429,10 @@ export class PrismaPackageRepository extends PackageRepository {
     try {
       return await this.prisma.packageSignature.deleteMany({
         where: {
-          id: {in: signatureIds},
+          id: { in: signatureIds },
         },
       });
     } catch (error) {
-      console.error("[Repo] Gagal rollback signatures:", error);
       throw CommonError.DatabaseError(
         `Gagal menghapus signatures (rollback): ${error.message}`
       );
@@ -462,9 +477,13 @@ export class PrismaPackageRepository extends PackageRepository {
                     document: { select: { title: true } }
                   }
                 },
-                _count: {
-                  select: { signatures: true }
-                }
+                  _count: {
+                    select: {
+                      signatures: {
+                        where: { status: SignatureStatus.SIGNED }
+                      }
+                    }
+                  }
               }
             },
             _count: {
@@ -491,7 +510,7 @@ export class PrismaPackageRepository extends PackageRepository {
         },
       };
     } catch (error) {
-      throw CommonError.DatabaseError(`Failed to fetch package list: ${error.message}`);
+      throw CommonError.DatabaseError(`Gagal mengambil daftar paket: ${error.message}`);
     }
   }
 
@@ -513,7 +532,7 @@ export class PrismaPackageRepository extends PackageRepository {
       if (data.signerPublicKey !== undefined) updateData.signerPublicKey = data.signerPublicKey;
       if (data.status !== undefined) {
         updateData.status = normalizeSignatureStatus(data.status);
-        if (updateData.status === 'SIGNED' && data.signedAt === undefined) {
+        if (updateData.status === SignatureStatus.SIGNED && data.signedAt === undefined) {
           updateData.signedAt = new Date();
         }
       }
@@ -533,15 +552,24 @@ export class PrismaPackageRepository extends PackageRepository {
    */
   async updatePackage(packageId, data) {
     try {
+      const updateData = {};
+      if (data.title !== undefined) updateData.title = data.title;
+      if (data.label !== undefined) updateData.label = data.label;
+
+      if (Object.keys(updateData).length === 0) {
+        throw CommonError.BadRequest('Tidak ada data yang valid untuk diupdate.');
+      }
+
       return await this.prisma.signingPackage.update({
         where: { id: packageId },
-        data: {
-          title: data.title,
-          label: data.label
-        }
+        data: updateData,
       });
     } catch (error) {
-       throw CommonError.DatabaseError(`Gagal update metadata paket: ${error.message}`);
+      if (error instanceof CommonError) throw error;
+      if (error.code === "P2025") {
+        throw CommonError.NotFound(`Paket dengan ID '${packageId}' tidak ditemukan untuk diupdate.`);
+      }
+      throw CommonError.DatabaseError(`Gagal update metadata paket: ${error.message}`);
     }
   }
 
@@ -558,7 +586,7 @@ export class PrismaPackageRepository extends PackageRepository {
         where: { id: packageId }
       });
     } catch (error) {
-       throw CommonError.DatabaseError(`Gagal menghapus paket: ${error.message}`);
+      throw CommonError.DatabaseError(`Gagal menghapus paket: ${error.message}`);
     }
   }
 
@@ -611,14 +639,15 @@ export class PrismaPackageRepository extends PackageRepository {
   }
 
   /**
-   * Cari paket di trash berdasarkan ID. Bypass auto-filter dengan filter
-   * eksplisit `deletedAt: { not: null }`.
+   * Cari paket di trash berdasarkan ID, hanya jika dimiliki oleh `userId`
+   * (guard BOLA/IDOR). Bypass auto-filter dengan filter eksplisit
+   * `deletedAt: { not: null }`.
    * Menginclude relasi documents untuk keperluan hard delete atau restore.
    */
-  async findDeletedPackageById(packageId) {
+  async findDeletedPackageById(packageId, userId) {
     try {
       return await this.prisma.signingPackage.findFirst({
-        where: { id: packageId, deletedAt: { not: null } },
+        where: { id: packageId, userId, deletedAt: { not: null } },
         include: {
           documents: {
             include: {

@@ -1,4 +1,4 @@
-import crypto from "crypto";
+import crypto from "node:crypto";
 
 export class Hasher {
   sha256Hex(buffer) {

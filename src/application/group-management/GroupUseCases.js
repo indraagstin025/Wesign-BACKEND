@@ -22,30 +22,64 @@ export class GroupUseCases {
     this.memberUseCases = new GroupMemberUseCases(this);
   }
 
-  // Helper method for socket events
+  // ─── Helper ─────────────────────────────────────────────────────────────
   _emitToGroup(groupId, event, data) {
     if (!this.io || !groupId) return;
     try {
       this.io.to(`group_${groupId}`).emit(event, data);
     } catch (err) {
-      logger.warn(`[groupService] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
+      logger.warn(`[GroupUseCases] emit gagal group=${groupId} event=${event}: ${err?.message || err}`);
     }
   }
 
-  // --- Delegations for Query ---
-  getGroupSummary(...args) { return this.queryUseCases.getGroupSummary(...args); }
-  getGroupMembers(...args) { return this.queryUseCases.getGroupMembers(...args); }
-  getGroupById(...args) { return this.queryUseCases.getGroupById(...args); }
-  getAllUserGroups(...args) { return this.queryUseCases.getAllUserGroups(...args); }
-  getGroupDocuments(...args) { return this.queryUseCases.getGroupDocuments(...args); }
+  // ─── Facade — D-17: signature eksplisit, tanpa `...args` ────────────────
 
-  // --- Delegations for Admin ---
-  createGroup(...args) { return this.adminUseCases.createGroup(...args); }
-  updateGroup(...args) { return this.adminUseCases.updateGroup(...args); }
-  deleteGroup(...args) { return this.adminUseCases.deleteGroup(...args); }
+  // Query
+  getGroupSummary(groupId, userId) {
+    return this.queryUseCases.getGroupSummary(groupId, userId);
+  }
 
-  // --- Delegations for Member ---
-  createInvitation(...args) { return this.memberUseCases.createInvitation(...args); }
-  acceptInvitation(...args) { return this.memberUseCases.acceptInvitation(...args); }
-  removeMember(...args) { return this.memberUseCases.removeMember(...args); }
+  getGroupMembers(groupId, userId, options = {}) {
+    return this.queryUseCases.getGroupMembers(groupId, userId, options);
+  }
+
+  getGroupById(groupId, userId, options = {}) {
+    return this.queryUseCases.getGroupById(groupId, userId, options);
+  }
+
+  getAllUserGroups(userId) {
+    return this.queryUseCases.getAllUserGroups(userId);
+  }
+
+  getGroupDocuments(groupId, userId, options = {}) {
+    return this.queryUseCases.getGroupDocuments(groupId, userId, options);
+  }
+
+  // Admin
+  createGroup(adminId, name) {
+    return this.adminUseCases.createGroup(adminId, name);
+  }
+
+  updateGroup(groupId, userId, name) {
+    return this.adminUseCases.updateGroup(groupId, userId, name);
+  }
+
+  deleteGroup(groupId, userId) {
+    return this.adminUseCases.deleteGroup(groupId, userId);
+  }
+
+  // Member
+  createInvitation(groupId, inviterId, role) {
+    return this.memberUseCases.createInvitation(groupId, inviterId, role);
+  }
+
+  acceptInvitation(token, userId) {
+    return this.memberUseCases.acceptInvitation(token, userId);
+  }
+
+  removeMember(groupId, adminId, userIdToRemove) {
+    return this.memberUseCases.removeMember(groupId, adminId, userIdToRemove);
+  }
 }
+
+export default GroupUseCases;

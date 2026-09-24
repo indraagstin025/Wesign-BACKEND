@@ -1,0 +1,206 @@
+{
+  "audit_metadata": {
+    "timestamp": "2026-09-18T01:41:00+07:00",
+    "scope": "Package signing feature - Backend_DigiSign",
+    "files_analyzed": [
+      "src/controllers/packageController.js",
+      "src/application/packages/PackageUseCases.js",
+      "src/application/packages/PackageUploadUseCases.js",
+      "src/application/packages/PackageSigningUseCases.js",
+      "src/application/packages/PackageSigningJobUseCases.js",
+      "src/repository/prisma/PrismaPackageRepository.js",
+      "src/domain/DocumentAccessGuard.js",
+      "src/routes/packageRoutes.js",
+      "src/application/packages/PackageCache.js",
+      "src/application/packages/PackageQueryUseCases.js",
+      "src/application/packages/PackageTrashUseCases.js",
+      "src/repository/interface/PackageRepository.js",
+      "src/domain/DocumentScope.js"
+    ],
+    "dimensions": ["SECURITY", "LOGIC_ERROR", "CONSISTENCY"]
+  },
+  "findings": [
+    {
+      "id": "SEC-001",
+      "dimension": "SECURITY",
+      "severity": "LOW",
+      "cwe": "CWE-200",
+      "owasp": "A01:2021 - Broken Access Control",
+      "file": "src/controllers/packageController.js",
+      "line": 206,
+      "title": "getPackageDetails lacks explicit ownership verification at controller level (MITIGATED)",
+      "description": "Controller passes packageId and userId directly to packageService.getPackageDetails without verifying ownership at the controller layer. However, after extended analysis of PackageQueryUseCases.js (line 55) and PackageRepository.js interface (line 65), ownership verification IS performed at the repository level via findPackageById(packageId, userId) which documents 'guard BOLA/IDOR'. The use case also throws NotFound if pkg is null. Severity downgraded from MEDIUM to LOW as the vulnerability is mitigated by defense-in-depth at the repository layer.",
+      "recommendation": "No immediate action required. Consider adding an explicit comment in the controller noting that ownership is enforced at the repository layer for future maintainers."
+    },
+    {
+      "id": "SEC-002",
+      "dimension": "SECURITY",
+      "severity": "LOW",
+      "cwe": "CWE-778",
+      "owasp": "A09:2021 - Security Logging and Monitoring Failures",
+      "file": "src/repository/prisma/PrismaPackageRepository.js",
+      "line": 298,
+      "title": "console.warn used instead of structured logging for missing PackageDocument",
+      "description": "When updatePackageDocumentVersion finds 0 matching rows, it logs via console.warn. This bypasses any structured logging infrastructure and may leak internal state information to stdout in production.",
+      "recommendation": "Replace console.warn with the project's structured logger (e.g., winston/pino)."
+    },
+    {
+      "id": "SEC-003",
+      "dimension": "SECURITY",
+      "severity": "LOW",
+      "cwe": "CWE-778",
+      "owasp": "A09:2021 - Security Logging and Monitoring Failures",
+      "file": "src/repository/prisma/PrismaPackageRepository.js",
+      "line": 426,
+      "title": "console.error in deleteSignaturesByIds after fix still present",
+      "description": "Although the error is now re-thrown (per comment FIX SECURITY-L12), console.error remains. In production this could leak stack traces or internal DB error details to logs not meant for that sensitivity level.",
+      "recommendation": "Remove console.error since the error is properly propagated via CommonError.DatabaseError."
+    },
+    {
+      "id": "SEC-004",
+      "dimension": "SECURITY",
+      "severity": "HIGH",
+      "cwe": "CWE-284",
+      "owasp": "A01:2021 - Broken Access Control",
+      "file": "src/domain/DocumentAccessGuard.js",
+      "line": 49,
+      "title": "Package owner bypass allows any package owner to access all documents in their package",
+      "description": "isPackageSigner check at line 51 grants access if pkgDoc.package.userId === requesting userId. This means the package creator can access ALL documents in the package, even documents they don't own and weren't explicitly granted signer access to. While this may be intentional for package workflow, it creates an escalation path where creating a package containing another user's document grants read access to that document.",
+      "recommendation": "Verify this is intended behavior. If not, restrict to only documents where the user is explicitly listed as a signer, not merely the package owner."
+    },
+    {
+      "id": "LOGIC-001",
+      "dimension": "LOGIC_ERROR",
+      "severity": "MEDIUM",
+      "file": "src/controllers/packageController.js",
+      "line": 305,
+      "title": "getMyTrash pagination uses Number.parseInt without NaN guard",
+      "description": "Lines 305-306 use `Number.parseInt(req.query.page) || 1` which differs from getAllPackages (lines 220-221) that uses parsePositiveInt helper. If page=0 is passed, parseInt returns 0 which is falsy, falling back to 1. But if page=-1 is passed, parseInt returns -1 which is truthy, resulting in negative skip offset in the repository query.",
+      "recommendation": "Use the same parsePositiveInt helper for consistency and safety."
+    },
+    {
+      "id": "LOGIC-002",
+      "dimension": "LOGIC_ERROR",
+      "severity": "MEDIUM",
+      "file": "src/repository/prisma/PrismaPackageRepository.js",
+      "line": 488,
+      "title": "signedCount calculation counts documents with any signature, not completed signatures",
+      "description": "signedCount filters documents where d._count.signatures > 0. This counts DRAFT signatures as well, meaning a document with an unsigned draft signature slot appears as 'signed' in the list response.",
+      "recommendation": "Filter by signature status === 'SIGNED' if the intent is to show completion progress."
+    },
+    {
+      "id": "LOGIC-003",
+      "dimension": "LOGIC_ERROR",
+      "severity": "LOW",
+      "file": "src/repository/prisma/PrismaPackageRepository.js",
+      "line": 108,
+      "title": "versionNumber increment relies on SELECT FOR UPDATE within transaction but gap possible under serialization failure",
+      "description": "_lockDocument uses SELECT FOR UPDATE on the documents table, but versionNumber is derived from documentVersion.findFirst ordered by versionNumber desc. If two transactions both acquire the document lock sequentially (after first commits), both could read the same lastVersion before either inserts. The lock prevents concurrent reads but the version increment logic depends on transaction isolation level being READ COMMITTED or higher with proper lock ordering.",
+      "recommendation": "Add a unique constraint on (documentId, versionNumber) as a safety net. Verify PostgreSQL isolation level is at least READ COMMITTED."
+    },
+    {
+      "id": "LOGIC-004",
+      "dimension": "LOGIC_ERROR",
+      "severity": "MEDIUM",
+      "file": "src/repository/prisma/PrismaPackageRepository.js",
+      "line": 334,
+      "title": "Method normalization fallback chain may silently change user intent",
+      "description": "In createPackageSignatures, if method is 'signature' it becomes 'canvas'. If method is not in SIGNATURE_VALID_METHODS_LIST it becomes 'canvas'. If method is undefined it becomes 'canvas'. This triple-fallback means invalid client input is silently corrected rather than rejected, potentially masking client bugs.",
+      "recommendation": "Consider throwing a validation error for unrecognized methods instead of silent coercion. Only normalize 'signature' -> 'canvas' for backward compatibility."
+    },
+    {
+      "id": "LOGIC-005",
+      "dimension": "LOGIC_ERROR",
+      "severity": "LOW",
+      "file": "src/application/packages/PackageTrashUseCases.js",
+      "line": 88,
+      "title": "restoreMyPackage calls findDeletedPackageById without userId, inconsistent with deletePackage pattern",
+      "description": "deletePackage (line 46) calls _getPackageDetails(packageId, userId) which passes userId to repository for ownership-filtered query. restoreMyPackage (line 88) and hardDeletePackage (line 111) call findDeletedPackageById(packageId) WITHOUT userId, fetching the record first then checking ownership manually at lines 91 and 116. While functionally correct (ownership IS verified before mutation), this is inconsistent with the deletePackage pattern and performs an unnecessary DB fetch for packages the user doesn't own. The interface PackageRepository.js confirms findDeletedPackageById does not accept userId parameter (line 198), unlike findPackageById which does (line 65).",
+      "recommendation": "Consider adding userId parameter to findDeletedPackageById in the repository interface and implementation for consistent defense-in-depth, or document why deleted packages require a different access pattern."
+    },
+    {
+      "id": "LOGIC-006",
+      "dimension": "LOGIC_ERROR",
+      "severity": "LOW",
+      "file": "src/application/packages/PackageTrashUseCases.js",
+      "line": 133,
+      "title": "Fire-and-forget file cleanup may orphan files on process crash",
+      "description": "hardDeletePackage calls _cleanupUploadedPackageFiles(urlsToDelete).catch(...) as a fire-and-forget background operation (line 133). If the Node.js process crashes or restarts before the Promise resolves, physical files in S3/storage will be orphaned with no retry mechanism or dead-letter queue. The DB record is already deleted at line 155, making recovery impossible without external reconciliation.",
+      "recommendation": "Either await the cleanup before DB deletion (accepting latency trade-off), implement a background job queue with retry semantics, or add a periodic orphan-file cleanup cron job."
+    },
+    {
+      "id": "CONSIST-001",
+      "dimension": "CONSISTENCY",
+      "severity": "LOW",
+      "file": "src/controllers/packageController.js",
+      "line": 109,
+      "title": "uploadPackage returns raw res.status(207).json instead of sendSuccess for partial_success",
+      "description": "Lines 109-116 and 183-190 use direct res.status(207).json() for partial success responses, while all other endpoints use sendSuccess(). This creates inconsistent response envelope structure for clients parsing the response shape.",
+      "recommendation": "Use sendSuccess(res, message, data, 207) for partial success responses to maintain envelope consistency."
+    },
+    {
+      "id": "CONSIST-002",
+      "dimension": "CONSISTENCY",
+      "severity": "LOW",
+      "file": "src/controllers/packageController.js",
+      "line": 252,
+      "title": "signPackage passes req.idempotencyKey but createPackage uses getIdempotencyKey(req)",
+      "description": "createPackage (line 47) and uploadPackage (line 87) call getIdempotencyKey(req) to extract the key. signPackage (line 252) passes req.idempotencyKey directly, assuming middleware already extracted it. If the middleware is missing or misconfigured, idempotency silently breaks for signing.",
+      "recommendation": "Use getIdempotencyKey(req) consistently, or verify middleware always sets req.idempotencyKey before this controller."
+    },
+    {
+      "id": "CONSIST-003",
+      "dimension": "CONSISTENCY",
+      "severity": "LOW",
+      "file": "src/repository/prisma/PrismaPackageRepository.js",
+      "line": 500,
+      "title": "findAllPackages error message uses English while others use Indonesian",
+      "description": "Line 500: 'Failed to fetch package list' is in English, while all other error messages in this file are in Indonesian (e.g., 'Gagal membuat paket di database', 'Gagal mencari paket').",
+      "recommendation": "Translate to Indonesian: 'Gagal mengambil daftar paket' for consistency."
+    },
+    {
+      "id": "CONSIST-004",
+      "dimension": "CONSISTENCY",
+      "severity": "MEDIUM",
+      "file": "src/repository/prisma/PrismaPackageRepository.js",
+      "line": 540,
+      "title": "updatePackage does not filter undefined fields like updateSignature does",
+      "description": "updateSignature (lines 510-526) carefully checks each field for undefined before adding to updateData. updatePackage (lines 540-552) directly assigns data.title and data.label without undefined checks. If caller passes { title: undefined }, Prisma will set the column to NULL, potentially clearing data unintentionally.",
+      "recommendation": "Apply the same undefined-check pattern as updateSignature."
+    },
+    {
+      "id": "CONSIST-005",
+      "dimension": "CONSISTENCY",
+      "severity": "LOW",
+      "file": "src/domain/DocumentAccessGuard.js",
+      "line": 27,
+      "title": "SignerStatus.REJECTED compared alongside hardcoded string 'CANCELLED'",
+      "description": "Line 27 uses SignerStatus.REJECTED (imported constant) but compares against hardcoded string 'CANCELLED' instead of SignerStatus.CANCELLED. If the constant exists, it should be used; if not, this suggests incomplete constant definition.",
+      "recommendation": "Use SignerStatus.CANCELLED if defined, or add it to documentConstants.js."
+    },
+    {
+      "id": "CONSIST-006",
+      "dimension": "CONSISTENCY",
+      "severity": "LOW",
+      "file": "src/repository/interface/PackageRepository.js",
+      "line": 198,
+      "title": "findDeletedPackageById interface omits userId parameter unlike findPackageById",
+      "description": "findPackageById (line 65) accepts (packageId, userId) and documents 'guard BOLA/IDOR'. findDeletedPackageById (line 198) only accepts (packageId), forcing callers to perform manual ownership checks after fetching. This interface asymmetry pushes security responsibility to the use case layer rather than centralizing it in the repository, increasing the risk of a caller forgetting the check.",
+      "recommendation": "Add userId parameter to findDeletedPackageById for interface consistency, or document the design rationale for why deleted packages use a different access control pattern."
+    }
+  ],
+  "summary": {
+    "total_findings": 16,
+    "by_dimension": {
+      "SECURITY": 4,
+      "LOGIC_ERROR": 6,
+      "CONSISTENCY": 6
+    },
+    "by_severity": {
+      "HIGH": 1,
+      "MEDIUM": 5,
+      "LOW": 10
+    },
+    "overall_assessment": "Extended analysis of 13 files (up from initial 7) adds 3 new findings (LOGIC-005, LOGIC-006, CONSIST-006) and downgrades SEC-001 from MEDIUM to LOW after confirming ownership verification is enforced at the repository layer. The package feature demonstrates strong defensive patterns including idempotency guards, row-level locking, atomic transactions, cache invalidation with per-user key isolation, and documented bug fixes. The highest-priority finding remains SEC-004 (package owner implicit access to all documents). New low-severity findings relate to interface asymmetry in repository methods and fire-and-forget cleanup patterns. No critical SQL injection or authentication bypass vulnerabilities were identified across all 13 files."
+  }
+}

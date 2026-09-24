@@ -34,6 +34,7 @@ import { EmailService } from "./infrastructure/email/EmailService.js";
 import AuditService from "./infrastructure/audit/AuditService.js";
 import WhatsAppNotificationService from "./infrastructure/notifications/WhatsAppNotificationService.js";
 import { PDFService } from "./infrastructure/pdf/PdfService.js";
+import { AuditTrailUploader } from "./infrastructure/pdf/AuditTrailUploader.js";
 import { GoogleOAuthService } from "./infrastructure/auth/GoogleOAuthService.js";
 
 // Use Cases (Application Layer)
@@ -125,6 +126,8 @@ export const createContainer = (prisma, io = null) => {
     PACKAGE: packageRepository,
   });
 
+  const auditTrailUploader = new AuditTrailUploader(fileStorage);
+
   const signatureUseCases = new DocumentSignatureUseCases({
     signatureRepository,
     documentRepository,
@@ -134,6 +137,7 @@ export const createContainer = (prisma, io = null) => {
     userService: userUseCases,
     fileStorage,
     signingJobService: signingJobUseCases,
+    auditTrailUploader,
   });
 
   const groupSignatureUseCases = new GroupDocumentSignatureUseCases({

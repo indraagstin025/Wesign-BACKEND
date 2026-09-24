@@ -1,9 +1,20 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
-import { validateFiniteNumber } from "../utils/validationUtils.js";
+import {
+  assertUuid,
+  parseGroupId,
+  validateFiniteNumber,
+} from "../utils/validationUtils.js";
 import { getRealIpAddress } from "../utils/requestHelper.js";
+import { getIdempotencyKey } from "../lib/idempotency.js";
 import GroupError from "../errors/GroupError.js";
 
+/**
+ * Factory controller untuk operasi tanda tangan dokumen grup.
+ * @param {Object} groupSignatureService
+ * @param {Object} groupDocumentService
+ * @param {Object} _io
+ */
 export const createGroupSignatureController = (groupSignatureService, groupDocumentService, _io) => {
   return {
     /**
@@ -16,9 +27,10 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       const { id, signatureImageUrl, positionX, positionY, pageNumber, width, height, method } = req.body;
 
       if (!documentId) throw GroupError.BadRequest("documentId wajib diisi.");
+      assertUuid(documentId, "documentId");
+
       if (!signatureImageUrl) throw GroupError.BadRequest("Data gambar tanda tangan wajib diisi.");
 
-      // [FIX #24] Validasi tipe numerik koordinat & dimensi.
       const safePositionX = validateFiniteNumber(positionX, "positionX", { min: 0 });
       const safePositionY = validateFiniteNumber(positionY, "positionY", { min: 0 });
       const safePageNumber = validateFiniteNumber(pageNumber, "pageNumber", { min: 1 });
@@ -42,7 +54,7 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       };
 
       const result = await groupSignatureService.signDocument(userId, documentId, signatureData, auditData, req);
-      
+
       return sendSuccess(res, result.message, {
         isComplete: result.isComplete,
         remainingSigners: result.remainingSigners,
@@ -60,8 +72,8 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       const { id, signatureImageUrl, pageNumber, positionX, positionY, width, height, method } = req.body;
 
       if (!documentId) throw GroupError.BadRequest("Document ID wajib ada.");
+      assertUuid(documentId, "documentId");
 
-      // [FIX #24] Validasi tipe numerik untuk draft juga.
       const safePositionX = validateFiniteNumber(positionX, "positionX", { min: 0 });
       const safePositionY = validateFiniteNumber(positionY, "positionY", { min: 0 });
       const safePageNumber = validateFiniteNumber(pageNumber, "pageNumber", { min: 1 });
@@ -94,15 +106,14 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       const { positionX, positionY, width, height, pageNumber } = req.body;
 
       if (!signatureId) throw GroupError.BadRequest("Signature ID wajib ada.");
+      assertUuid(signatureId, "signatureId");
 
-      // [FIX #24] Validasi tipe numerik. width/height/pageNumber opsional saat partial update.
       const safePositionX = validateFiniteNumber(positionX, "positionX", { min: 0, optional: true });
       const safePositionY = validateFiniteNumber(positionY, "positionY", { min: 0, optional: true });
       const safePageNumber = validateFiniteNumber(pageNumber, "pageNumber", { min: 1, optional: true });
       const safeWidth = validateFiniteNumber(width, "width", { min: 0, optional: true });
       const safeHeight = validateFiniteNumber(height, "height", { min: 0, optional: true });
 
-      // [FIX #29] Service throw NotFound bila tidak ada; branch `if (!result)` adalah dead code.
       const result = await groupSignatureService.updateDraftPosition(userId, signatureId, {
         positionX: safePositionX,
         positionY: safePositionY,
@@ -122,13 +133,17 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       const { signatureId } = req.params;
 
       if (!signatureId) throw GroupError.BadRequest("Signature ID wajib ada.");
+      assertUuid(signatureId, "signatureId");
 
       await groupSignatureService.deleteDraft(userId, signatureId);
       return sendSuccess(res, "Draft tanda tangan dihapus.");
     }),
 
     /**
-     * @description Finalisasi dokumen grup setelah semua tanda tangan selesai
+     * @description Finalisasi dokumen grup setelah semua tanda tangan selesai.
+     *
+     * Legacy alias endpoint: POST /api/group-signatures
+     * Body: { groupId, documentId }
      */
     finalizeGroupDocument: asyncHandler(async (req, res) => {
       const adminId = req.user?.id;
@@ -138,12 +153,15 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
         throw GroupError.BadRequest("Group ID dan Document ID wajib ada.");
       }
 
-      const safeGroupId = parseInt(groupId);
+      // Validasi groupId via parser & documentId sebagai UUID
+      const safeGroupId = parseGroupId(groupId);
+      assertUuid(documentId, "documentId");
+
       const result = await groupDocumentService.finalizeGroupDocument(safeGroupId, documentId, adminId, {
-        idempotencyKey: req.idempotencyKey || null,
+        // [FIX] Konsisten pakai getIdempotencyKey
+        idempotencyKey: getIdempotencyKey(req),
       });
 
-      // Phase 4: kalau service return job mode, status 202 Accepted.
       if (result?.mode === "job") {
         return res.status(202).json({
           status: "success",
@@ -166,7 +184,6 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
 
     /**
      * @description Signer menolak dokumen grup (reject)
-     * @route POST /api/group-signatures/:documentId/reject
      */
     rejectDocument: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
@@ -174,6 +191,7 @@ export const createGroupSignatureController = (groupSignatureService, groupDocum
       const { reason } = req.body;
 
       if (!documentId) throw GroupError.BadRequest("Document ID wajib ada.");
+      assertUuid(documentId, "documentId");
 
       const result = await groupSignatureService.rejectDocument(userId, documentId, reason || null);
 

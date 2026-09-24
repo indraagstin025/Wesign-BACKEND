@@ -1,6 +1,7 @@
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
-import { DOCUMENT_STATUS } from "../../config/constants.js";
+import { DocumentStatus } from "../../config/documentConstants.js";
+import { isSameId } from "../../utils/idUtils.js";
 
 export class GroupDocumentSignerUseCases {
   constructor(context) {
@@ -10,15 +11,19 @@ export class GroupDocumentSignerUseCases {
   async updateGroupDocumentSigners(groupId, documentId, userId, newUserIds) {
     const ctx = this.context;
     const document = await ctx.documentRepository.findById(documentId, userId);
-    if (!document || document.groupId !== groupId) throw DocumentError.NotFound();
+    if (!document || !isSameId(document.groupId, groupId)) throw DocumentError.NotFound();
 
     await ctx.groupDocumentPolicy.assertCanUpdateSigners(document, userId);
+
+    const normalizedNewUserIds = Array.isArray(newUserIds)
+      ? Array.from(new Set(newUserIds.filter(Boolean).map(String)))
+      : [];
 
     if (ctx.groupDocumentWorkflowRepository) {
       const { updatedDoc, toAdd } = await ctx.groupDocumentWorkflowRepository.replaceSignersAndStatusAtomic({
         groupId,
         documentId,
-        newUserIds,
+        newUserIds: normalizedNewUserIds,
       });
 
       if (toAdd.length > 0) {
@@ -31,14 +36,14 @@ export class GroupDocumentSignerUseCases {
     }
 
     const currentSigners = await ctx.groupDocumentSignerRepository.findAllByDocumentId(documentId);
-    const currentSignerIds = currentSigners.map((signer) => signer.userId);
-    const toAdd = newUserIds.filter((id) => !currentSignerIds.includes(id));
-    const toRemove = currentSignerIds.filter((id) => !newUserIds.includes(id));
+    const currentSignerIds = currentSigners.map((signer) => String(signer.userId));
+    const toAdd = normalizedNewUserIds.filter((id) => !currentSignerIds.includes(id));
+    const toRemove = currentSignerIds.filter((id) => !normalizedNewUserIds.includes(id));
 
     for (const userIdToRemove of toRemove) {
-      const signer = currentSigners.find((item) => item.userId === userIdToRemove);
+      const signer = currentSigners.find((item) => String(item.userId) === userIdToRemove);
       if (signer?.status === "SIGNED") {
-        throw CommonError.BadRequest(`User ${signer.user?.name} sudah tanda tangan.`);
+        throw CommonError.BadRequest(`User ${signer.user?.name || signer.userId} sudah tanda tangan.`);
       }
     }
 
@@ -53,7 +58,7 @@ export class GroupDocumentSignerUseCases {
       await ctx._notifySignersBestEffort(toAdd, document.title, document.group?.name);
     }
 
-    const newStatus = newUserIds.length > 0 ? DOCUMENT_STATUS.PENDING : DOCUMENT_STATUS.DRAFT;
+    const newStatus = normalizedNewUserIds.length > 0 ? DocumentStatus.PENDING : DocumentStatus.DRAFT;
     const updatedDoc = await ctx.documentRepository.update(documentId, { status: newStatus });
 
     this._emitSignerUpdate(groupId, documentId);

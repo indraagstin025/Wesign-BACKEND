@@ -1,6 +1,6 @@
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
-import { DOCUMENT_STATUS } from "../../config/constants.js";
+import { DocumentStatus } from "../../config/documentConstants.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
 import logger from "../../utils/logger.js";
@@ -25,7 +25,7 @@ export class GroupDocumentFinalizationUseCases {
 
     await ctx.groupDocumentPolicy.assertCanFinalize(document, userId);
 
-    if (document.status === DOCUMENT_STATUS.COMPLETED) {
+    if (document.status === DocumentStatus.COMPLETED) {
       const response = await this._buildAlreadyCompletedResponse({ document, documentId, groupId });
       await ctx._invalidateGroupDocumentMutationCache(groupId);
       return response;

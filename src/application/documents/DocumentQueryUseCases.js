@@ -1,18 +1,8 @@
 import CommonError from "../../errors/CommonError.js";
 import { cacheAside } from "../../lib/cache.js";
-import crypto from "crypto";
+import { docsListCacheKey } from "../../utils/cacheKeys.js";
 
 const DOCS_LIST_CACHE_TTL_SECONDS = 60;
-
-const _hashFilters = (filters) =>
-  crypto
-    .createHash("sha256")
-    .update(JSON.stringify(filters))
-    .digest("hex")
-    .slice(0, 8);
-
-const _docsListCacheKey = (userId, page, limit, filters) =>
-  `docs:list:${userId}:p${page}:l${limit}:f${_hashFilters(filters)}`;
 
 export class DocumentQueryUseCases {
   constructor(context) {
@@ -23,7 +13,7 @@ export class DocumentQueryUseCases {
     if (!userId) throw CommonError.BadRequest("ID user tidak ditemukan.");
 
     return cacheAside(
-      _docsListCacheKey(userId, page, limit, { search, status }),
+      docsListCacheKey(userId, page, limit, { search, status }),
       () => this.context.documentRepository.findAllByUserId(userId, search, page, limit, status),
       DOCS_LIST_CACHE_TTL_SECONDS,
     );

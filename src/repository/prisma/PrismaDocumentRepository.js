@@ -9,6 +9,8 @@ import {
   DocumentScope,
   scopeToWhere,
 } from "../../domain/DocumentScope.js";
+import logger from "../../utils/logger.js"; 
+
 
 function readPositiveIntEnv(name, fallback) {
   const value = Number(process.env[name]);
@@ -109,6 +111,7 @@ export class PrismaDocumentRepository extends DocumentRepository {
       throw err;
     }
   }
+
 
   /**
    * @description Mengambil semua dokumen milik user, beserta detail versi terkininya DAN tanda tangannya (dengan paginasi).
@@ -389,13 +392,14 @@ export class PrismaDocumentRepository extends DocumentRepository {
    * Field yang diizinkan: title, type, status, signedFileUrl, groupId,
    * currentVersionId.
    */
-  async update(documentId, dataToUpdate) {
+  async update(documentId, dataToUpdate, options = {}) {
     const ALLOWED_FIELDS = ["title", "type", "status", "signedFileUrl", "groupId"];
     const { currentVersionId, ...rawOther } = dataToUpdate;
 
     const finalData = {};
     for (const key of ALLOWED_FIELDS) {
-      if (Object.prototype.hasOwnProperty.call(rawOther, key)) {
+      // Sonar S6653: Object.hasOwn lebih ringkas & aman (ES2022, Node 16.9+)
+      if (Object.hasOwn(rawOther, key)) {
         finalData[key] = rawOther[key];
       }
     }
@@ -404,8 +408,10 @@ export class PrismaDocumentRepository extends DocumentRepository {
       finalData.currentVersionId = currentVersionId;
     }
 
+    const client = options?.transaction || options?.tx || this.prisma;
+
     try {
-      return await this.prisma.document.update({
+      return await client.document.update({
         where: { id: documentId },
         data: finalData,
         include: {
@@ -414,7 +420,8 @@ export class PrismaDocumentRepository extends DocumentRepository {
       });
     } catch (err) {
       if (err.code === "P2025") {
-        console.warn(
+        // N-08: logger.warn, bukan console.warn
+        logger.warn(
           `[PrismaDocumentRepository.update] Dokumen '${documentId}' tidak ditemukan saat update (P2025). Mungkin race delete atau ID salah.`
         );
         return null;
@@ -425,6 +432,17 @@ export class PrismaDocumentRepository extends DocumentRepository {
       });
       throw CommonError.DatabaseError(`Gagal memperbarui dokumen '${documentId}': ${err.message}`);
     }
+  }
+  /**
+   * Menjalankan callback transaksi database melalui Prisma client (D-05).
+   * @param {Function} action
+   * @returns {Promise<*>}
+   */
+  async withTransaction(action) {
+    if (typeof action !== "function") {
+      throw CommonError.InternalServerError("Action transaction harus berupa fungsi.");
+    }
+    return this.prisma.$transaction(async (tx) => action(tx));
   }
 
   /**
@@ -442,17 +460,21 @@ export class PrismaDocumentRepository extends DocumentRepository {
    * @param {{title?: string, type?: string}} fields
    */
   async updateMetadata(documentId, fields = {}) {
-    const ALLOWED = ["title", "type"];
+    // Sonar S7776: Set untuk lookup O(1) dan niat kode yang lebih jelas
+    const ALLOWED = new Set(["title", "type"]);
     const safe = {};
+
     for (const [k, v] of Object.entries(fields)) {
-      if (ALLOWED.includes(k)) {
+      if (ALLOWED.has(k)) {
         safe[k] = v;
       } else {
-        console.warn(
+        // N-08: logger.warn, bukan console.warn
+        logger.warn(
           `[PrismaDocumentRepository.updateMetadata] Field '${k}' di-reject (tidak dalam whitelist user-mutable).`
         );
       }
     }
+
     if (Object.keys(safe).length === 0) {
       // Tidak ada field valid — return current document tanpa update
       return await this.prisma.document.findUnique({

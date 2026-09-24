@@ -5,6 +5,7 @@ import {
   DocumentScope,
   scopeToWhere,
 } from "../../domain/DocumentScope.js";
+import { assertUuid } from "../../utils/validationUtils.js";
 
 /**
  * @description Implementasi Repository untuk model 'DocumentVersion' menggunakan Prisma.
@@ -28,57 +29,64 @@ export class PrismaVersionRepository extends VersionRepository {
    * @param {import("@prisma/client").PrismaClient} tx - Prisma transaction client
    * @param {string} documentId
    */
-  async _lockDocument(tx, documentId) {
+async _lockDocument(tx, documentId) {
+    // N-12: validasi UUID lebih awal agar error jelas & tidak sampai ke Postgres
+    assertUuid(documentId, "documentId");
     await tx.$queryRaw`SELECT id FROM "public"."documents" WHERE id = ${documentId}::uuid FOR UPDATE`;
   }
 
-  async create(data) {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        // [FASE-4] Kunci row dokumen sebelum baca versionNumber terakhir.
-        // Mencegah race condition: dua request parallel tidak bisa keduanya
-        // baca lastVersion = N dan keduanya mencoba insert versionNumber = N+1.
-        await this._lockDocument(tx, data.documentId);
+  async create(data, options = {}) {
+    const execute = async (tx) => {
+      // [FASE-4] Kunci row dokumen sebelum baca versionNumber terakhir.
+      // Mencegah race condition: dua request parallel tidak bisa keduanya
+      // baca lastVersion = N dan keduanya mencoba insert versionNumber = N+1.
+      await this._lockDocument(tx, data.documentId);
 
-        const document = await tx.document.findUnique({
-          where: { id: data.documentId },
-          select: {
-            userId: true,
-            groupId: true,
-            type: true,
-          },
-        });
-        if (!document) {
-          throw DocumentError.NotFound(data.documentId);
-        }
-
-        // Hitung versionNumber berikutnya secara deterministik (di dalam lock)
-        let nextVersionNumber = data.versionNumber;
-        if (!nextVersionNumber) {
-          const lastVersion = await tx.documentVersion.findFirst({
-            where: { documentId: data.documentId },
-            orderBy: { versionNumber: "desc" },
-            select: { versionNumber: true },
-          });
-          nextVersionNumber = (lastVersion?.versionNumber || 0) + 1;
-        }
-
-        return await tx.documentVersion.create({
-          data: {
-            documentId: data.documentId,
-            versionNumber: nextVersionNumber,
-            userId: data.userId,
-            url: data.url,
-            storageKey: data.storageKey || null,
-            hash: data.hash,
-            fileSize: data.fileSize || null,
-            pageCount: data.pageCount || null,
-            signedFileHash: data.signedFileHash || null,
-            auditTrailUrl: data.auditTrailUrl || null,
-            description: data.description || null,
-          },
-        });
+      const document = await tx.document.findUnique({
+        where: { id: data.documentId },
+        select: {
+          userId: true,
+          groupId: true,
+          type: true,
+        },
       });
+      if (!document) {
+        throw DocumentError.NotFound(data.documentId);
+      }
+
+      // Hitung versionNumber berikutnya secara deterministik (di dalam lock)
+      let nextVersionNumber = data.versionNumber;
+      if (!nextVersionNumber) {
+        const lastVersion = await tx.documentVersion.findFirst({
+          where: { documentId: data.documentId },
+          orderBy: { versionNumber: "desc" },
+          select: { versionNumber: true },
+        });
+        nextVersionNumber = (lastVersion?.versionNumber || 0) + 1;
+      }
+
+      return await tx.documentVersion.create({
+        data: {
+          documentId: data.documentId,
+          versionNumber: nextVersionNumber,
+          userId: data.userId,
+          url: data.url,
+          storageKey: data.storageKey || null,
+          hash: data.hash,
+          fileSize: data.fileSize || null,
+          pageCount: data.pageCount || null,
+          signedFileHash: data.signedFileHash || null,
+          auditTrailUrl: data.auditTrailUrl || null,
+          description: data.description || null,
+        },
+      });
+    };
+
+    try {
+      if (options?.transaction || options?.tx) {
+        return await execute(options.transaction || options.tx);
+      }
+      return await this.prisma.$transaction(execute);
     } catch (err) {
       if (err.code === "P2002") {
         this._throwDomainDuplicateError(err, data);
@@ -104,6 +112,9 @@ export class PrismaVersionRepository extends VersionRepository {
 
     throw DocumentError.DuplicateVersion(data.documentId, data.hash);
   }
+
+
+  
 
   /**
    * Cek duplikasi hash HANYA di dokumen personal (bukan PackageItem/Group).

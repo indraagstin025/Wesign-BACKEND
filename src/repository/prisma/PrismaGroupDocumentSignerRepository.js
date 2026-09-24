@@ -1,5 +1,7 @@
 import GroupDocumentSignerRepository from "../interface/GroupDocumentSignerRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import { SignerStatus } from "../../config/documentConstants.js";   // ← TAMBAH
+import logger from "../../utils/logger.js";                          // ← TAMBAH
 
 export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepository {
   constructor(prisma) {
@@ -39,7 +41,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
       const data = userIds.map((userId) => ({
         documentId,
         userId,
-        status: "PENDING",
+        status: SignerStatus.PENDING, 
       }));
 
       const result = await this.prisma.groupDocumentSigner.createMany({
@@ -62,7 +64,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
         where: {
           userId: userId,
           documentId: documentId,
-          status: "PENDING",
+          status: SignerStatus.PENDING,
         },
       });
       return result;
@@ -100,7 +102,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
       const result = await this.prisma.groupDocumentSigner.findMany({
         where: {
           userId,
-          status: "PENDING",
+          status: SignerStatus.PENDING, 
         },
         select: {
           id: true,
@@ -130,16 +132,16 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
         where: {
           documentId: documentId,
           userId: userId,
-          status: "PENDING",
+          status: SignerStatus.PENDING, 
         },
         data: {
-          status: "SIGNED",
+          status: SignerStatus.SIGNED, 
           signatureGroupId: signatureGroupId,
         },
       });
 
       if (result.count === 0) {
-        console.warn(`[Warning] Gagal update status SIGNED. Mungkin user ${userId} tidak ada di list atau sudah SIGNED.`);
+       logger.warn(`[PrismaGroupDocumentSignerRepository.updateStatusToSigned] Gagal update status SIGNED. Mungkin user ${userId} tidak ada di list atau sudah SIGNED.`);
       }
 
       return result;
@@ -159,7 +161,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
         where: {
           documentId: documentId,
           userId: userId,
-          status: "PENDING",
+          status: SignerStatus.PENDING,
         },
         data: {
           signatureGroupId: signatureGroupId,
@@ -178,7 +180,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
       const result = await this.prisma.groupDocumentSigner.count({
         where: {
           documentId,
-          status: "PENDING",
+          status: SignerStatus.PENDING, 
         },
       });
       return result;
@@ -207,7 +209,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
         where: {
           documentId: documentId,
           userId: userId,
-          status: "PENDING", // Safety check: Hanya hapus yang belum tanda tangan
+          status: SignerStatus.PENDING,     // ← GANTI
         },
       });
     } catch (err) {
@@ -242,7 +244,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
             where: {
               documentId,
               userId: { in: userIdsToRemove },
-              status: "PENDING", // Safety: jangan pernah hapus signer SIGNED
+              status: SignerStatus.PENDING, // Safety: jangan pernah hapus signer SIGNED
             },
           });
           removed = result.count;
@@ -252,7 +254,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
           const data = userIdsToAdd.map((userId) => ({
             documentId,
             userId,
-            status: "PENDING",
+            status: SignerStatus.PENDING, 
           }));
           const result = await tx.groupDocumentSigner.createMany({
             data,
@@ -273,7 +275,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
       return await this.prisma.groupDocumentSigner.updateMany({
         where: { documentId: documentId },
         data: {
-          status: "PENDING",
+          status: SignerStatus.PENDING, 
           signatureGroupId: null, // Putuskan hubungan dengan tanda tangan lama
         },
       });
@@ -292,9 +294,9 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
       return await this.prisma.groupDocumentSigner.updateMany({
         where: {
           documentId: documentId,
-          status: "PENDING",
+          status: SignerStatus.PENDING,
         },
-        data: { status: "SIGNED" },
+        data: { status: SignerStatus.SIGNED },
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengunci signer: ${err.message}`);
@@ -310,7 +312,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
       return await this.prisma.groupDocumentSigner.deleteMany({
         where: {
           userId: userId,
-          status: "PENDING",
+          status: SignerStatus.PENDING, 
           document: {
             groupId: groupId,
           },
@@ -335,16 +337,16 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
         where: {
           documentId,
           userId,
-          status: "PENDING",
+          status: SignerStatus.PENDING, 
         },
         data: {
-          status: "REJECTED",
+          status: SignerStatus.REJECTED, 
           rejectionReason: reason,
         },
       });
 
       if (result.count === 0) {
-        console.warn(`[Warning] Gagal reject. User ${userId} tidak ada di list atau sudah bukan PENDING.`);
+        logger.warn(`[PrismaGroupDocumentSignerRepository.updateStatusToRejected] Gagal reject. User ${userId} tidak ada di list atau sudah bukan PENDING.`);
       }
 
       return result;
@@ -363,7 +365,7 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
       return await this.prisma.groupDocumentSigner.count({
         where: {
           documentId,
-          status: "REJECTED",
+          status: SignerStatus.REJECTED, 
         },
       });
     } catch (err) {

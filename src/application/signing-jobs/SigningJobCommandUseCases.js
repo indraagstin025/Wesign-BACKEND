@@ -66,7 +66,7 @@ export class SigningJobCommandUseCases {
       ...params,
       payloadFingerprint: fingerprint,
     });
-    
+
     if (reused) {
       logger.info(
         `[SigningJob] reuse existing job idempotencyKey=${params.idempotencyKey} jobId=${job.id} userId=${params.userId}`

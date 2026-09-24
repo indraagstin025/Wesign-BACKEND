@@ -1,19 +1,18 @@
 import GroupError from "../../errors/GroupError.js";
 import CommonError from "../../errors/CommonError.js";
 import { USER_QUOTAS } from "../../config/constants.js";
+import { isSameId } from "../../utils/idUtils.js";
 import { invalidateGroupCache, invalidateGroupsUserListCache } from "./GroupCacheHelper.js";
 
+const GROUP_ROLE = Object.freeze({
+  ADMIN: "admin_group",
+});
+
 export class GroupAdminUseCases {
-  /**
-   * @param {import('./GroupUseCases.js').GroupUseCases} context 
-   */
   constructor(context) {
     this.context = context;
   }
 
-  /**
-   * Creates a new group.
-   */
   async createGroup(adminId, name) {
     if (!name?.trim()) throw GroupError.BadRequest("Nama grup tidak boleh kosong.");
 
@@ -31,12 +30,11 @@ export class GroupAdminUseCases {
     return group;
   }
 
-  /**
-   * Updates group information.
-   */
   async updateGroup(groupId, userId, name) {
     const member = await this.context.groupMemberRepository.findByGroupAndUser(groupId, userId);
-    if (!member || member.role !== "admin_group") throw GroupError.UnauthorizedAccess("Hanya admin yang bisa mengubah ini.");
+    if (member?.role !== GROUP_ROLE.ADMIN) {
+      throw GroupError.UnauthorizedAccess("Hanya admin yang bisa mengubah ini.");
+    }
 
     const updatedGroup = await this.context.groupRepository.update(groupId, { name });
 
@@ -54,14 +52,15 @@ export class GroupAdminUseCases {
     return updatedGroup;
   }
 
-  /**
-   * Deletes a group permanently.
-   */
   async deleteGroup(groupId, userId) {
     const group = await this.context.groupRepository.findById(groupId);
     if (!group) throw GroupError.NotFound();
-    if (group.adminId !== userId) throw GroupError.UnauthorizedAccess("Hanya pemilik utama yang bisa menghapus grup.");
-    
+
+    // D-06: isSameId untuk perbandingan ID
+    if (!isSameId(group.adminId, userId)) {
+      throw GroupError.UnauthorizedAccess("Hanya pemilik utama yang bisa menghapus grup.");
+    }
+
     await this.context.groupRepository.deleteById(groupId);
 
     await Promise.all([
@@ -70,3 +69,5 @@ export class GroupAdminUseCases {
     ]);
   }
 }
+
+export default GroupAdminUseCases;

@@ -1,4 +1,6 @@
 import CommonError from "../../errors/CommonError.js";
+import { DocumentStatus } from "../../config/documentConstants.js";   // ← TAMBAH
+import { isSameId } from "../../utils/idUtils.js";
 
 export class GroupDocumentSignatureDraftUseCases {
   constructor(context) {
@@ -16,7 +18,7 @@ export class GroupDocumentSignatureDraftUseCases {
     if (!document.currentVersionId) {
       throw CommonError.BadRequest("Dokumen tidak memiliki versi aktif.");
     }
-    if (document.status !== "pending") {
+    if (document.status !== DocumentStatus.PENDING) {
       throw CommonError.BadRequest("Tanda tangan hanya dapat disimpan untuk dokumen yang sedang menunggu (pending).");
     }
 
@@ -76,7 +78,7 @@ export class GroupDocumentSignatureDraftUseCases {
     if (result.count === 0) {
       const existing = await ctx.groupSignatureRepository.findOwnershipById(signatureId);
       if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
-      if (String(existing.signerId) !== String(userId)) {
+      if (!isSameId(existing.signerId, userId)) {
         throw CommonError.Forbidden("Anda tidak memiliki izin mengubah posisi tanda tangan ini.");
       }
       if (existing.status !== "DRAFT" && existing.status !== "draft") {
@@ -93,7 +95,7 @@ export class GroupDocumentSignatureDraftUseCases {
 
     const existing = await ctx.groupSignatureRepository.findOwnershipById(signatureId);
     if (!existing) throw CommonError.NotFound("Draft tanda tangan tidak ditemukan.");
-    if (String(existing.signerId) !== String(userId)) {
+    if (!isSameId(existing.signerId, userId)) {
       throw CommonError.Forbidden("Anda tidak memiliki izin menghapus tanda tangan ini.");
     }
     if (existing.status !== "DRAFT" && existing.status !== "draft") {

@@ -1,6 +1,7 @@
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import { DOCUMENT_TYPES } from "../../config/constants.js";
+import logger from "../../utils/logger.js";
 
 export class DocumentTrashUseCases {
   constructor(context) {
@@ -30,7 +31,7 @@ export class DocumentTrashUseCases {
           req,
         );
       } catch (err) {
-        console.warn("[deleteDocument] audit log gagal:", err?.message);
+        logger.warn(`[deleteDocument] audit log gagal: ${err?.message}`);
       }
     }
 
@@ -98,19 +99,25 @@ export class DocumentTrashUseCases {
 
     const versions = await ctx.versionRepository.findAllByDocumentId(documentId);
     const urlsToDelete = [];
-    
+
     for (const v of versions) {
       if (v.url) urlsToDelete.push(v.url);
       if (v.auditTrailUrl) urlsToDelete.push(v.auditTrailUrl);
     }
-    
+
     // Tanda tangan personal dan grup mungkin tersimpan sebagai file terpisah atau base64.
     // Jika ada yang menyimpan image url di S3, bisa ditambahkan di sini dengan memanggil repository-nya.
-    
-    ctx._cleanupUploadedFilesInBackground(urlsToDelete, `hardDeleteDocument:${documentId}`);
 
+    // N-02: Hapus DB dulu, baru cleanup file. Urutan ini penting —
+    // jika hard delete DB gagal, file tetap utuh (tidak ada broken reference).
     await ctx.documentRepository.hardDelete(documentId);
-    
+
+    // N-06: Await cleanup — reliable. Kalau queue tersedia, hanya enqueue.
+    await ctx._cleanupUploadedFiles(
+      urlsToDelete,
+      `hardDeleteDocument:${documentId}`,
+    );
+
     if (ctx.auditService) {
       try {
         await ctx.auditService.log(
@@ -121,7 +128,7 @@ export class DocumentTrashUseCases {
           req,
         );
       } catch (err) {
-        console.warn("[hardDeleteDocument] audit log gagal:", err?.message);
+        logger.warn(`[hardDeleteDocument] audit log gagal: ${err?.message}`);
       }
     }
 

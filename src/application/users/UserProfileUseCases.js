@@ -1,4 +1,4 @@
-import crypto from "crypto";
+import crypto from "node:crypto";
 import UserError from "../../errors/UserError.js";
 import CommonError from "../../errors/CommonError.js";
 import { invalidateAuthUserCache } from "../../middleware/authMiddleware.js";

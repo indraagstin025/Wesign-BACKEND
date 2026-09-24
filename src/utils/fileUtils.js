@@ -1,7 +1,34 @@
+import path from "node:path";
+import CommonError from "../errors/CommonError.js";
+
 /**
- * @file fileUtils.js
- * @description Utilitas pemrosesan file dan sanitasi data.
+ * Memvalidasi apakah path file aman dan benar-benar berada di direktori dokumen milik user.
+ * Mencegah Directory Traversal (mis. "..", "\", encoded traversal).
+ *
+ * @param {string} filePath
+ * @param {string} userId
+ * @throws {CommonError} BadRequest jika path kosong / bukan string, Forbidden jika path traversal terdeteksi.
  */
+export const assertSafeUserDocumentPath = (filePath, userId) => {
+  if (!userId) {
+    throw CommonError.BadRequest("userId wajib diisi untuk validasi path.");
+  }
+  if (typeof filePath !== "string" || filePath.length === 0) {
+    throw CommonError.BadRequest("Field 'filePath' wajib diisi.");
+  }
+  const safeRoot = `documents/${userId}/`;
+  const normalized = path.posix.normalize(filePath);
+
+  const isInvalid =
+    filePath.includes("..") ||
+    filePath.includes("\\") ||
+    !normalized.startsWith(safeRoot) ||
+    normalized.includes("..");
+
+  if (isInvalid) {
+    throw CommonError.Forbidden("Akses path dokumen tidak valid.");
+  }
+};
 
 /**
  * Membersihkan nama file dari karakter yang tidak aman untuk sistem file atau download.
@@ -30,5 +57,5 @@ export const formatBytes = (bytes) => {
   const k = 1024;
   const sizes = ["Bytes", "KB", "MB", "GB"];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
+  return Number.parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
 };

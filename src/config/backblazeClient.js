@@ -24,12 +24,14 @@ const requiredEnvs = [
   "B2_APPLICATION_KEY",
 ];
 
+// [P1-04] Fail-fast: throw saat module load jika credentials kurang,
+// konsisten dengan pattern authMiddleware.js. Mencegah aplikasi start
+// normal tapi semua operasi storage gagal di runtime dengan error ambigu.
 const missing = requiredEnvs.filter((k) => !process.env[k]);
 if (missing.length > 0) {
-  console.warn(
-    `[Backblaze] Env vars belum lengkap: ${missing.join(
-      ", "
-    )}. Operasi storage dokumen akan gagal sampai env diisi.`
+  throw new Error(
+    `[Backblaze] Konfigurasi tidak lengkap: ${missing.join(", ")}. ` +
+    `Set environment variables tersebut sebelum memulai aplikasi.`
   );
 }
 

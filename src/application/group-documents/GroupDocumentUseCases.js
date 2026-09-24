@@ -66,71 +66,86 @@ export class GroupDocumentUseCases {
     this.lifecycleUseCases = new GroupDocumentLifecycleUseCases(this);
     this.signerUseCases = new GroupDocumentSignerUseCases(this);
     this.finalizationUseCases = new GroupDocumentFinalizationUseCases(this);
-    this.signatureUseCases = new GroupDocumentSignatureUseCases(this);
+    this.signatureUseCases = new GroupDocumentSignatureUseCases({
+      groupSignatureRepository: this.groupSignatureRepository,
+      groupDocumentSignerRepository: this.groupDocumentSignerRepository,
+      documentRepository: this.documentRepository,
+      versionRepository: this.versionRepository,
+      groupMemberRepository: this.groupMemberRepository,
+      auditService: this.auditService,
+      notificationService: this.notificationService,
+      io: this.realtimeEmitter?.io || null,
+    });
   }
 
-  createGroupDocument(...args) {
-    return this.lifecycleUseCases.createGroupDocument(...args);
+  // ─── Facade — D-17: signature eksplisit, tanpa `...args` ─────────────────
+
+  // Lifecycle
+  createGroupDocument(userId, groupId, file, title, signerUserIds = []) {
+    return this.lifecycleUseCases.createGroupDocument(userId, groupId, file, title, signerUserIds);
   }
 
-  getGroupDocumentPresignedUrl(...args) {
-    return this.lifecycleUseCases.getGroupDocumentPresignedUrl(...args);
+  getGroupDocumentPresignedUrl(userId, groupId, fileName, contentType = "application/pdf") {
+    return this.lifecycleUseCases.getGroupDocumentPresignedUrl(userId, groupId, fileName, contentType);
   }
 
-  confirmGroupDocumentDirectUpload(...args) {
-    return this.lifecycleUseCases.confirmGroupDocumentDirectUpload(...args);
+  confirmGroupDocumentDirectUpload(userId, groupId, payload) {
+    return this.lifecycleUseCases.confirmGroupDocumentDirectUpload(userId, groupId, payload);
   }
 
-  assignDocumentToGroup(...args) {
-    return this.lifecycleUseCases.assignDocumentToGroup(...args);
+  assignDocumentToGroup(documentId, groupId, userId, signerUserIds = []) {
+    return this.lifecycleUseCases.assignDocumentToGroup(documentId, groupId, userId, signerUserIds);
   }
 
-  unassignDocumentFromGroup(...args) {
-    return this.lifecycleUseCases.unassignDocumentFromGroup(...args);
+  unassignDocumentFromGroup(groupId, documentId, userId) {
+    return this.lifecycleUseCases.unassignDocumentFromGroup(groupId, documentId, userId);
   }
 
-  updateGroupDocumentSigners(...args) {
-    return this.signerUseCases.updateGroupDocumentSigners(...args);
+  deleteGroupDocument(documentId, userId, groupId = null) {
+    return this.lifecycleUseCases.deleteGroupDocument(documentId, userId, groupId);
   }
 
-  finalizeGroupDocument(...args) {
-    return this.finalizationUseCases.finalizeGroupDocument(...args);
+  getGroupDocumentDetail(groupId, documentId, userId, options = {}) {
+    return this.lifecycleUseCases.getGroupDocumentDetail(groupId, documentId, userId, options);
   }
 
-  deleteGroupDocument(...args) {
-    return this.lifecycleUseCases.deleteGroupDocument(...args);
+  getDeletedGroupDocuments(groupId, userId, options = {}) {
+    return this.lifecycleUseCases.getDeletedGroupDocuments(groupId, userId, options);
   }
 
-  getGroupDocumentDetail(...args) {
-    return this.lifecycleUseCases.getGroupDocumentDetail(...args);
+  restoreGroupDocument(groupId, documentId, userId) {
+    return this.lifecycleUseCases.restoreGroupDocument(groupId, documentId, userId);
   }
 
-  getDeletedGroupDocuments(...args) {
-    return this.lifecycleUseCases.getDeletedGroupDocuments(...args);
+  // Signer
+  updateGroupDocumentSigners(groupId, documentId, userId, newUserIds) {
+    return this.signerUseCases.updateGroupDocumentSigners(groupId, documentId, userId, newUserIds);
   }
 
-  restoreGroupDocument(...args) {
-    return this.lifecycleUseCases.restoreGroupDocument(...args);
+  // Finalization
+  finalizeGroupDocument(groupId, documentId, userId, options = {}) {
+    return this.finalizationUseCases.finalizeGroupDocument(groupId, documentId, userId, options);
   }
 
-  saveDraft(...args) {
-    return this.signatureUseCases.saveDraft(...args);
+  // Signature
+  saveDraft(userId, documentId, signatureData) {
+    return this.signatureUseCases.saveDraft(userId, documentId, signatureData);
   }
 
-  updateDraftPosition(...args) {
-    return this.signatureUseCases.updateDraftPosition(...args);
+  updateDraftPosition(userId, signatureId, positionData) {
+    return this.signatureUseCases.updateDraftPosition(userId, signatureId, positionData);
   }
 
-  deleteDraft(...args) {
-    return this.signatureUseCases.deleteDraft(...args);
+  deleteDraft(userId, signatureId) {
+    return this.signatureUseCases.deleteDraft(userId, signatureId);
   }
 
-  signDocument(...args) {
-    return this.signatureUseCases.signDocument(...args);
+  signDocument(userId, documentId, signatureData, auditData, req = null) {
+    return this.signatureUseCases.signDocument(userId, documentId, signatureData, auditData, req);
   }
 
-  rejectDocument(...args) {
-    return this.signatureUseCases.rejectDocument(...args);
+  rejectDocument(userId, documentId, reason = null) {
+    return this.signatureUseCases.rejectDocument(userId, documentId, reason);
   }
 
   async _processDocumentUpload(userId, file) {

@@ -6,16 +6,30 @@
 const MB = 1024 * 1024;
 
 export const DOCUMENT_LIMITS = {
-  // Alias lama untuk upload dokumen tunggal. Secara kontrak saat ini
-  // dokumen personal dan group maksimal 10 MB; package punya limit terpisah.
+  // ── Limit untuk dokumen tunggal (Personal & Group) ─────────────────
   MAX_FILE_SIZE: 10 * MB,
   PERSONAL_MAX_FILE_SIZE: 10 * MB,
   GROUP_MAX_FILE_SIZE: 10 * MB,
-  PACKAGE_MAX_FILE_SIZE: 50 * MB,
+
+  // ── Limit untuk Package Signing ────────────────────────────────────
+  // Requirement bisnis: 1 paket = maks 5 dokumen, tiap dokumen maks 10 MB.
+  // Total maksimum per request = 5 × 10 MB = 50 MB.
+  //
+  // [BUG-33 FIX] Sebelumnya PACKAGE_MAX_FILE_SIZE = 50 MB, yaitu 5×
+  // requirement. User bisa upload file 50 MB (mis. via presigned URL)
+  // padahal harusnya maks 10 MB. Sudah dikoreksi.
+  PACKAGE_MAX_FILE_SIZE: 10 * MB,
+
+  // [BUG-27 FIX] Sebelumnya MAX_PACKAGE_DOCUMENTS = 50, inkonsisten dengan
+  // Multer yang hardcode `array("documentFiles", 5)`. Akibatnya:
+  //   - Multipart `/upload` → max 5 (dari Multer)
+  //   - Presigned `/presigned-urls` + `/confirm-upload` → max 50 (dari sini)
+  //   → Client bisa bypass limit 5 dengan pakai presigned path.
+  //
+  // Sekarang disamakan = 5, sesuai requirement bisnis "maks 5 dokumen/paket".
+  MAX_PACKAGE_DOCUMENTS: 5,
 
   MAX_VERSION_LIMIT: 20,
-
-  MAX_PACKAGE_DOCUMENTS: 50,
 };
 
 export const USER_QUOTAS = {

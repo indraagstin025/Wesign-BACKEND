@@ -1,0 +1,84 @@
+﻿
+================================================================
+  AUDIT SERVICES USAGE
+================================================================
+  File di services/: 18
+  File yang di-scan: 341
+
+----------------------------------------------------------------
+[SERVICE] adminService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] auditService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] authService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] dashboardService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] documentService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] groupDocumentService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] groupService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] groupSignatureService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] historyService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] notificationService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] packageService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] pdfService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] pdfSigningCore.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] signatureAssetService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] signatureService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] signingJobService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] userService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+----------------------------------------------------------------
+[SERVICE] verificationService.js
+   STATUS: DEAD CODE (tidak ada yang import)
+
+================================================================
+  RINGKASAN
+  Dead code     : 18 file
+  Masih dipakai : 0 file
+================================================================

@@ -32,14 +32,13 @@ export const createPackageRoutes = (packageController) => {
    * @desc    Membuat batch presigned upload URLs (B2 HTTP PUT) untuk dokumen paket.
    * @access  Private
    */
-  router.post("/presigned-urls", authMiddleware, packageController.getBatchPresignedUrls);
-
+ router.post("/presigned-urls", authMiddleware, packageUploadRateLimiter, packageController.getBatchPresignedUrls);
   /**
    * @route   POST /api/packages/confirm-upload
    * @desc    Konfirmasi paket dokumen setelah direct upload ke Backblaze B2.
    * @access  Private
    */
-  router.post("/confirm-upload", authMiddleware, packageController.confirmPackageUpload);
+ router.post("/confirm-upload", authMiddleware, packageUploadRateLimiter, packageController.confirmPackageUpload);
 
   /**
    * @route   GET /api/packages

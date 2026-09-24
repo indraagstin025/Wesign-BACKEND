@@ -1,6 +1,8 @@
 import SignatureRepository from "../interface/SignatureRepository.js";
 import CommonError from "../../errors/CommonError.js";
 import { normalizeSignatureStatus } from "../../config/constants.js";
+// [BUG-32b FIX] Import whitelist method dari single source of truth.
+import { SIGNATURE_VALID_METHODS_LIST } from "../../config/documentConstants.js";
 
 export class PrismaSignatureRepository extends SignatureRepository {
   constructor(prisma) {
@@ -46,19 +48,44 @@ export class PrismaSignatureRepository extends SignatureRepository {
   }
 
   /**
-   * [SP-1] Batch create signatures — 1 round-trip instead of N.
+   * [SP-1] Batch create signatures dalam SATU transaksi dengan **jaminan
+   * urutan** hasil sesuai urutan input.
+   *
+   * [BUG-36 FIX] Sebelumnya memakai `createManyAndReturn` (Prisma 5.14+) yang
+   * mengembalikan row dalam urutan **arbitrary** — Prisma tidak menjamin
+   * urutan return. Caller (`DocumentSignatureUseCases._buildPersonalSignaturesForPdf`)
+   * melakukan index-based mapping `createdSignatures[i].id` → ID signature
+   * bisa tertukar antar posisi, sehingga PDF final menampilkan tanda tangan
+   * di koordinat yang salah dan audit trail merujuk signer yang salah.
+   *
+   * Fallback lama `createMany + findMany` juga bermasalah:
+   *   - Filter hanya `documentVersionId + signerId` → kalau ada signature
+   *     lain di version sama (mis. retry), bisa tercampur.
+   *   - `orderBy signedAt desc` → semua signature dalam batch punya
+   *     `signedAt` sama (dibuat bersamaan), jadi urutan efektif by `id desc`
+   *     — kebalikan urutan input.
+   *
+   * Perbaikan: selalu pakai `$transaction([...])`. Prisma **menjamin**
+   * urutan array hasil sama dengan urutan array promise input.
+   *
+   * Trade-off: N individual INSERT dalam 1 transaksi (bukan 1 bulk).
+   * Untuk personal signing (biasanya ≤3 signature per request), dampak
+   * performa negligible dibanding risiko data integrity.
+   *
    * @param {object[]} dataArray
-   * @returns {Promise<object[]>} Array of created signatures with IDs
+   * @returns {Promise<object[]>} Array of created signatures dengan urutan
+   *   **dijamin identik** dengan `dataArray`.
    */
   async createMany(dataArray) {
     try {
-      // Validasi method sebelum kirim ke Prisma
-      const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
+      // Validasi method sebelum kirim ke Prisma.
+      // [BUG-32b FIX] Pakai SIGNATURE_VALID_METHODS_LIST dari documentConstants
+      // sebagai single source of truth. Legacy alias 'signature' → 'canvas'
+      // tetap dipertahankan untuk backward compat.
       for (const data of dataArray) {
-        // 'signature' dari frontend di-map ke 'canvas' di database
         if (data.method === 'signature') data.method = 'canvas';
 
-        if (data.method && !VALID_METHODS.includes(data.method)) {
+        if (data.method && !SIGNATURE_VALID_METHODS_LIST.includes(data.method)) {
           console.warn(`[PrismaSignatureRepository] Invalid method "${data.method}", falling back to "canvas"`);
           data.method = 'canvas';
         }
@@ -92,29 +119,12 @@ export class PrismaSignatureRepository extends SignatureRepository {
         };
       };
 
-      if (this.prisma.signaturePersonal.createManyAndReturn) {
-        return await this.prisma.signaturePersonal.createManyAndReturn({
-          data: dataArray.map(mapItem),
-        });
-      }
-
-      // Fallback: createMany + findMany
-      await this.prisma.signaturePersonal.createMany({
-        data: dataArray.map(mapItem),
-      });
-
-      // Fetch back by documentVersionId + signerId (unique enough for this batch)
-      return await this.prisma.signaturePersonal.findMany({
-        where: {
-          documentVersionId: dataArray[0].documentVersionId,
-          signerId: dataArray[0].userId,
-        },
-        orderBy: [
-          { signedAt: { sort: "desc", nulls: "last" } },
-          { id: "desc" }
-        ],
-        take: dataArray.length,
-      });
+      // [BUG-36 FIX] WAJIB gunakan $transaction([...]) — urutan hasil dijamin.
+      // JANGAN pakai createManyAndReturn (urutan arbitrary).
+      // JANGAN pakai createMany + findMany (filter bisa tercampur).
+      return await this.prisma.$transaction(
+        dataArray.map((data) => this.prisma.signaturePersonal.create({ data: mapItem(data) }))
+      );
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal membuat batch signatures: ${err.message}`);
     }

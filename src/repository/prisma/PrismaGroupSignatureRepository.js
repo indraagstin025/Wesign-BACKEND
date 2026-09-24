@@ -1,30 +1,110 @@
 import GroupSignatureRepository from "../interface/GroupSignatureRepository.js";
 import CommonError from "../../errors/CommonError.js";
 import { normalizeSignatureStatus } from "../../config/constants.js";
+import {
+    SignatureStatus,
+    SignerStatus,
+    SignatureValidMethods,
+    SIGNATURE_VALID_METHODS_LIST,
+    SignatureCategory,
+} from "../../config/documentConstants.js";
+import { assertUuid } from "../../utils/validationUtils.js";
+
+/**
+ * Apply `transform` hanya jika `value !== undefined`.
+ * Return `undefined` bila input undefined.
+ *
+ * Menggantikan pola `value !== undefined ? transform(value) : undefined` yang
+ * memicu Sonar S7735 (negated condition di ternary).
+ */
+const transformIfDefined = (value, transform) => {
+    if (value === undefined) return undefined;
+    return transform(value);
+};
+
+/**
+ * Normalisasi method signature — handle alias "signature" dan whitelist.
+ */
+const normalizeSignatureMethod = (rawMethod) => {
+    let method = rawMethod || SignatureValidMethods.CANVAS;
+    if (method === "signature") method = SignatureValidMethods.CANVAS;
+    if (!SIGNATURE_VALID_METHODS_LIST.includes(method)) {
+        method = SignatureValidMethods.CANVAS;
+    }
+    return method;
+};
+
+/**
+ * Parse float, tapi kembalikan `undefined` bila input `undefined`.
+ * Menghindari ternary `x !== undefined ? Number.parseFloat(x) : undefined`.
+ */
+const parseFloatOrUndefined = (value) => {
+    if (value === undefined) return undefined;
+    return Number.parseFloat(value);
+};
+
+/**
+ * Resolve `consentTimestamp` untuk flow update:
+ * - `undefined` → field tidak diubah
+ * - falsy (null/""/0) → set null
+ * - valid → Date
+ */
+const resolveConsentTimestamp = (value) => {
+    if (value === undefined) return undefined;
+    if (!value) return null;
+    return new Date(value);
+};
+
+/**
+ * Resolve status saat `create` — explicit > derived from signedAt.
+ */
+const resolveCreateStatus = (explicitStatus, signedAtValue) => {
+    if (explicitStatus) return normalizeSignatureStatus(explicitStatus);
+    if (signedAtValue) return SignatureStatus.SIGNED;
+    return SignatureStatus.DRAFT;
+};
+
+/**
+ * Resolve `signedAt` saat `create`.
+ */
+const resolveCreateSignedAt = (explicitSignedAt, status) => {
+    if (explicitSignedAt === undefined) {
+        return status === SignatureStatus.SIGNED ? new Date() : null;
+    }
+    return explicitSignedAt;
+};
+
+/**
+ * Resolve `signedAt` saat `update`.
+ */
+const resolveUpdateSignedAt = (explicitSignedAt, statusValue, rawStatus) => {
+    if (explicitSignedAt === undefined) {
+        if (statusValue === SignatureStatus.SIGNED) return new Date();
+        if (rawStatus === SignatureStatus.FINAL) return new Date();
+        return undefined;
+    }
+    return explicitSignedAt;
+};
 
 export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
     constructor(prisma) {
-    super();
+        super();
+        if (!prisma) {
+            throw CommonError.InternalServerError("Prisma client tidak ditemukan.");
+        }
         this.prisma = prisma;
     }
 
     /**
      * [CREATE] Group Signature
-     * [FIXED] Menambahkan penyimpanan ipAddress, userAgent, dan accessCode
+     * Menyimpan data visual, audit, dan security (ipAddress, userAgent, accessCode).
      */
     async create(data) {
         const { id, documentVersionId, userId, ...rest } = data;
 
-        // Validasi method — 'signature' dari frontend di-map ke 'canvas'
-        let method = rest.method || "canvas";
-        if (method === 'signature') method = 'canvas';
-        const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
-        if (!VALID_METHODS.includes(method)) method = 'canvas';
-
-        const status = normalizeSignatureStatus(rest.status || (rest.signedAt ? "SIGNED" : "DRAFT"));
-        const signedAt = rest.signedAt !== undefined
-            ? rest.signedAt
-            : (status === "SIGNED" ? new Date() : null);
+        const method = normalizeSignatureMethod(rest.method);
+        const status = resolveCreateStatus(rest.status, rest.signedAt);
+        const signedAt = resolveCreateSignedAt(rest.signedAt, status);
 
         return this.prisma.signatureGroup.create({
             data: {
@@ -34,21 +114,21 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
 
                 // Data Visual
                 pageNumber: rest.pageNumber,
-                positionX: parseFloat(rest.positionX),
-                positionY: parseFloat(rest.positionY),
-                width: parseFloat(rest.width || 0),
-                height: parseFloat(rest.height || 0),
+                positionX: Number.parseFloat(rest.positionX),
+                positionY: Number.parseFloat(rest.positionY),
+                width: Number.parseFloat(rest.width || 0),
+                height: Number.parseFloat(rest.height || 0),
                 signatureImageUrl: rest.signatureImageUrl || "",
                 storageKey: rest.storageKey || null,
                 consentText: rest.consentText || null,
                 consentTimestamp: rest.consentTimestamp ? new Date(rest.consentTimestamp) : null,
                 signerPublicKey: rest.signerPublicKey || null,
                 method,
-                category: rest.category || "signing",
+                category: rest.category || SignatureCategory.SIGNING,
                 metadata: rest.metadata || undefined,
                 status,
 
-                // [FIX] Data Audit & Security (PENTING)
+                // Data Audit & Security
                 ipAddress: rest.ipAddress || null,
                 userAgent: rest.userAgent || null,
                 accessCode: rest.accessCode || null,
@@ -65,10 +145,6 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
     /**
      * [READ] Find One by ID — heavy include untuk caller yang butuh full
      *   signer + documentVersion.document.owner (mis. background processing).
-     *
-     * **Note:** Untuk authorization check yang hanya butuh `signerId`, pakai
-     *   `findOwnershipById(id)` (light) — saving full user + document fetch.
-     *   Untuk verification flow, pakai `findByIdForVerification(id)`.
      */
     async findById(id) {
         return this.prisma.signatureGroup.findUnique({
@@ -79,10 +155,10 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                     include: {
                         document: {
                             include: {
-                                owner: true // ✅ Include document owner for verification
-                            }
-                        }
-                    }
+                                owner: true,
+                            },
+                        },
+                    },
                 },
             },
         });
@@ -90,14 +166,7 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
 
     /**
      * [BE-17] Light variant — hanya select field yang dibutuhkan untuk
-     *   authorization / ownership check. Hindari heavy include `signer:true`
-     *   (full user row dengan password, refreshToken, dll) bila caller hanya
-     *   butuh tahu siapa pemilik signature.
-     *
-     * Caller saat ini: `groupSignatureService.updateDraftPosition` &
-     *   `deleteDraft` — mereka hanya cek `signerId === userId`.
-     *
-     * @param {string} id
+     *   authorization / ownership check.
      */
     async findOwnershipById(id) {
         return this.prisma.signatureGroup.findUnique({
@@ -113,32 +182,18 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
 
     /**
      * [REALTIME-PERF] Atomic conditional UPDATE untuk hot path drag/resize.
-     *
-     * Sebelumnya `updateDraftPosition` di service: SELECT (auth check) +
-     * UPDATE (apply position) = 2 round-trip DB → ~100ms. Di Railway US
-     * dengan user Indonesia, ini noticeable per drop event.
-     *
-     * Sekarang: 1 UPDATE dengan WHERE include guard signerId + status.
-     * Postgres lakukan check di plan execution (sub-millisecond di-row level).
-     * Saving 1 round-trip → ~50ms tiap drop.
-     *
-     * @param {object} params
-     * @param {string} params.id - Signature ID
-     * @param {string} params.signerId - User ID (untuk ownership guard)
-     * @param {string} params.requireStatus - Status guard ("draft" untuk drag/resize)
-     * @param {object} params.data - Field yang di-update (positionX, positionY, width, height, pageNumber)
-     * @returns {Promise<{count: number}>} count = 1 kalau sukses, 0 kalau guard fail
      */
     async updateConditional({ id, signerId, requireStatus, data }) {
         const cleanData = {};
-        // Whitelist field yang boleh di-update via conditional path
         if (data.positionX !== undefined) cleanData.positionX = data.positionX;
         if (data.positionY !== undefined) cleanData.positionY = data.positionY;
         if (data.width !== undefined) cleanData.width = data.width;
         if (data.height !== undefined) cleanData.height = data.height;
         if (data.pageNumber !== undefined) cleanData.pageNumber = data.pageNumber;
 
-        const normalizedRequireStatus = requireStatus ? normalizeSignatureStatus(requireStatus) : undefined;
+        const normalizedRequireStatus = requireStatus
+            ? normalizeSignatureStatus(requireStatus)
+            : undefined;
 
         return this.prisma.signatureGroup.updateMany({
             where: {
@@ -152,12 +207,6 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
 
     /**
      * [M-9] Light variant findById khusus VerificationService.
-     *
-     * Hanya select field yang dibutuhkan oleh `_formatVerificationMetadata` —
-     * tanpa heavy include `signer` (full user) atau `documentVersion.document.owner`.
-     * Mengurangi payload saat verifikasi banyak signature.
-     *
-     * @param {string} id
      */
     async findByIdForVerification(id) {
         return this.prisma.signatureGroup.findUnique({
@@ -205,7 +254,7 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
 
     /**
      * [READ] Get All Signatures for a Version
-     * [GP-5] Safety net: take 100 max untuk mencegah payload explosion.
+     * [GP-5] Safety net: take 100 max.
      */
     async findAllByVersionId(documentVersionId) {
         return this.prisma.signatureGroup.findMany({
@@ -214,22 +263,19 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
             take: 100,
             include: {
                 signer: {
-                    select: { id: true, name: true, email: true }
-                }
+                    select: { id: true, name: true, email: true },
+                },
             },
         });
     }
 
     /**
-     * [NETWORK-IDEMPOTENCY] Ambil access code final untuk dokumen group yang
-     * sudah completed. Setelah finalisasi, Document.currentVersionId menunjuk
-     * ke PDF final baru, sedangkan SignatureGroup tetap terhubung ke version
-     * sebelum burn PDF melalui GroupDocumentSigner.signatureGroupId.
+     * [NETWORK-IDEMPOTENCY] Ambil access code final untuk dokumen group.
      */
     async findFinalAccessCodeByDocumentId(documentId) {
         const signature = await this.prisma.signatureGroup.findFirst({
             where: {
-                status: "SIGNED",
+                status: SignatureStatus.SIGNED,
                 accessCode: { not: null },
                 requestData: {
                     is: { documentId },
@@ -244,10 +290,7 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
 
     /**
      * [UPDATE]
-     * [FIX #15] Logika `signedAt` dibuat eksplisit:
-     *   - Jika caller memberikan `signedAt`, pakai itu.
-     *   - Jika status diset ke 'SIGNED' / 'final' dan caller tidak memberikan `signedAt`, set ke `new Date()`.
-     *   - Selain itu, biarkan undefined (tidak menggeser nilai existing).
+     * [FIX #15] Logika `signedAt` dibuat eksplisit.
      */
     async update(id, data) {
         try {
@@ -256,33 +299,22 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                 statusValue = normalizeSignatureStatus(data.status);
             }
 
-            let signedAtValue;
-            if (data.signedAt !== undefined) {
-                signedAtValue = data.signedAt;
-            } else if (statusValue === "SIGNED" || data.status === "final") {
-                signedAtValue = new Date();
-            } else {
-                signedAtValue = undefined;
-            }
+            const signedAtValue = resolveUpdateSignedAt(data.signedAt, statusValue, data.status);
 
-            // Validasi method
-            let method = data.method;
-            if (method === 'signature') method = 'canvas';
-            const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
-            if (method && !VALID_METHODS.includes(method)) method = 'canvas';
+            const method = transformIfDefined(data.method, normalizeSignatureMethod);
 
             return await this.prisma.signatureGroup.update({
                 where: { id },
                 data: {
-                    positionX: data.positionX !== undefined ? parseFloat(data.positionX) : undefined,
-                    positionY: data.positionY !== undefined ? parseFloat(data.positionY) : undefined,
-                    width: data.width !== undefined ? parseFloat(data.width) : undefined,
-                    height: data.height !== undefined ? parseFloat(data.height) : undefined,
+                    positionX: parseFloatOrUndefined(data.positionX),
+                    positionY: parseFloatOrUndefined(data.positionY),
+                    width: parseFloatOrUndefined(data.width),
+                    height: parseFloatOrUndefined(data.height),
                     pageNumber: data.pageNumber,
                     signatureImageUrl: data.signatureImageUrl,
                     storageKey: data.storageKey,
                     consentText: data.consentText,
-                    consentTimestamp: data.consentTimestamp !== undefined ? (data.consentTimestamp ? new Date(data.consentTimestamp) : null) : undefined,
+                    consentTimestamp: resolveConsentTimestamp(data.consentTimestamp),
                     signerPublicKey: data.signerPublicKey,
                     method,
                     status: statusValue,
@@ -305,9 +337,6 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
 
     /**
      * [DELETE] Single by PK.
-     * [FIX #18] Memakai `delete` (bukan `deleteMany`) karena `id` adalah PK unik.
-     * Mengembalikan `{ count: 1 }` saat sukses, `{ count: 0 }` saat record tidak ditemukan,
-     * agar kompatibel dengan caller existing yang membaca `result.count`.
      */
     async delete(id) {
         try {
@@ -326,7 +355,7 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
         return this.prisma.signatureGroup.deleteMany({
             where: {
                 signerId: userId,
-                status: "DRAFT",
+                status: SignatureStatus.DRAFT,
                 documentVersion: {
                     documentId: documentId,
                 },
@@ -352,39 +381,24 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
     }
 
     /**
-     * [H-1, H-2] Atomic transaction untuk flow signing group:
-     *   1. SELECT FOR UPDATE pada Document row → serialize concurrent signers
-     *      pada dokumen yang sama (mencegah race count pending → notif ganda).
-     *   2. Create/update signature row (SIGNED).
-     *   3. Update GroupDocumentSigner status PENDING → SIGNED.
-     *   4. Count pending signers → decide isReadyToFinalize.
-     *
-     * Bila salah satu step gagal, semua di-rollback (atomic).
-     *
-     * @param {object} params
-     * @param {string} params.documentId
-     * @param {string} params.userId
-     * @param {string|null} params.existingSignatureId - bila ada draft, update; selain itu create.
-     * @param {object} params.payload - data signature (sudah divalidasi caller).
-     * @returns {Promise<{finalSignature: object, pendingCount: number}>}
+     * [H-1, H-2] Atomic transaction untuk flow signing group.
+     * N-12: validasi UUID sebelum cast `::uuid`.
      */
     async signWithTransaction({ documentId, userId, existingSignatureId, payload }) {
+        // N-12: validasi UUID lebih awal agar error jelas & tidak sampai ke Postgres
+        assertUuid(documentId, "documentId");
+
         return await this.prisma.$transaction(async (tx) => {
             // Step 1: SELECT FOR UPDATE pada Document — serialization point.
-            // Postgres akan blocking tx lain yang juga lock row Document yang sama.
             await tx.$executeRaw`
-                SELECT "id" FROM "public"."documents"
-                WHERE "id" = ${documentId}::uuid
-                FOR UPDATE
-            `;
+        SELECT "id" FROM "public"."documents"
+        WHERE "id" = ${documentId}::uuid
+        FOR UPDATE
+      `;
 
             // Step 2: Create atau Update signature row.
-            const VALID_METHODS = ['canvas', 'typed', 'upload', 'qrcode', 'initial', 'stamp', 'text', 'date'];
-            let method = payload.method || "canvas";
-            if (method === 'signature') method = 'canvas';
-            if (!VALID_METHODS.includes(method)) method = 'canvas';
-
-            const status = "SIGNED";
+            const method = normalizeSignatureMethod(payload.method);
+            const status = SignatureStatus.SIGNED;
             const signedAt = payload.signedAt ? new Date(payload.signedAt) : new Date();
 
             let finalSignature;
@@ -392,15 +406,17 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                 finalSignature = await tx.signatureGroup.update({
                     where: { id: existingSignatureId },
                     data: {
-                        positionX: parseFloat(payload.positionX),
-                        positionY: parseFloat(payload.positionY),
-                        width: parseFloat(payload.width || 0),
-                        height: parseFloat(payload.height || 0),
+                        positionX: Number.parseFloat(payload.positionX),
+                        positionY: Number.parseFloat(payload.positionY),
+                        width: Number.parseFloat(payload.width || 0),
+                        height: Number.parseFloat(payload.height || 0),
                         pageNumber: payload.pageNumber,
                         signatureImageUrl: payload.signatureImageUrl,
                         storageKey: payload.storageKey || null,
                         consentText: payload.consentText || null,
-                        consentTimestamp: payload.consentTimestamp ? new Date(payload.consentTimestamp) : null,
+                        consentTimestamp: payload.consentTimestamp
+                            ? new Date(payload.consentTimestamp)
+                            : null,
                         signerPublicKey: payload.signerPublicKey || null,
                         method,
                         status,
@@ -419,17 +435,19 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                         documentVersion: { connect: { id: payload.documentVersionId } },
                         signer: { connect: { id: userId } },
                         pageNumber: payload.pageNumber,
-                        positionX: parseFloat(payload.positionX),
-                        positionY: parseFloat(payload.positionY),
-                        width: parseFloat(payload.width || 0),
-                        height: parseFloat(payload.height || 0),
+                        positionX: Number.parseFloat(payload.positionX),
+                        positionY: Number.parseFloat(payload.positionY),
+                        width: Number.parseFloat(payload.width || 0),
+                        height: Number.parseFloat(payload.height || 0),
                         signatureImageUrl: payload.signatureImageUrl || "",
                         storageKey: payload.storageKey || null,
                         consentText: payload.consentText || null,
-                        consentTimestamp: payload.consentTimestamp ? new Date(payload.consentTimestamp) : null,
+                        consentTimestamp: payload.consentTimestamp
+                            ? new Date(payload.consentTimestamp)
+                            : null,
                         signerPublicKey: payload.signerPublicKey || null,
                         method,
-                        category: payload.category || "signing",
+                        category: payload.category || SignatureCategory.SIGNING,
                         metadata: payload.metadata || undefined,
                         status,
                         ipAddress: payload.ipAddress || null,
@@ -448,24 +466,25 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                 where: {
                     documentId,
                     userId,
-                    status: "PENDING",
+                    status: SignerStatus.PENDING,
                 },
                 data: {
-                    status: "SIGNED",
+                    status: SignerStatus.SIGNED,
                     signatureGroupId: finalSignature.id,
                 },
             });
 
             if (updateResult.count === 0) {
-                // User sudah SIGNED atau di-remove dari signer list dalam window ini.
-                throw CommonError.BadRequest("Anda sudah menandatangani atau bukan signer aktif untuk dokumen ini.");
+                throw CommonError.BadRequest(
+                    "Anda sudah menandatangani atau bukan signer aktif untuk dokumen ini."
+                );
             }
 
-            // Step 4: Count pending signers (dalam tx yang sama, akurat).
+            // Step 4: Count pending signers.
             const pendingCount = await tx.groupDocumentSigner.count({
                 where: {
                     documentId,
-                    status: "PENDING",
+                    status: SignerStatus.PENDING,
                 },
             });
 

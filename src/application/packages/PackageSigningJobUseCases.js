@@ -4,6 +4,7 @@ import { DOCUMENT_LIMITS } from "../../config/constants.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
 import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
+import { validateSignatureImageUrl } from "../../domain/SignatureValidator.js";
 import logger from "../../utils/logger.js";
 
 /**
@@ -28,10 +29,34 @@ export class PackageSigningJobUseCases {
   }
 
   /**
-   * Validasi jumlah signature hasil create.
+   * Validasi jumlah signature hasil create + [BUG-31] validasi format image.
    * Jika tidak sesuai, cleanup lalu throw error.
    */
   async createPackageSignaturesOrThrow(signaturesToCreate, contextLabel) {
+    // ── [BUG-31 FIX] Validasi signatureImageUrl SEBELUM insert DB ──────
+    // Sebelumnya Package TIDAK memvalidasi format/ukuran gambar tanda tangan
+    // (Personal & Group sudah pakai `validateSignatureImageUrl`, Package
+    // ketinggalan). Risiko:
+    //   - Client kirim data URI raksasa (ratusan MB) → memory pressure
+    //     server + DB storage bengkak.
+    //   - Client kirim URL https ke domain berbahaya → SSRF saat PDF
+    //     engine fetch gambar.
+    //   - Client kirim string bukan gambar → PDF corrupt (silent failure).
+    //
+    // Validasi dilakukan di sini supaya kedua jalur (job enqueue path di
+    // buildPackageSigningJobItem, dan sync path di _signSinglePackageItem)
+    // sama-sama terlindungi.
+    for (let i = 0; i < signaturesToCreate.length; i++) {
+      const sig = signaturesToCreate[i];
+      try {
+        validateSignatureImageUrl(sig.signatureImageUrl, { allowHttps: true });
+      } catch (err) {
+        throw CommonError.BadRequest(
+          `Tanda tangan #${i + 1} untuk "${contextLabel}" tidak valid: ${err.message}`,
+        );
+      }
+    }
+
     const createdSignatures = await this.packageRepository.createPackageSignatures(signaturesToCreate);
     const createdSignatureIds = Array.isArray(createdSignatures)
       ? createdSignatures.map((signature) => signature?.id).filter(Boolean)

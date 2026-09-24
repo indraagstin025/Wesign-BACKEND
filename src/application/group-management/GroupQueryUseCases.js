@@ -1,35 +1,19 @@
-import crypto from "crypto";
 import GroupError from "../../errors/GroupError.js";
 import { cacheAside } from "../../lib/cache.js";
+import { hashFilters } from "../../utils/cacheKeys.js";
 import {
-  GROUP_DOCUMENTS_TTL_SECONDS,
-  GROUP_MEMBERS_TTL_SECONDS,
-  GROUP_SUMMARY_TTL_SECONDS,
-  GROUPS_USER_LIST_TTL_SECONDS,
   groupDocumentsKey,
   groupMembersKey,
   groupSummaryKey,
   groupsUserListKey,
 } from "./GroupCacheHelper.js";
-
-const _hashGroupFilters = (filters) =>
-  crypto
-    .createHash("sha256")
-    .update(JSON.stringify(filters))
-    .digest("hex")
-    .slice(0, 8);
+import { GroupCacheTTL } from "../../config/documentConstants.js";
 
 export class GroupQueryUseCases {
-  /**
-   * @param {import('./GroupUseCases.js').GroupUseCases} context 
-   */
   constructor(context) {
     this.context = context;
   }
 
-  /**
-   * Mengambil ringkasan grup (metadata + counts) untuk view ringan.
-   */
   async getGroupSummary(groupId, userId) {
     const member = await this.context.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
@@ -48,7 +32,7 @@ export class GroupQueryUseCases {
           docs_count: _count?.documents || 0,
         };
       },
-      GROUP_SUMMARY_TTL_SECONDS,
+      GroupCacheTTL.SUMMARY_SECONDS,
     );
 
     return {
@@ -57,23 +41,17 @@ export class GroupQueryUseCases {
     };
   }
 
-  /**
-   * Mengambil anggota grup dengan pagination.
-   */
   async getGroupMembers(groupId, userId, { page = 1, limit = 20, search = null } = {}) {
     const member = await this.context.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
     return cacheAside(
-      groupMembersKey(groupId, page, limit, _hashGroupFilters({ search })),
+      groupMembersKey(groupId, page, limit, hashFilters({ search })),
       () => this.context.groupMemberRepository.findMembersByGroupId(groupId, { page, limit, search }),
-      GROUP_MEMBERS_TTL_SECONDS,
+      GroupCacheTTL.MEMBERS_SECONDS,
     );
   }
 
-  /**
-   * Retrieves group details.
-   */
   async getGroupById(groupId, userId, { includeSignatureImages = false } = {}) {
     const member = await this.context.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
@@ -83,20 +61,24 @@ export class GroupQueryUseCases {
     return group;
   }
 
-  /**
-   * Retrieves all groups for a user.
-   */
   async getAllUserGroups(userId) {
     return cacheAside(
       groupsUserListKey(userId),
       async () => {
         const memberships = await this.context.groupMemberRepository.findAllByUserId(userId, {
-          include: { group: { include: { _count: { select: { members: true, documents: true } }, admin: { select: { userStatus: true } } } } },
+          include: {
+            group: {
+              include: {
+                _count: { select: { members: true, documents: true } },
+                admin: { select: { userStatus: true } },
+              },
+            },
+          },
         });
 
         return memberships
-          .filter(m => m.group)
-          .map(m => ({
+          .filter((m) => m.group)
+          .map((m) => ({
             id: m.group.id,
             name: m.group.name,
             docs_count: m.group._count?.documents || 0,
@@ -105,21 +87,37 @@ export class GroupQueryUseCases {
             ownerId: m.group.adminId,
           }));
       },
-      GROUPS_USER_LIST_TTL_SECONDS,
+      GroupCacheTTL.USER_LIST_SECONDS,
     );
   }
 
-  /**
-   * Mengambil dokumen grup dengan pagination.
-   */
-  async getGroupDocuments(groupId, userId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest', includeSignatureImages = false } = {}) {
+  async getGroupDocuments(
+    groupId,
+    userId,
+    { page = 1, limit = 5, search = null, status = null, sortBy = "newest", includeSignatureImages = false } = {}
+  ) {
     const member = await this.context.groupMemberRepository.findByGroupAndUser(groupId, userId);
     if (!member) throw GroupError.UnauthorizedAccess("Anda bukan anggota grup ini.");
 
     return cacheAside(
-      groupDocumentsKey(groupId, page, limit, _hashGroupFilters({ search, status, sortBy, includeSignatureImages })),
-      () => this.context.groupRepository.findDocumentsByGroupId(groupId, { page, limit, search, status, sortBy, includeSignatureImages }),
-      GROUP_DOCUMENTS_TTL_SECONDS,
+      groupDocumentsKey(
+        groupId,
+        page,
+        limit,
+        hashFilters({ search, status, sortBy, includeSignatureImages })
+      ),
+      () =>
+        this.context.groupRepository.findDocumentsByGroupId(groupId, {
+          page,
+          limit,
+          search,
+          status,
+          sortBy,
+          includeSignatureImages,
+        }),
+      GroupCacheTTL.DOCUMENTS_SECONDS,
     );
   }
 }
+
+export default GroupQueryUseCases;

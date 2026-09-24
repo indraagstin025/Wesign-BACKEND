@@ -1,5 +1,6 @@
 import GroupMemberRepository from "../interface/GroupMemberRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import { GroupRole, InvitationStatus } from "../../config/documentConstants.js";
 
 /**
  * @description Implementasi Repository untuk model 'GroupMember' menggunakan Prisma.
@@ -108,7 +109,7 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
         }
 
         // 1. CEK STATUS & WAKTU
-        if (freshInvite.status !== "active") {
+        if (freshInvite.status !== InvitationStatus.ACTIVE) {
           throw CommonError.BadRequest("Undangan sudah tidak aktif.");
         }
         if (freshInvite.expiresAt < new Date()) {
@@ -156,7 +157,7 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
           if (updatedInvite.usageLimit <= 0) {
             await tx.groupInvitation.update({
               where: { id: freshInvite.id },
-              data: { status: "used" },
+              data: { status: InvitationStatus.USED },
             });
           }
         }
@@ -169,11 +170,10 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
     }
   }
 
-
   async countByGroupId(groupId) {
     try {
       const result = await this.prisma.groupMember.count({
-        where: { groupId: groupId },
+        where: { groupId },
       });
       return result;
     } catch (err) {
@@ -199,7 +199,7 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
     try {
       const skip = (Math.max(1, page) - 1) * limit;
       const where = { groupId };
-      if (search && search.trim()) {
+      if (search?.trim()) {
         const term = search.trim();
         where.user = {
           OR: [
@@ -254,10 +254,15 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
    */
   async deleteById(memberId) {
     try {
-      return await this.prisma.groupMember.delete({
+      await this.prisma.groupMember.delete({
         where: { id: memberId },
       });
+      return { count: 1 };
     } catch (err) {
+      // Idempotent delete: record tidak ditemukan → tetap dianggap sukses.
+      if (err.code === "P2025") {
+        return { count: 0 };
+      }
       throw CommonError.DatabaseError(`Gagal menghapus anggota grup: ${err.message}`);
     }
   }
@@ -277,7 +282,7 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
       return await this.prisma.groupMember.findMany({
         where: {
           groupId,
-          role: "admin_group",
+          role: GroupRole.ADMIN,
         },
         select: {
           userId: true,
@@ -300,18 +305,20 @@ export class PrismaGroupMemberRepository extends GroupMemberRepository {
     try {
       return await this.prisma.groupMember.findFirst({
         where: {
-          groupId: groupId,
-          role: "admin_group",
+          groupId,
+          role: GroupRole.ADMIN,
         },
         select: {
           userId: true,
           group: {
-            select: { name: true }
-          }
-        }
+            select: { name: true },
+          },
+        },
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mencari Admin grup: ${err.message}`);
     }
   }
 }
+
+export default PrismaGroupMemberRepository;

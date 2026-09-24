@@ -13,21 +13,25 @@
 //     lama yang belum kirim header tetap bisa pakai sync flow tanpa
 //     400. Header tetap di-parse jika ada.
 //
-// Validasi ringan: panjang max 200 char, hanya ASCII printable (cegah
+// Validasi ringan: panjang max & hanya ASCII printable (cegah
 // header rusak / injection ke storage backend). Hasil simpan ke
 // `req.idempotencyKey` agar controller tidak perlu re-parse.
 
 import CommonError from "../errors/CommonError.js";
 import { isSigningJobEnabled } from "../config/signingJobConfig.js";
+// [BUG-29 FIX] Import constant dari lib supaya hanya ada 1 source of truth.
+// Sebelumnya middleware punya limit 200, sedangkan lib punya 160 → mismatch
+// yang membingungkan. Sekarang middleware & lib sama-sama enforce 160.
+import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../lib/idempotency.js";
 
-const MAX_KEY_LENGTH = 200;
 const PRINTABLE_ASCII_RE = /^[\x21-\x7e]+$/;
 
 /**
  * Parse header tanpa melempar error. Return string atau null.
  */
 function readKey(req) {
-  const raw = req.get?.("Idempotency-Key") || req.get?.("X-Idempotency-Key");
+  const raw =
+    req.get?.("Idempotency-Key") || req.get?.("X-Idempotency-Key");
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   return trimmed || null;
@@ -37,9 +41,9 @@ function readKey(req) {
  * Validasi format key dan throw 400 kalau tidak valid.
  */
 function assertKeyFormat(key) {
-  if (key.length > MAX_KEY_LENGTH) {
+  if (key.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
     throw CommonError.BadRequest(
-      `Idempotency-Key maksimal ${MAX_KEY_LENGTH} karakter.`,
+      `Idempotency-Key maksimal ${MAX_IDEMPOTENCY_KEY_LENGTH} karakter.`,
     );
   }
   if (!PRINTABLE_ASCII_RE.test(key)) {

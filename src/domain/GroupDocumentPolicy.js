@@ -1,7 +1,16 @@
-import { DOCUMENT_STATUS } from "../config/constants.js";
+import { DocumentStatus, SignerStatus, GroupRole } from "../config/documentConstants.js";
 import CommonError from "../errors/CommonError.js";
 import DocumentError from "../errors/DocumentError.js";
+import { isSameId } from "../utils/idUtils.js";
 
+/**
+ * Business rule untuk dokumen grup.
+ *
+ * Catatan arsitektur: Policy ini melakukan query ke `groupMemberRepository`
+ * untuk cek keanggotaan. Ini pola yang dipakai proyek (repository di-inject
+ * ke domain policy) — bukan pure function murni, tapi masih menjaga
+ * business rule terpisah dari use case.
+ */
 export class GroupDocumentPolicy {
   constructor({ groupMemberRepository }) {
     if (!groupMemberRepository) {
@@ -20,8 +29,10 @@ export class GroupDocumentPolicy {
   }
 
   async assertCanAssignDocumentToGroup(document, groupId, userId) {
-    if (!document || String(document.userId) !== String(userId)) {
-      throw DocumentError.Forbidden("Hanya pemilik dokumen yang dapat memindahkan dokumen ke grup.");
+    if (!document || !isSameId(document.userId, userId)) {
+      throw DocumentError.Forbidden(
+        "Hanya pemilik dokumen yang dapat memindahkan dokumen ke grup."
+      );
     }
 
     await this._assertGroupMember(
@@ -40,7 +51,7 @@ export class GroupDocumentPolicy {
   }
 
   assertNoSignedSignersForUnassign(signers = []) {
-    const signedSigner = signers.find((signer) => signer?.status === "SIGNED");
+    const signedSigner = signers.find((signer) => signer?.status === SignerStatus.SIGNED);
     if (signedSigner) {
       const signerName = signedSigner.user?.name || signedSigner.userId;
       throw CommonError.BadRequest(
@@ -66,10 +77,10 @@ export class GroupDocumentPolicy {
       "Hanya pengunggah atau admin grup yang dapat memfinalisasi dokumen grup."
     );
 
-    if (document.status === DOCUMENT_STATUS.FINALIZING) {
+    if (document.status === DocumentStatus.FINALIZING) {
       throw CommonError.Conflict("Dokumen sedang dalam proses finalisasi.");
     }
-    if (document.status === DOCUMENT_STATUS.ARCHIVED) {
+    if (document.status === DocumentStatus.ARCHIVED) {
       throw CommonError.BadRequest("Dokumen yang sudah diarsipkan tidak dapat difinalisasi.");
     }
   }
@@ -80,6 +91,12 @@ export class GroupDocumentPolicy {
       userId,
       "Hanya pengunggah atau admin grup yang dapat menghapus dokumen ini."
     );
+
+    if (document?.status === DocumentStatus.FINALIZING) {
+      throw CommonError.Conflict(
+        "Dokumen sedang dalam proses finalisasi dan tidak dapat dihapus."
+      );
+    }
   }
 
   async assertCanRestoreDocument(document, userId) {
@@ -104,23 +121,32 @@ export class GroupDocumentPolicy {
       throw DocumentError.Forbidden(message);
     }
 
-    if (String(document.userId) === String(userId)) return;
+    if (isSameId(document.userId, userId)) return;
 
-    const member = await this.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
-    if (member?.role === "admin_group") return;
+    const member = await this.groupMemberRepository.findByGroupAndUser(
+      document.groupId,
+      userId
+    );
+    if (member?.role === GroupRole.ADMIN) return;
 
     throw DocumentError.Forbidden(message);
   }
 
   _assertWorkflowEditable(status, actionLabel) {
-    if (status === DOCUMENT_STATUS.FINALIZING) {
-      throw CommonError.Conflict(`Dokumen sedang dalam proses finalisasi dan tidak dapat ${actionLabel}.`);
+    if (status === DocumentStatus.FINALIZING) {
+      throw CommonError.Conflict(
+        `Dokumen sedang dalam proses finalisasi dan tidak dapat ${actionLabel}.`
+      );
     }
-    if (status === DOCUMENT_STATUS.COMPLETED) {
-      throw CommonError.BadRequest(`Dokumen sudah selesai dan tidak dapat ${actionLabel}.`);
+    if (status === DocumentStatus.COMPLETED) {
+      throw CommonError.BadRequest(
+        `Dokumen sudah selesai dan tidak dapat ${actionLabel}.`
+      );
     }
-    if (status === DOCUMENT_STATUS.ARCHIVED) {
-      throw CommonError.BadRequest(`Dokumen sudah diarsipkan dan tidak dapat ${actionLabel}.`);
+    if (status === DocumentStatus.ARCHIVED) {
+      throw CommonError.BadRequest(
+        `Dokumen sudah diarsipkan dan tidak dapat ${actionLabel}.`
+      );
     }
   }
 }

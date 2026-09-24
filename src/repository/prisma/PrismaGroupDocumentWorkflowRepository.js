@@ -2,7 +2,9 @@ import GroupDocumentWorkflowRepository from "../interface/GroupDocumentWorkflowR
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import { DocumentScope, scopeToWhere } from "../../domain/DocumentScope.js";
-import { DOCUMENT_STATUS } from "../../config/constants.js";
+import { DocumentStatus } from "../../config/documentConstants.js";   // ← GANTI
+import { isSameId } from "../../utils/idUtils.js";                    // ← TAMBAH
+import { assertUuid } from "../../utils/validationUtils.js";
 
 const DEFAULT_TRANSACTION_MAX_WAIT_MS = 10000;
 const DEFAULT_TRANSACTION_TIMEOUT_MS = 20000;
@@ -52,7 +54,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
             userId,
             groupId,
             title,
-            status: signerUserIds.length > 0 ? DOCUMENT_STATUS.PENDING : DOCUMENT_STATUS.DRAFT,
+            status: signerUserIds.length > 0 ? DocumentStatus.PENDING : DocumentStatus.DRAFT,
           },
         });
 
@@ -104,10 +106,10 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           include: { currentVersion: true },
         });
         if (!document) throw DocumentError.NotFound(documentId);
-        if (String(document.userId) !== String(userId)) {
+        if (!isSameId(document.userId, userId)) {
           throw DocumentError.Forbidden("Hanya pemilik dokumen yang dapat memindahkan dokumen ke grup.");
         }
-        if (document.status !== DOCUMENT_STATUS.DRAFT) {
+        if (document.status !== DocumentStatus.DRAFT) {
           throw CommonError.BadRequest("Hanya dokumen draft yang bisa dipindahkan.");
         }
 
@@ -119,7 +121,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
         }
         await this._assertAllMembers(tx, groupId, signerUserIds);
 
-        const newStatus = signerUserIds.length > 0 ? DOCUMENT_STATUS.PENDING : DOCUMENT_STATUS.DRAFT;
+        const newStatus = signerUserIds.length > 0 ? DocumentStatus.PENDING : DocumentStatus.DRAFT;
         const updatedDoc = await tx.document.update({
           where: { id: documentId },
           data: { groupId, status: newStatus },
@@ -155,7 +157,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           where: { id: documentId },
           select: { id: true, groupId: true, userId: true, title: true },
         });
-        if (!document || document.groupId !== groupId) {
+        if (!document || !isSameId(document.groupId, groupId)) {
           throw DocumentError.NotFound(documentId);
         }
 
@@ -177,7 +179,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           where: { id: documentId },
           data: {
             groupId: null,
-            status: DOCUMENT_STATUS.DRAFT,
+            status: DocumentStatus.DRAFT,
           },
           include: { currentVersion: true },
         });
@@ -199,7 +201,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           where: { id: documentId },
           select: { id: true, groupId: true, userId: true, title: true, status: true },
         });
-        if (!document || document.groupId !== groupId) {
+        if (!document || !isSameId(document.groupId, groupId)) {
           throw DocumentError.NotFound(documentId);
         }
         this._assertEditableStatus(document.status);
@@ -246,7 +248,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
         const updatedDoc = await tx.document.update({
           where: { id: documentId },
           data: {
-            status: normalizedNewUserIds.length > 0 ? DOCUMENT_STATUS.PENDING : DOCUMENT_STATUS.DRAFT,
+            status: normalizedNewUserIds.length > 0 ? DocumentStatus.PENDING : DocumentStatus.DRAFT,
           },
           include: { currentVersion: true },
         });
@@ -290,11 +292,11 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
             signedStorageKey: true,
           },
         });
-        if (!document || document.groupId !== groupId) {
+        if (!document || !isSameId(document.groupId, groupId)) {
           throw DocumentError.NotFound(documentId);
         }
 
-        if (document.status === DOCUMENT_STATUS.COMPLETED && document.currentVersionId) {
+        if (document.status === DocumentStatus.COMPLETED && document.currentVersionId) {
           const version = await tx.documentVersion.findUnique({
             where: { id: document.currentVersionId },
             select: this._versionSelect(),
@@ -353,7 +355,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           where: { id: documentId },
           data: {
             currentVersionId: version.id,
-            status: DOCUMENT_STATUS.COMPLETED,
+            status: DocumentStatus.COMPLETED,
             signedFileUrl: version.url,
             signedStorageKey: version.storageKey || storageKey || null,
           },
@@ -383,6 +385,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
   }
 
   async _lockDocument(tx, documentId) {
+    assertUuid(documentId, "documentId");
     const rows = await tx.$queryRaw`
       SELECT "id" FROM "public"."documents"
       WHERE "id" = ${documentId}::uuid
@@ -471,13 +474,13 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
   }
 
   _assertEditableStatus(status) {
-    if (status === DOCUMENT_STATUS.FINALIZING) {
+    if (status === DocumentStatus.FINALIZING) {
       throw CommonError.Conflict("Dokumen sedang dalam proses finalisasi dan tidak dapat mengubah daftar penanda tangan.");
     }
-    if (status === DOCUMENT_STATUS.COMPLETED) {
+    if (status === DocumentStatus.COMPLETED) {
       throw CommonError.BadRequest("Dokumen sudah selesai.");
     }
-    if (status === DOCUMENT_STATUS.ARCHIVED) {
+    if (status === DocumentStatus.ARCHIVED) {
       throw CommonError.BadRequest("Dokumen sudah diarsipkan.");
     }
   }
@@ -513,7 +516,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
   }
 
   _uniqueUserIds(userIds = []) {
-    return [...new Set((userIds || []).map((id) => String(id)))];
+    return [...new Set((userIds || []).map(String))];
   }
 
   _throwDomainDuplicateError(err, { title } = {}) {

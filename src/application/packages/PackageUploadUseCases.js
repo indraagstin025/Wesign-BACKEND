@@ -1,5 +1,5 @@
-import path from "path";
-import crypto from "crypto";
+import path from "node:path";
+import crypto from "node:crypto";
 import CommonError from "../../errors/CommonError.js";
 import { DOCUMENT_LIMITS } from "../../config/constants.js";
 import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
@@ -390,7 +390,7 @@ export class PackageUploadUseCases {
           continue;
         }
 
-        const effectiveHash = doc.hash || fileCheck.etag?.replace(/"/g, "") || null;
+        const effectiveHash = doc.hash || fileCheck.etag?.replaceAll('"', "") || null;
 
         // 3. Simpan record dokumen ke database
         const createdDoc = await this.documentRepository.createWithFirstVersion(

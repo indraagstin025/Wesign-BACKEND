@@ -1,24 +1,31 @@
-import crypto from "crypto";
+import crypto from "node:crypto";
 import GroupError from "../../errors/GroupError.js";
 import CommonError from "../../errors/CommonError.js";
 import { USER_QUOTAS } from "../../config/constants.js";
+import { isSameId } from "../../utils/idUtils.js";
 import logger from "../../utils/logger.js";
 import { invalidateGroupCache, invalidateGroupsUserListCache } from "./GroupCacheHelper.js";
 
+// Konstanta: 1 hari dalam milidetik
+const INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
+
+// Konstanta: status invitation & role
+const GROUP_ROLE = Object.freeze({
+  ADMIN: "admin_group",
+});
+
+const INVITATION_STATUS = Object.freeze({
+  ACTIVE: "active",
+});
+
 export class GroupMemberUseCases {
-  /**
-   * @param {import('./GroupUseCases.js').GroupUseCases} context 
-   */
   constructor(context) {
     this.context = context;
   }
 
-  /**
-   * Creates an invitation.
-   */
   async createInvitation(groupId, inviterId, role) {
     const inviter = await this.context.groupMemberRepository.findByGroupAndUser(groupId, inviterId);
-    if (!inviter || inviter.role !== "admin_group") {
+    if (inviter?.role !== GROUP_ROLE.ADMIN) {
       throw GroupError.UnauthorizedAccess("Hanya admin grup yang dapat membuat undangan.");
     }
 
@@ -29,7 +36,7 @@ export class GroupMemberUseCases {
     }
 
     const token = crypto.randomBytes(20).toString("hex");
-    const expiresAt = new Date(Date.now() + 1 * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + INVITATION_TTL_MS);
 
     return this.context.groupInvitationRepository.create({
       groupId,
@@ -37,13 +44,10 @@ export class GroupMemberUseCases {
       role,
       token,
       expiresAt,
-      status: "active",
+      status: INVITATION_STATUS.ACTIVE,
     });
   }
 
-  /**
-   * Accepts an invitation.
-   */
   async acceptInvitation(token, userId) {
     const invitation = await this.context.groupInvitationRepository.findByToken(token);
     if (!invitation) throw GroupError.InvalidInvitation("Token tidak ditemukan.");
@@ -56,7 +60,7 @@ export class GroupMemberUseCases {
       throw CommonError.Forbidden("Grup sudah penuh.");
     }
 
-    if (invitation.status !== "active" || invitation.expiresAt < new Date()) {
+    if (invitation.status !== INVITATION_STATUS.ACTIVE || invitation.expiresAt < new Date()) {
       throw GroupError.InvalidInvitation("Undangan kedaluwarsa.");
     }
 
@@ -79,18 +83,22 @@ export class GroupMemberUseCases {
     return newMember;
   }
 
-  /**
-   * Removes a member from the group.
-   */
   async removeMember(groupId, adminId, userIdToRemove) {
     const admin = await this.context.groupMemberRepository.findByGroupAndUser(groupId, adminId);
-    if (!admin || admin.role !== "admin_group") throw GroupError.UnauthorizedAccess("Hanya admin yang bisa mengeluarkan anggota.");
+    if (admin?.role !== GROUP_ROLE.ADMIN) {
+      throw GroupError.UnauthorizedAccess("Hanya admin yang bisa mengeluarkan anggota.");
+    }
 
     const target = await this.context.groupMemberRepository.findByGroupAndUser(groupId, userIdToRemove);
     if (!target) throw GroupError.NotFound("Anggota tidak ditemukan.");
 
     const group = await this.context.groupRepository.findById(groupId);
-    if (group.adminId === userIdToRemove) throw GroupError.BadRequest("Tidak bisa mengeluarkan pemilik grup.");
+    if (!group) throw GroupError.NotFound("Grup tidak ditemukan.");
+
+    // D-06: isSameId untuk perbandingan ID
+    if (isSameId(group.adminId, userIdToRemove)) {
+      throw GroupError.BadRequest("Tidak bisa mengeluarkan pemilik grup.");
+    }
 
     await this.context.groupMemberRepository.deleteById(target.id);
 
@@ -98,7 +106,9 @@ export class GroupMemberUseCases {
       try {
         await this.context.groupDocumentSignerRepository.deletePendingSignersByGroupAndUser(groupId, userIdToRemove);
       } catch (err) {
-        logger.warn(`[groupService.removeMember] Gagal cleanup pending signers user ${userIdToRemove}: ${err.message}`);
+        logger.warn(
+          `[GroupMemberUseCases.removeMember] Gagal cleanup pending signers user ${userIdToRemove}: ${err.message}`
+        );
       }
     }
 
@@ -115,3 +125,5 @@ export class GroupMemberUseCases {
     ]);
   }
 }
+
+export default GroupMemberUseCases;

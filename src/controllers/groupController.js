@@ -3,7 +3,7 @@ import { sendSuccess } from "../utils/responseHelper.js";
 import { formatAvatarUrl } from "../utils/urlHelper.js";
 import { parseGroupId, parsePagination } from "../utils/validationUtils.js";
 import GroupError from "../errors/GroupError.js";
-import { DOCUMENT_STATUS } from "../config/constants.js";
+import { DocumentStatus } from "../config/documentConstants.js";
 
 // [FIX #28] Whitelist role yang diperbolehkan untuk invitation.
 const ALLOWED_INVITATION_ROLES = ["member", "admin_group", "viewer"];
@@ -11,7 +11,7 @@ const MAX_GROUP_NAME_LENGTH = 100;
 const GROUP_MEMBERS_DEFAULT_LIMIT = 20;
 const GROUP_DOCUMENTS_DEFAULT_LIMIT = 5;
 const ALLOWED_GROUP_DOCUMENT_SORT_BY = ["newest", "oldest", "az", "za", "status", "signers"];
-const ALLOWED_GROUP_DOCUMENT_STATUSES = Object.values(DOCUMENT_STATUS);
+const ALLOWED_GROUP_DOCUMENT_STATUSES = Object.values(DocumentStatus);
 
 const normalizeUserAvatar = (user) => {
   if (user) {

@@ -1,6 +1,11 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/responseHelper.js";
-import { parseGroupId, parsePagination, safeJsonParse } from "../utils/validationUtils.js";
+import {
+  assertUuid,
+  parseGroupId,
+  parsePagination,
+  safeJsonParse,
+} from "../utils/validationUtils.js";
 import { formatAvatarUrl } from "../utils/urlHelper.js";
 import GroupError from "../errors/GroupError.js";
 import {
@@ -12,6 +17,54 @@ import {
 } from "../lib/idempotency.js";
 
 const MAX_TITLE_LENGTH = 200;
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/i;
+
+/**
+ * Normalisasi `signerUserIds` dari request.
+ * - Kalau undefined/null/empty → array kosong
+ * - Kalau sudah array → pakai langsung
+ * - Kalau string JSON → parse dengan safeJsonParse
+ * - Kalau hasil parse bukan array → throw BadRequest
+ *
+ * Konsisten di semua endpoint yang menerima signerUserIds.
+ */
+const parseSignerIds = (raw) => {
+  if (raw === undefined || raw === null || raw === "") return [];
+  if (Array.isArray(raw)) return raw;
+
+  const parsed = safeJsonParse(raw, "signerUserIds");
+  if (!Array.isArray(parsed)) {
+    throw GroupError.BadRequest("signerUserIds harus berupa array.");
+  }
+  return parsed;
+};
+
+/**
+ * Normalisasi judul dokumen — trim + validasi panjang.
+ */
+const normalizeTitle = (raw) => {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) {
+    throw GroupError.BadRequest("Judul dokumen wajib diisi.");
+  }
+  if (trimmed.length > MAX_TITLE_LENGTH) {
+    throw GroupError.BadRequest(`Judul dokumen maksimal ${MAX_TITLE_LENGTH} karakter.`);
+  }
+  return trimmed;
+};
+
+/**
+ * Normalisasi + validasi hash SHA-256 dari frontend.
+ * Konsisten dengan D-08 (Documents) & Batch 3 (Group Document lifecycle).
+ */
+const normalizeSha256Hex = (raw) => {
+  if (!raw || typeof raw !== "string" || !SHA256_HEX_REGEX.test(raw.trim())) {
+    throw GroupError.BadRequest(
+      "Field 'hash' wajib diisi (SHA-256 checksum, 64 karakter hex)."
+    );
+  }
+  return raw.trim().toLowerCase();
+};
 
 const normalizeSignerAvatars = (document) => {
   for (const signerRequest of document?.signerRequests || []) {
@@ -24,15 +77,15 @@ const normalizeSignerAvatars = (document) => {
 /**
  * Controller untuk menangani operasional dokumen di dalam Grup.
  * Memisahkan logika dokumen dari manajemen keanggotaan grup.
- * 
+ *
  * @param {Object} groupDocumentService - Service khusus dokumen grup.
- * @param {Object} _io - Socket.io instance untuk real-time update.
+ * @param {Object} _io - Socket.io instance untuk real-time update (tidak dipakai langsung).
  * @returns {Object} Handler rute untuk dokumen grup.
  */
 export const createGroupDocumentController = (groupDocumentService, _io) => {
   return {
     /**
-     * Upload dokumen baru khusus untuk grup.
+     * Upload dokumen baru khusus untuk grup (multipart/form-data).
      */
     uploadGroupDocument: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
@@ -40,28 +93,14 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const file = req.file;
       const { title, signerUserIds } = req.body;
 
-      // [FIX #21] Validasi file & title sebelum diteruskan ke service.
+      // [FIX #21] Validasi file & title sebelum diteruskan ke service
       if (!file) {
         throw GroupError.BadRequest("File dokumen wajib diunggah.");
       }
-      const trimmedTitle = typeof title === "string" ? title.trim() : "";
-      if (!trimmedTitle) {
-        throw GroupError.BadRequest("Judul dokumen wajib diisi.");
-      }
-      if (trimmedTitle.length > MAX_TITLE_LENGTH) {
-        throw GroupError.BadRequest(`Judul dokumen maksimal ${MAX_TITLE_LENGTH} karakter.`);
-      }
+      const trimmedTitle = normalizeTitle(title);
 
-      // [FIX #22] safeJsonParse memberi error 400 yang ramah saat malformed.
-      const parsedSigners = signerUserIds
-        ? safeJsonParse(signerUserIds, "signerUserIds")
-        : [];
-
-      // Boleh kosong → dokumen masuk status DRAFT (signer bisa ditambah belakangan
-      // via `updateDocumentSigners`). Hanya validasi tipe.
-      if (!Array.isArray(parsedSigners)) {
-        throw GroupError.BadRequest("signerUserIds harus berupa array.");
-      }
+      // [FIX #22] Konsisten via helper parseSignerIds
+      const parsedSigners = parseSignerIds(signerUserIds);
 
       const idempotencyKey = getIdempotencyKey(req);
       const fingerprint = hashIdempotencyPayload({
@@ -81,7 +120,14 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
         key: idempotencyKey,
         scope: `groups:${groupId}:documents:upload:${userId}`,
         fingerprint,
-        handler: () => groupDocumentService.createGroupDocument(userId, groupId, file, trimmedTitle, parsedSigners),
+        handler: () =>
+          groupDocumentService.createGroupDocument(
+            userId,
+            groupId,
+            file,
+            trimmedTitle,
+            parsedSigners
+          ),
       });
 
       return sendSuccess(
@@ -116,23 +162,25 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
 
     /**
      * Konfirmasi direct upload dokumen grup ke Backblaze B2.
+     *
+     * [D-01/D-08 konsisten] Validasi awal `filePath` + `hash` SHA-256 di controller
+     * sebagai defense-in-depth sebelum masuk service.
      */
     confirmDirectUpload: asyncHandler(async (req, res) => {
       const groupId = parseGroupId(req.params.groupId);
       const userId = req.user?.id;
       const { filePath, title, signerUserIds, hash } = req.body;
 
-      const trimmedTitle = typeof title === "string" ? title.trim() : "";
-      if (!trimmedTitle) {
-        throw GroupError.BadRequest("Judul dokumen wajib diisi.");
-      }
-      if (trimmedTitle.length > MAX_TITLE_LENGTH) {
-        throw GroupError.BadRequest(`Judul dokumen maksimal ${MAX_TITLE_LENGTH} karakter.`);
+      // Validasi awal filePath (string non-empty)
+      if (!filePath || typeof filePath !== "string") {
+        throw GroupError.BadRequest("Field 'filePath' wajib diisi.");
       }
 
-      const parsedSigners = Array.isArray(signerUserIds)
-        ? signerUserIds
-        : (signerUserIds ? safeJsonParse(signerUserIds, "signerUserIds") : []);
+      // Validasi + normalisasi hash SHA-256 (konsisten dengan D-08)
+      const normalizedHash = normalizeSha256Hex(hash);
+
+      const trimmedTitle = normalizeTitle(title);
+      const parsedSigners = parseSignerIds(signerUserIds);
 
       const newDoc = await groupDocumentService.confirmGroupDocumentDirectUpload(
         userId,
@@ -141,7 +189,7 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
           filePath,
           title: trimmedTitle,
           signerUserIds: parsedSigners,
-          hash,
+          hash: normalizedHash,
         }
       );
 
@@ -156,7 +204,18 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const userId = req.user?.id;
       const { documentId, signerUserIds } = req.body;
 
-      const updatedDocument = await groupDocumentService.assignDocumentToGroup(documentId, groupId, userId, signerUserIds);
+      // Validasi documentId dari body sebagai UUID
+      assertUuid(documentId, "documentId");
+
+      // Konsisten parse signerUserIds (sebelumnya tidak di-parse!)
+      const parsedSigners = parseSignerIds(signerUserIds);
+
+      const updatedDocument = await groupDocumentService.assignDocumentToGroup(
+        documentId,
+        groupId,
+        userId,
+        parsedSigners
+      );
 
       return sendSuccess(res, "Dokumen berhasil dimasukkan ke grup.", updatedDocument);
     }),
@@ -168,6 +227,8 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const groupId = parseGroupId(req.params.groupId);
       const { documentId } = req.params;
       const userId = req.user?.id;
+
+      assertUuid(documentId, "documentId");
 
       await groupDocumentService.unassignDocumentFromGroup(groupId, documentId, userId);
 
@@ -183,16 +244,17 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const { signerUserIds } = req.body;
       const requestorId = req.user?.id;
 
-      // [FIX #22] safe parse + validasi tipe.
-      const parsedSigners = signerUserIds
-        ? safeJsonParse(signerUserIds, "signerUserIds")
-        : [];
+      assertUuid(documentId, "documentId");
 
-      if (!Array.isArray(parsedSigners)) {
-        throw GroupError.BadRequest("signerUserIds harus berupa array.");
-      }
+      // [FIX #22] Konsisten via helper
+      const parsedSigners = parseSignerIds(signerUserIds);
 
-      const updatedDocument = await groupDocumentService.updateGroupDocumentSigners(groupId, documentId, requestorId, parsedSigners);
+      const updatedDocument = await groupDocumentService.updateGroupDocumentSigners(
+        groupId,
+        documentId,
+        requestorId,
+        parsedSigners
+      );
 
       return sendSuccess(res, "Daftar penanda tangan diperbarui.", updatedDocument);
     }),
@@ -201,10 +263,13 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
      * Menghapus dokumen grup secara permanen.
      */
     deleteGroupDocument: asyncHandler(async (req, res) => {
+      const groupId = parseGroupId(req.params.groupId);
       const { documentId } = req.params;
       const userId = req.user?.id;
 
-      await groupDocumentService.deleteGroupDocument(documentId, userId);
+      assertUuid(documentId, "documentId");
+
+      await groupDocumentService.deleteGroupDocument(documentId, userId, groupId);
 
       return sendSuccess(res, "Dokumen grup berhasil dihapus.");
     }),
@@ -218,9 +283,14 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const userId = req.user?.id;
       const includeSignatureImages = req.query.includeSignatureImages === "true";
 
-      const document = await groupDocumentService.getGroupDocumentDetail(groupId, documentId, userId, {
-        includeSignatureImages,
-      });
+      assertUuid(documentId, "documentId");
+
+      const document = await groupDocumentService.getGroupDocumentDetail(
+        groupId,
+        documentId,
+        userId,
+        { includeSignatureImages }
+      );
 
       normalizeSignerAvatars(document);
 
@@ -236,10 +306,18 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const requestorId = req.user?.id;
       const auditTrailMode = req.body?.auditTrailMode || "embedded";
 
-      const result = await groupDocumentService.finalizeGroupDocument(groupId, documentId, requestorId, {
-        auditTrailMode,
-        idempotencyKey: req.idempotencyKey || null,
-      });
+      assertUuid(documentId, "documentId");
+
+      const result = await groupDocumentService.finalizeGroupDocument(
+        groupId,
+        documentId,
+        requestorId,
+        {
+          auditTrailMode,
+          // [FIX] Konsisten pakai getIdempotencyKey (sebelumnya req.idempotencyKey || null)
+          idempotencyKey: getIdempotencyKey(req),
+        }
+      );
 
       // Phase 4: kalau service return job mode, status 202 Accepted.
       if (result?.mode === "job") {
@@ -274,7 +352,10 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const userId = req.user?.id;
       const { page, limit } = parsePagination(req.query);
 
-      const result = await groupDocumentService.getDeletedGroupDocuments(groupId, userId, { page, limit });
+      const result = await groupDocumentService.getDeletedGroupDocuments(groupId, userId, {
+        page,
+        limit,
+      });
       return sendSuccess(res, "Dokumen terhapus grup berhasil diambil.", result);
     }),
 
@@ -287,7 +368,13 @@ export const createGroupDocumentController = (groupDocumentService, _io) => {
       const { documentId } = req.params;
       const userId = req.user?.id;
 
-      const restored = await groupDocumentService.restoreGroupDocument(groupId, documentId, userId);
+      assertUuid(documentId, "documentId");
+
+      const restored = await groupDocumentService.restoreGroupDocument(
+        groupId,
+        documentId,
+        userId
+      );
       return sendSuccess(res, "Dokumen grup berhasil di-restore.", restored);
     }),
   };

@@ -32,6 +32,9 @@ export const createPackageController = (packageService) => {
     /**
      * @description Membuat paket baru (envelope) yang berisi beberapa dokumen untuk ditandatangani sekaligus.
      * @route   POST /api/packages
+     *
+     * [BUG-24 FIX] Sebelumnya tidak ada idempotency — retry akibat network
+     * glitch bisa membuat package duplikat merujuk dokumen yang sama.
      */
     createPackage: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
@@ -41,8 +44,29 @@ export const createPackageController = (packageService) => {
         throw CommonError.BadRequest("Array 'documentIds' (berisi ID dokumen) wajib diisi.");
       }
 
-      const newPackage = await packageService.createPackage(userId, title, documentIds, label);
-      return sendSuccess(res, "Paket berhasil dibuat.", newPackage, 201);
+      const idempotencyKey = getIdempotencyKey(req);
+      const fingerprint = hashIdempotencyPayload({
+        userId,
+        // Sort supaya urutan documentIds tidak mempengaruhi fingerprint.
+        // Client yang retry dengan urutan berbeda tetap dianggap sama.
+        documentIds: [...documentIds].map(String).sort((a, b) => a.localeCompare(b)),
+        title: title || null,
+        label: label || null,
+      });
+
+      const { data: newPackage, replayed } = await runIdempotentRequest({
+        key: idempotencyKey,
+        scope: `packages:create:${userId}`,
+        fingerprint,
+        handler: () => packageService.createPackage(userId, title, documentIds, label),
+      });
+
+      return sendSuccess(
+        res,
+        replayed ? "Paket sudah dibuat sebelumnya." : "Paket berhasil dibuat.",
+        withReplayMarker(newPackage, replayed),
+        replayed ? 200 : 201,
+      );
     }),
 
     /**
@@ -82,13 +106,16 @@ export const createPackageController = (packageService) => {
       });
 
       if (result.status === "partial_success") {
-        return res.status(207).json({
-          status: "partial_success",
-          message: replayed
+        return sendSuccess(
+          res,
+          replayed
             ? "Hasil upload paket sebelumnya dikembalikan."
             : `${result.summary.success} dari ${result.summary.total} dokumen berhasil diunggah. ${result.summary.failed} file gagal.`,
-          data: withReplayMarker(result, replayed),
-        });
+          withReplayMarker(result, replayed),
+          207,
+          null,
+          "partial_success",
+        );
       }
 
       return sendSuccess(
@@ -120,6 +147,12 @@ export const createPackageController = (packageService) => {
     /**
      * @description Konfirmasi direct upload untuk batch paket dokumen setelah selesai di-PUT ke Backblaze B2.
      * @route   POST /api/packages/confirm-upload
+     *
+     * [BUG-23 FIX] Sebelumnya tidak ada idempotency — retry akibat network
+     * glitch bisa membuat package + document DUPLIKAT merujuk file B2 yang
+     * sama. Setiap dokumen akan tercatat 2× di DB meskipun file fisiknya
+     * hanya 1. Konsisten dengan pola `/upload` yang sudah pakai
+     * `runIdempotentRequest`.
      */
     confirmPackageUpload: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
@@ -129,21 +162,46 @@ export const createPackageController = (packageService) => {
         throw CommonError.BadRequest("Array 'documents' berisi dokumen yang terunggah wajib disediakan.");
       }
 
-      const result = await packageService.confirmPackageDirectUpload(userId, { title, label, documents });
+      const idempotencyKey = getIdempotencyKey(req);
+      const fingerprint = hashIdempotencyPayload({
+        userId,
+        title: title || null,
+        label: label || null,
+        documents: documents.map((doc, index) => ({
+          index,
+          fileName: doc.fileName || null,
+          filePath: doc.filePath || null,
+          hash: doc.hash || null,
+        })),
+      });
+
+      const { data: result, replayed } = await runIdempotentRequest({
+        key: idempotencyKey,
+        scope: `packages:confirm-upload:${userId}`,
+        fingerprint,
+        handler: () => packageService.confirmPackageDirectUpload(userId, { title, label, documents }),
+      });
 
       if (result.status === "partial_success") {
-        return res.status(207).json({
-          status: "partial_success",
-          message: `${result.summary.success} dari ${result.summary.total} dokumen berhasil diverifikasi. ${result.summary.failed} file gagal.`,
-          data: result,
-        });
+        return sendSuccess(
+          res,
+          replayed
+            ? "Hasil konfirmasi upload paket sebelumnya dikembalikan."
+            : `${result.summary.success} dari ${result.summary.total} dokumen berhasil diverifikasi. ${result.summary.failed} file gagal.`,
+          withReplayMarker(result, replayed),
+          207,
+          null,
+          "partial_success",
+        );
       }
 
       return sendSuccess(
         res,
-        `${result.summary.total} dokumen berhasil diverifikasi dan disimpan dalam paket baru.`,
-        result,
-        201
+        replayed
+          ? "Paket sudah diproses sebelumnya."
+          : `${result.summary.total} dokumen berhasil diverifikasi dan disimpan dalam paket baru.`,
+        withReplayMarker(result, replayed),
+        replayed ? 200 : 201,
       );
     }),
 
@@ -197,7 +255,7 @@ export const createPackageController = (packageService) => {
         userIpAddress,
         req,
         auditTrailMode || "embedded",
-        { idempotencyKey: req.idempotencyKey || null },
+        { idempotencyKey: getIdempotencyKey(req) },
       );
 
       // Phase 4: kalau service return job mode, status 202 Accepted.
@@ -250,8 +308,8 @@ export const createPackageController = (packageService) => {
      */
     getMyTrash: asyncHandler(async (req, res) => {
       const userId = req.user?.id;
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 10;
+      const page = parsePositiveInt(req.query.page, 1);
+      const limit = Math.min(parsePositiveInt(req.query.limit, 10), MAX_PACKAGE_PAGE_LIMIT);
 
       const result = await packageService.getMyDeletedPackages(userId, { page, limit });
       return sendSuccess(res, "Daftar paket terhapus berhasil diambil.", result);

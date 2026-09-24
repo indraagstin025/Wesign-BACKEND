@@ -8,8 +8,17 @@ export class DocumentSignatureJobUseCases {
     this.signatureRepository = signatureRepository;
   }
 
-  _shouldEnqueueJob() {
+  /**
+   * Menentukan apakah operasi tanda tangan perlu dimasukkan ke antrean background job (D-11).
+   * @returns {boolean}
+   */
+  shouldEnqueueJob() {
     return Boolean(this.signingJobService) && isSigningJobEnabled();
+  }
+
+  // Alias untuk kompatibilitas backward
+  _shouldEnqueueJob() {
+    return this.shouldEnqueueJob();
   }
 
   _buildPersonalFingerprintForRequest({ document, documentVersionId, signatures, options }) {

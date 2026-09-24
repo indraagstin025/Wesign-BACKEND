@@ -1,5 +1,6 @@
 import GroupRepository from "../interface/GroupRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import { GroupRole, DocumentStatus } from "../../config/documentConstants.js";
 
 /**
  * @description Implementasi Repository untuk model 'Group' menggunakan prisma.
@@ -33,7 +34,7 @@ export class PrismaGroupRepository extends GroupRepository {
           data: {
             groupId: group.id,
             userId: adminId,
-            role: "admin_group",
+            role: GroupRole.ADMIN,
           },
         });
         return group;
@@ -47,10 +48,6 @@ export class PrismaGroupRepository extends GroupRepository {
   /**
    * @description Mencari satu grup berdasarkan ID-nya (INT).
    * Mengambil data lengkap: admin, members, documents (beserta signerRequests + signatureGroup).
-   * @param {number} groupId - ID grup (INT).
-   * @returns {Promise<object|null>} Objek grup detail atau null jika tidak ditemukan.
-   */
-  /**
    * @param {number} groupId - ID grup (INT).
    * @param {object} [options]
    * @param {boolean} [options.includeSignatureImages=false] - Bila true, fetch
@@ -101,7 +98,7 @@ export class PrismaGroupRepository extends GroupRepository {
                   name: true,
                   email: true,
                   userStatus: true,
-                  profilePictureUrl: true
+                  profilePictureUrl: true,
                 },
               },
             },
@@ -130,13 +127,31 @@ export class PrismaGroupRepository extends GroupRepository {
     }
   }
 
+  /**
+   * @description Update data grup (whitelist field).
+   * @param {number} groupId
+   * @param {{name?: string, adminId?: string}} data
+   */
   async update(groupId, data) {
+    // Whitelist field untuk defense-in-depth
+    const ALLOWED = new Set(["name", "adminId"]);
+    const safeData = {};
+    for (const [k, v] of Object.entries(data || {})) {
+      if (ALLOWED.has(k)) safeData[k] = v;
+    }
+    if (Object.keys(safeData).length === 0) {
+      throw CommonError.BadRequest("Tidak ada field valid untuk di-update.");
+    }
+
     try {
       return await this.prisma.group.update({
         where: { id: groupId },
-        data,
+        data: safeData,
       });
     } catch (err) {
+      if (err.code === "P2025") {
+        throw CommonError.NotFound("Grup tidak ditemukan.");
+      }
       throw CommonError.DatabaseError(`Gagal memperbarui grup: ${err.message}`);
     }
   }
@@ -184,7 +199,7 @@ export class PrismaGroupRepository extends GroupRepository {
   async countByAdminId(adminId) {
     try {
       const result = await this.prisma.group.count({
-        where: { adminId: adminId },
+        where: { adminId },
       });
       return result;
     } catch (err) {
@@ -194,10 +209,15 @@ export class PrismaGroupRepository extends GroupRepository {
 
   async deleteById(groupId) {
     try {
-      return await this.prisma.group.delete({
+      await this.prisma.group.delete({
         where: { id: groupId },
       });
+      return { count: 1 };
     } catch (err) {
+      // Idempotent delete: record tidak ditemukan → tetap dianggap sukses.
+      if (err.code === "P2025") {
+        return { count: 0 };
+      }
       throw CommonError.DatabaseError(`Gagal menghapus grup: ${err.message}`);
     }
   }
@@ -210,7 +230,10 @@ export class PrismaGroupRepository extends GroupRepository {
    *   — endpoint list dokumen tidak perlu base64 signature image.
    * @returns {{ data, meta: { total, page, limit, totalPages } }}
    */
-  async findDocumentsByGroupId(groupId, { page = 1, limit = 5, search = null, status = null, sortBy = 'newest', includeSignatureImages = false } = {}) {
+  async findDocumentsByGroupId(
+    groupId,
+    { page = 1, limit = 5, search = null, status = null, sortBy = "newest", includeSignatureImages = false } = {}
+  ) {
     try {
       const skip = (page - 1) * limit;
 
@@ -220,16 +243,17 @@ export class PrismaGroupRepository extends GroupRepository {
         ...(search ? { title: { contains: search, mode: "insensitive" } } : {}),
       };
 
-      const orderBy = {
-        newest:  { createdAt: "desc" },
-        oldest:  { createdAt: "asc" },
-        az:      { title: "asc" },
-        za:      { title: "desc" },
-        // status memakai urutan bisnis custom di bawah, lalu baru di-page.
-        status:  { createdAt: "desc" },
-        // signers: sort by jumlah signer (relation count) di DB level
-        signers: { signerRequests: { _count: "desc" } },
-      }[sortBy] || { createdAt: "desc" };
+      const orderBy =
+        {
+          newest: { createdAt: "desc" },
+          oldest: { createdAt: "asc" },
+          az: { title: "asc" },
+          za: { title: "desc" },
+          // status memakai urutan bisnis custom di bawah, lalu baru di-page.
+          status: { createdAt: "desc" },
+          // signers: sort by jumlah signer (relation count) di DB level
+          signers: { signerRequests: { _count: "desc" } },
+        }[sortBy] || { createdAt: "desc" };
 
       // [BE-5] Conditional include — sama dengan findById di atas.
       const signatureGroupInclude = includeSignatureImages
@@ -250,7 +274,14 @@ export class PrismaGroupRepository extends GroupRepository {
           };
 
       if (sortBy === "status") {
-        const statusOrder = { pending: 0, finalizing: 1, draft: 2, completed: 3, archived: 4 };
+        // Pakai DocumentStatus enum — konsisten dengan konstanta domain
+        const statusOrder = {
+          [DocumentStatus.PENDING]: 0,
+          [DocumentStatus.FINALIZING]: 1,
+          [DocumentStatus.DRAFT]: 2,
+          [DocumentStatus.COMPLETED]: 3,
+          [DocumentStatus.ARCHIVED]: 4,
+        };
         const allData = await this.prisma.document.findMany({
           where,
           orderBy: { createdAt: "desc" },
@@ -318,3 +349,5 @@ export class PrismaGroupRepository extends GroupRepository {
     }
   }
 }
+
+export default PrismaGroupRepository;

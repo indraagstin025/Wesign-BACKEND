@@ -84,11 +84,23 @@ class DocumentRepository {
      *   Untuk flow user-controlled (mis. user edit judul), gunakan
      *   `updateMetadata(id, {title, type})` yang restrictive.
      *
-     * Field yang diizinkan: title, type, status, signedFileUrl, groupId,
-     * currentVersionId.
-     */
-  async update(documentId, dataToUpdate) {
+      * Field yang diizinkan: title, type, status, signedFileUrl, groupId,
+      * currentVersionId.
+      * @param {string} documentId
+      * @param {object} dataToUpdate
+      * @param {object} [options={}]
+      */
+  async update(documentId, dataToUpdate, options = {}) {
     throw new Error("Metode update belum diimplementasikan.");
+  }
+
+  /**
+   * Menjalankan aksi di dalam Prisma database transaction.
+   * @param {Function} action
+   * @returns {Promise<*>}
+   */
+  async withTransaction(action) {
+    throw new Error("Metode withTransaction belum diimplementasikan.");
   }
 
   /**

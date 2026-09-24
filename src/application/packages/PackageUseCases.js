@@ -129,6 +129,10 @@ export class PackageUseCases {
    * Membuat paket dari dokumen-dokumen yang sudah ada di sistem.
    */
   async createPackage(userId, title, documentIds, label = "General") {
+    if (!Array.isArray(documentIds) || documentIds.length === 0) {
+      throw CommonError.BadRequest("Daftar dokumen tidak boleh kosong.");
+    }
+
     const limit = DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS;
 
     if (documentIds.length > limit) {

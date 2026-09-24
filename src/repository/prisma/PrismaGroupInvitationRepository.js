@@ -51,15 +51,24 @@ export class PrismaGroupInvitationRepository extends GroupInvitationRepository {
    * @param {number} invitationId - ID undangan.
    * @param {object} data - Object data yang ingin diupdate (misal: { status: 'used', usageLimit: 0 }).
    */
-  async update(invitationId, data) {
-    try {
-      const result = await this.prisma.groupInvitation.update({
-        where: { id: invitationId },
-        data: data,
-      });
-      return result;
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal memperbarui data undangan: ${err.message}`);
-    }
+async update(invitationId, data) {
+  // Whitelist field untuk defense-in-depth
+  const ALLOWED = new Set(["status", "usageLimit"]);
+  const safeData = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (ALLOWED.has(k)) safeData[k] = v;
   }
+
+  try {
+    return await this.prisma.groupInvitation.update({
+      where: { id: invitationId },
+      data: safeData,
+    });
+  } catch (err) {
+    if (err.code === "P2025") {
+      throw CommonError.NotFound("Undangan tidak ditemukan.");
+    }
+    throw CommonError.DatabaseError(`Gagal memperbarui data undangan: ${err.message}`);
+  }
+}
 }

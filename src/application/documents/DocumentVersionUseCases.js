@@ -1,5 +1,7 @@
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
+import { isSameId } from "../../utils/idUtils.js";
+import logger from "../../utils/logger.js";
 
 export class DocumentVersionUseCases {
   constructor(context) {
@@ -12,11 +14,12 @@ export class DocumentVersionUseCases {
     await ctx._verifyAccess(document, userId, "Anda tidak memiliki izin menghapus versi ini.");
 
     const version = await ctx.versionRepository.findMetadataById(versionId);
-    if (!version || version.documentId !== documentId) {
+    // D-06: Perbandingan ID aman tipe data
+    if (!version || !isSameId(version.documentId, documentId)) {
       throw DocumentError.InvalidVersion(versionId, documentId);
     }
 
-    if (document.currentVersionId === versionId) {
+    if (isSameId(document.currentVersionId, versionId)) {
       throw DocumentError.DeleteActiveVersionFailed();
     }
     const totalVersions = await ctx.versionRepository.countByDocumentId(documentId);
@@ -26,11 +29,17 @@ export class DocumentVersionUseCases {
       );
     }
 
-    if (version.url) {
-      await ctx._safeDeleteUploadedFile(version.url);
-    }
-
+    // D-02: Hapus data versi di DB terlebih dahulu sebelum menghapus file fisik di B2.
+    // Mencegah data loss / broken reference jika operasi database gagal.
     await ctx.versionRepository.deleteById(versionId);
+
+    // N-06: Cleanup file reliable — await, bukan fire-and-forget.
+    if (version.url) {
+      await ctx._cleanupUploadedFiles(
+        [version.url],
+        `deleteVersion:${versionId}`,
+      );
+    }
 
     if (ctx.auditService) {
       try {
@@ -42,7 +51,7 @@ export class DocumentVersionUseCases {
           req,
         );
       } catch (err) {
-        console.warn("[deleteVersion] audit log gagal:", err?.message);
+        logger.warn(`[deleteVersion] audit log gagal: ${err?.message}`);
       }
     }
 
@@ -56,7 +65,8 @@ export class DocumentVersionUseCases {
 
     const allVersions = await ctx.versionRepository.findRollbackCandidatesByDocumentId(documentId);
 
-    if (allVersions.length === 0 || allVersions[0].id !== versionId) {
+    // D-06: isSameId untuk konsistensi perbandingan ID
+    if (allVersions.length === 0 || !isSameId(allVersions[0].id, versionId)) {
       throw CommonError.BadRequest("Hanya dapat melakukan rollback ke versi Asli (V1).");
     }
 
@@ -68,13 +78,15 @@ export class DocumentVersionUseCases {
       { targetVersionId: versionId, removedVersionIds },
     );
 
-    ctx._cleanupUploadedFilesInBackground(
+    // N-06: Await cleanup — reliable. Kalau queue tersedia, hanya enqueue.
+    // Kalau tidak, inline cleanup (response sedikit lebih lambat tapi aman).
+    await ctx._cleanupUploadedFiles(
       removedFileUrls,
       `useOldVersion:${documentId}`,
     );
 
     await ctx._invalidateDocsListCache(userId);
-    if (document.userId && String(document.userId) !== String(userId)) {
+    if (document.userId && !isSameId(document.userId, userId)) {
       await ctx._invalidateDocsListCache(document.userId);
     }
 
@@ -89,7 +101,7 @@ export class DocumentVersionUseCases {
           req,
         );
       } catch (err) {
-        console.warn(`[Warning] Gagal mencatat audit ROLLBACK_DOCUMENT_VERSION:`, err.message);
+        logger.warn(`[Warning] Gagal mencatat audit ROLLBACK_DOCUMENT_VERSION: ${err.message}`);
       }
     }
 

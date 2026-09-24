@@ -271,7 +271,10 @@ export class PDFService {
    * Upload signed PDF ke storage, return public URL.
    */
   async _uploadSignedPdf(version, signedPdfBuffer) {
-    const documentOwnerId = version.userId;
+    // [P1-05] Sanitize userId: path.basename() strips any directory
+    // traversal components (../, ..\) defense-in-depth meskipun userId
+    // berasal dari database dan bukan direct user input.
+    const documentOwnerId = path.basename(String(version.userId));
     const ext = path.extname(version.document.title) || ".pdf";
     const uniqueName = `${crypto.randomBytes(16).toString("hex")}${ext}`;
     const signedPath = `signed-documents/${documentOwnerId}/${uniqueName}`;

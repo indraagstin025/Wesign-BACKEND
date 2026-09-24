@@ -3,7 +3,7 @@ import AuthError from "../../errors/AuthError.js";
 import CommonError from "../../errors/CommonError.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
-import crypto from "crypto";
+import crypto from "node:crypto";
 import { normalizeEmail } from "../../utils/emailHelper.js";
 import { getRedisClient } from "../../config/redisClient.js";
 

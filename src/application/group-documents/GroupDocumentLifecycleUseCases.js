@@ -1,5 +1,5 @@
-import path from "path";
-import crypto from "crypto";
+import path from "node:path";
+import crypto from "node:crypto";
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
 import { DOCUMENT_STATUS, USER_QUOTAS, DOCUMENT_LIMITS } from "../../config/constants.js";
@@ -79,7 +79,7 @@ export class GroupDocumentLifecycleUseCases {
       throw CommonError.BadRequest(`Ukuran file melebihi batas maksimal (${labelMb} MB).`);
     }
 
-    const effectiveHash = hash || fileCheck.etag?.replace(/"/g, "") || null;
+    const effectiveHash = hash || fileCheck.etag?.replaceAll('"', "") || null;
 
     // 3. Simpan ke database (Workflow atomic jika tersedia)
     if (ctx.groupDocumentWorkflowRepository) {
@@ -277,7 +277,7 @@ export class GroupDocumentLifecycleUseCases {
   async unassignDocumentFromGroup(groupId, documentId, userId) {
     const ctx = this.context;
     const document = await ctx.documentRepository.findByIdSimple(documentId);
-    if (!document || document.groupId !== groupId) throw DocumentError.NotFound();
+    if (!document || String(document.groupId) !== String(groupId)) throw DocumentError.NotFound();
 
     await ctx.groupDocumentPolicy.assertCanUnassignDocument(document, userId);
 
@@ -307,10 +307,14 @@ export class GroupDocumentLifecycleUseCases {
     return result;
   }
 
-  async deleteGroupDocument(documentId, userId) {
+  async deleteGroupDocument(documentId, userId, groupId = null) {
     const ctx = this.context;
     const document = await ctx.documentRepository.findByIdSimple(documentId);
-    if (!document || !document.groupId) throw DocumentError.NotFound();
+    if (!document?.groupId) throw DocumentError.NotFound();
+
+    if (groupId && String(document.groupId) !== String(groupId)) {
+      throw DocumentError.NotFound("Dokumen tidak ditemukan dalam grup ini.");
+    }
 
     await ctx.groupDocumentPolicy.assertCanDeleteDocument(document, userId);
     await ctx.documentRepository.deleteById(documentId);
@@ -389,7 +393,7 @@ export class GroupDocumentLifecycleUseCases {
     const doc = await ctx.documentRepository.findDeletedById(documentId);
     if (!doc) throw DocumentError.NotFound("Dokumen tidak ditemukan di trash.");
 
-    if (doc.groupId !== groupId) {
+    if (String(doc.groupId) !== String(groupId)) {
       throw DocumentError.NotFound("Dokumen tidak ditemukan di trash grup ini.");
     }
 
