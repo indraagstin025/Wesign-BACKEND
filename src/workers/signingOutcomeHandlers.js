@@ -694,12 +694,22 @@ export class SigningOutcomeHandlers {
 
   /** @private Run worker thread untuk satu item. */
   async _runPackageItemWorker(runWorker, job, item, storageKeys) {
+    let sourceVersion = item.sourceVersion || null;
+    if (
+      !sourceVersion &&
+      item.documentVersionId &&
+      typeof this.versionRepository?.findForPdfGeneration === "function"
+    ) {
+      sourceVersion = await this.versionRepository.findForPdfGeneration(item.documentVersionId);
+    }
+
     return runWorker(
       {
         documentVersionId: item.documentVersionId,
         signaturesToEmbed: item.signatures || [],
         options: item.options || {},
         storageKeys,
+        ...(sourceVersion ? { sourceVersion } : {}),
       },
       { jobId: `${job.id}:${item.documentId}` },
     );

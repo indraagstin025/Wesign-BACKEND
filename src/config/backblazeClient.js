@@ -35,6 +35,9 @@ if (missing.length > 0) {
   );
 }
 
+const connectionTimeout = Math.max(1000, Number(process.env.B2_CONNECT_TIMEOUT_MS) || 5000);
+const requestTimeout = Math.max(5000, Number(process.env.B2_REQUEST_TIMEOUT_MS) || 60000);
+
 const backblazeClient = new S3Client({
   region: process.env.B2_REGION,
   endpoint: process.env.B2_ENDPOINT,
@@ -46,6 +49,10 @@ const backblazeClient = new S3Client({
     process.env.B2_FORCE_PATH_STYLE === undefined
       ? true
       : process.env.B2_FORCE_PATH_STYLE === "true",
+  requestHandler: {
+    connectionTimeout,
+    requestTimeout,
+  },
 });
 
 export const backblazeBucket = process.env.B2_BUCKET_NAME;

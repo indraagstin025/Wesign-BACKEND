@@ -7,15 +7,41 @@ import { parse as parseCookies } from 'cookie';
 import { ACCESS_COOKIE_NAME, SESSION_ABSOLUTE_TTL_SECONDS } from '../utils/authCookieHelper.js';
 import { jwtVerifyOptions } from '../config/authJwt.js';
 import { registerSocketServer } from './socketRegistry.js';
+import logger from '../utils/logger.js';
 
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
 
-// Ambil URL Project dari Env (Masih diperlukan untuk merakit URL string)
-const REDIS_URL = process.env.REDIS_URL;
+// Ambil URL Redis (selaras dengan cache.js: prioritaskan Upstash lalu REDIS_URL)
+const REDIS_URL = process.env.REDIS_URL_UPSTASH || process.env.REDIS_URL;
 const SOCKET_REDIS_ENABLED = process.env.SOCKET_REDIS_ENABLED === 'true';
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_BUCKET = supabaseBucket || process.env.SUPABASE_BUCKET || process.env.SUPABASE_BUCKET_NAME;
+
+let activePubClient = null;
+let activeSubClient = null;
+
+/**
+ * Menutup koneksi Redis Pub/Sub milik Socket.IO Adapter saat graceful shutdown.
+ */
+export const closeSocketAdapter = async () => {
+    const clients = [activePubClient, activeSubClient].filter(Boolean);
+    activePubClient = null;
+    activeSubClient = null;
+    await Promise.all(
+        clients.map(async (c) => {
+            try {
+                if (typeof c.quit === 'function') {
+                    await c.quit();
+                } else {
+                    await c.destroy?.();
+                }
+            } catch (err) {
+                logger.warn(`[Socket] Error closing Redis adapter client: ${err.message}`);
+            }
+        }),
+    );
+};
 
 // [CR-3] Fail-fast: ACCESS_TOKEN_SECRET wajib diset.
 // Sebelumnya pakai fallback string literal "super-secret-key-123" yang sudah
@@ -53,47 +79,36 @@ const formatAvatarUrl = (path) => {
 export const initSocket = (io) => {
     registerSocketServer(io);
 
-    // 🔧 [DEBUG] Log untuk memastikan env variable REDIS_URL terbaca
-    console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    console.log('🔧 [REDIS DEBUG] REDIS_URL exists:', !!REDIS_URL);
-    console.log('🔧 [REDIS DEBUG] REDIS_URL value:', REDIS_URL ? REDIS_URL.replace(/:[^:@]+@/, ':****@') : 'NOT SET');
-    console.log('🔧 [REDIS DEBUG] SOCKET_REDIS_ENABLED:', SOCKET_REDIS_ENABLED);
-    console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-
     // --- 1. SETUP REDIS ADAPTER ---
     if (SOCKET_REDIS_ENABLED && REDIS_URL) {
-        console.log('🚀 Mendeteksi REDIS_URL, mencoba koneksi Redis...');
+        const connectTimeoutMs = Math.max(1000, Number(process.env.REDIS_CONNECT_TIMEOUT_MS) || 5000);
         const pubClient = createClient({
             url: REDIS_URL,
             socket: {
-                tls: REDIS_URL.startsWith('rediss://'), // Auto-enable TLS for rediss://
-                rejectUnauthorized: false // Railway often uses self-signed certs for internal redis
-            }
+                tls: REDIS_URL.startsWith('rediss://'),
+                rejectUnauthorized: process.env.REDIS_TLS_REJECT_UNAUTHORIZED === 'true',
+                connectTimeout: connectTimeoutMs,
+            },
         });
         const subClient = pubClient.duplicate();
+        activePubClient = pubClient;
+        activeSubClient = subClient;
 
-        pubClient.on('error', (err) => console.error('❌ Redis Pub Client Error:', err));
-        subClient.on('error', (err) => console.error('❌ Redis Sub Client Error:', err));
+        pubClient.on('error', (err) => logger.warn(`[Socket Redis Pub] Error: ${err.message}`));
+        subClient.on('error', (err) => logger.warn(`[Socket Redis Sub] Error: ${err.message}`));
 
         // Non-blocking connection to allow server to start immediately
         Promise.all([pubClient.connect(), subClient.connect()])
-            .then(async () => {
+            .then(() => {
                 io.adapter(createAdapter(pubClient, subClient));
-                console.log('✅ Redis Adapter Terhubung (Mode Cluster Siap)');
-
-                // [DEBUG] Tulis key test untuk memastikan koneksi Redis berhasil & bisa write
-                try {
-                    await pubClient.set('DIGISIGN_STATUS', 'Redis Connected Successfully - ' + new Date().toISOString());
-                    console.log('📝 Test Key [DIGISIGN_STATUS] berhasil ditulis ke Redis');
-                } catch (writeErr) {
-                    console.error('⚠️ Gagal menulis test key ke Redis:', writeErr);
-                }
+                logger.info('[Socket] Redis Adapter terhubung (Cluster Mode Ready)');
             })
-            .catch((error) => {
-                console.error('⚠️ Gagal connect Redis, fallback ke Memory:', error);
+            .catch(async (error) => {
+                logger.warn(`[Socket] Gagal connect Redis Adapter, fallback ke Memory Adapter: ${error.message}`);
+                await closeSocketAdapter();
             });
     } else {
-        console.log('☕ Socket.IO Redis Adapter disabled: menggunakan memory adapter lokal');
+        logger.info('[Socket] Redis Adapter disabled: menggunakan memory adapter lokal');
     }
 
     // --- 2. MIDDLEWARE AUTH (Cookie / Handshake Auth Token) ---

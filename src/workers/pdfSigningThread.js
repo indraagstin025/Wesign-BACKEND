@@ -22,6 +22,7 @@ import { parentPort, threadId } from "worker_threads";
 import { PrismaClient } from "@prisma/client";
 
 import { signPdfDocument } from "../infrastructure/pdf/PdfSigningCore.js";
+import { applySoftDeleteExtension } from "../infrastructure/prisma/softDeleteMiddleware.js";
 import { PrismaVersionRepository } from "../repository/prisma/PrismaVersionRepository.js";
 import BackblazeFileStorage from "../repository/backblaze/BackblazeFileStorage.js";
 import { Hasher } from "../infrastructure/hashing/Hasher.js";
@@ -33,9 +34,20 @@ if (!parentPort) {
   process.exit(1);
 }
 
-// Inisialisasi dependency sekali per thread; reused antar job di thread yang sama.
-const prisma = new PrismaClient();
-const versionRepository = new PrismaVersionRepository(prisma);
+// Lazy Prisma fallback HANYA dipakai jika payload tidak menyertakan `sourceVersion`
+// pre-fetched dari main thread (menghilangkan ekstra Prisma connection pool per thread).
+let lazyBasePrisma = null;
+let lazyVersionRepository = null;
+
+function getFallbackVersionRepository() {
+  if (!lazyVersionRepository) {
+    lazyBasePrisma = new PrismaClient();
+    const extendedPrisma = applySoftDeleteExtension(lazyBasePrisma);
+    lazyVersionRepository = new PrismaVersionRepository(extendedPrisma);
+  }
+  return lazyVersionRepository;
+}
+
 const fileStorage = new BackblazeFileStorage();
 const hasher = new Hasher();
 const auditTrailUploader = new AuditTrailUploader(fileStorage);
@@ -60,10 +72,14 @@ parentPort.on("message", async (msg) => {
   if (!msg || typeof msg !== "object") return;
 
   if (msg.type === "shutdown") {
-    try {
-      await prisma.$disconnect();
-    } catch {
-      // best-effort
+    if (lazyBasePrisma) {
+      try {
+        await lazyBasePrisma.$disconnect();
+      } catch {
+        // best-effort
+      }
+      lazyBasePrisma = null;
+      lazyVersionRepository = null;
     }
     process.exit(0);
     return;
@@ -78,11 +94,17 @@ parentPort.on("message", async (msg) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("payload tidak valid (harus objek).");
     }
-    const { documentVersionId, signaturesToEmbed, options, storageKeys } = payload;
+    const {
+      documentVersionId,
+      signaturesToEmbed,
+      options,
+      storageKeys,
+      sourceVersion = null,
+    } = payload;
 
     const result = await signPdfDocument(
       {
-        versionRepository,
+        versionRepository: sourceVersion ? null : getFallbackVersionRepository(),
         fileStorage,
         hasher,
         auditTrailUploader,
@@ -93,6 +115,7 @@ parentPort.on("message", async (msg) => {
         signaturesToEmbed,
         options: options || {},
         storageKeys: storageKeys || {},
+        sourceVersion,
       },
     );
 

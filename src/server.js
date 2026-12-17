@@ -9,14 +9,17 @@ import "dotenv/config";
 import { createServer } from "http";
 import { Server } from "socket.io";
 
-import { createApp, allowedOrigins } from "./app.js";
-import { initSocket } from "./socket/socketHandler.js";
+import { createApp, isAllowedOrigin } from "./app.js";
+import { initSocket, closeSocketAdapter } from "./socket/socketHandler.js";
 import { initAllCronJobs } from "./cron/index.js";
 import { flushTrafficLoggerOnShutdown } from "./middleware/trafficLogger.js";
-import { closeCache } from "./lib/cache.js";
+import { initCache, closeCache } from "./lib/cache.js";
 import logger from "./utils/logger.js";
 
 const port = process.env.PORT || 3000;
+
+// Inisialisasi cache Redis (fail-fast dengan timeout 5s, fallback ke no-cache)
+await initCache();
 
 // 1. Inisialisasi HTTP Server
 const httpServer = createServer();
@@ -27,10 +30,10 @@ const io = new Server(httpServer, {
   cors: {
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
-      if (allowedOrigins.includes(origin)) {
+      if (isAllowedOrigin(origin)) {
         callback(null, true);
       } else {
-        console.warn("[Socket CORS] Blocked origin:", origin);
+        logger.warn(`[Socket CORS] Blocked origin: ${origin}`);
         callback(null, false);
       }
     },
@@ -61,35 +64,61 @@ server.headersTimeout = 66000;
 server.requestTimeout = 300000;
 
 /**
- * Graceful shutdown — flush trafficLogger buffer ke DB sebelum process exit.
- * Menutup koneksi database dan cache client dengan bersih.
+ * Graceful shutdown — flush trafficLogger buffer, tutup WebSocket/Redis adapter,
+ * tutup cache client, tutup HTTP server, dan disconnect Prisma.
  */
+let isShuttingDown = false;
 const handleShutdown = async (signal) => {
-  logger.info(`[Shutdown] Received ${signal}, flushing buffers...`);
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+
+  logger.info(`[Shutdown] Received ${signal}, draining connections and buffers...`);
+
+  // Force exit setelah 10 detik bila graceful cleanup hang
+  const forceTimer = setTimeout(() => {
+    logger.error("[Shutdown] Forced exit setelah 10 detik timeout.");
+    process.exit(1);
+  }, 10000);
+  forceTimer.unref?.();
+
   try {
     await flushTrafficLoggerOnShutdown();
     logger.info("[Shutdown] Traffic logger flushed.");
   } catch (err) {
-    logger.error("[Shutdown] Error saat flush traffic logger:", err.message);
+    logger.error(`[Shutdown] Error saat flush traffic logger: ${err.message}`);
+  }
+
+  try {
+    await closeSocketAdapter();
+    await new Promise((resolve) => io.close(() => resolve()));
+    logger.info("[Shutdown] Socket.IO & Redis adapter closed.");
+  } catch (err) {
+    logger.error(`[Shutdown] Error saat close Socket.IO: ${err.message}`);
   }
 
   try {
     await closeCache();
     logger.info("[Shutdown] Cache client closed.");
   } catch (err) {
-    logger.error("[Shutdown] Error saat close cache:", err.message);
+    logger.error(`[Shutdown] Error saat close cache: ${err.message}`);
   }
 
-  server.close(() => {
+  try {
+    await new Promise((resolve) => server.close(() => resolve()));
     logger.info("[Shutdown] HTTP server closed.");
-    process.exit(0);
-  });
+  } catch (err) {
+    logger.error(`[Shutdown] Error saat close HTTP server: ${err.message}`);
+  }
 
-  // Force exit setelah 10 detik bila server.close hang
-  setTimeout(() => {
-    logger.error("[Shutdown] Forced exit setelah 10 detik timeout.");
-    process.exit(1);
-  }, 10000);
+  try {
+    await prisma.$disconnect();
+    logger.info("[Shutdown] Prisma disconnected.");
+  } catch (err) {
+    logger.error(`[Shutdown] Error saat disconnect Prisma: ${err.message}`);
+  }
+
+  clearTimeout(forceTimer);
+  process.exit(0);
 };
 
 process.on("SIGTERM", () => handleShutdown("SIGTERM"));

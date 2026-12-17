@@ -90,6 +90,7 @@ class SigningJobRunner {
       pdfSigningThreadPool: this.pool,
       workerId: this.workerId,
       outcomeHandlers: this.outcomeHandlers,
+      versionRepository: this.versionRepository,
     });
 
     this.activeCount = 0;

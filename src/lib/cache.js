@@ -76,13 +76,17 @@ export async function initCache() {
     return null;
   }
 
+  const connectTimeoutMs = Math.max(1000, Number(process.env.REDIS_CONNECT_TIMEOUT_MS) || 5000);
+
   initPromise = (async () => {
+    let newClient = null;
     try {
-      const newClient = createClient({
+      newClient = createClient({
         url,
         socket: {
           tls: url.startsWith("rediss://"),
-          rejectUnauthorized: false, // Railway uses self-signed cert
+          rejectUnauthorized: process.env.REDIS_TLS_REJECT_UNAUTHORIZED === "true",
+          connectTimeout: connectTimeoutMs,
           // Reconnect strategy: linear backoff sampai 5 detik max
           reconnectStrategy: (retries) => Math.min(retries * 200, 5000),
         },
@@ -111,6 +115,11 @@ export async function initCache() {
     } catch (err) {
       console.error("[cache] Failed to connect Redis:", err.message);
       console.warn("[cache] Falling back to no-cache mode");
+      try {
+        await newClient?.destroy?.();
+      } catch {
+        // ignore cleanup error
+      }
       client = null;
       return null;
     } finally {

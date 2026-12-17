@@ -87,7 +87,14 @@ export class SigningJobProcessor {
    * @param {object} [deps.config]
    * @param {number} [deps.config.heartbeatIntervalMs]
    */
-  constructor({ signingJobRepository, pdfSigningThreadPool, workerId, outcomeHandlers = null, config = {} }) {
+  constructor({
+    signingJobRepository,
+    pdfSigningThreadPool,
+    workerId,
+    outcomeHandlers = null,
+    versionRepository = null,
+    config = {},
+  }) {
     if (!signingJobRepository) {
       throw new Error("SigningJobProcessor: signingJobRepository wajib disediakan.");
     }
@@ -101,6 +108,7 @@ export class SigningJobProcessor {
     this.pool = pdfSigningThreadPool;
     this.workerId = workerId;
     this.outcomeHandlers = outcomeHandlers;
+    this.versionRepository = versionRepository || outcomeHandlers?.versionRepository || null;
     this.heartbeatIntervalMs = Math.max(
       5_000,
       Number(config.heartbeatIntervalMs) ||
@@ -209,12 +217,22 @@ export class SigningJobProcessor {
    * (Package: handler yang memanggil pool.run per item, lihat _buildOutcomeResult.)
    */
   async _runWorkerForJob(job, payload, storageKeys) {
+    let sourceVersion = payload.sourceVersion || null;
+    if (
+      !sourceVersion &&
+      payload.documentVersionId &&
+      typeof this.versionRepository?.findForPdfGeneration === "function"
+    ) {
+      sourceVersion = await this.versionRepository.findForPdfGeneration(payload.documentVersionId);
+    }
+
     return this.pool.run(
       {
         documentVersionId: payload.documentVersionId,
         signaturesToEmbed: payload.signatures || payload.signaturesToEmbed || [],
         options: payload.options || {},
         storageKeys,
+        ...(sourceVersion ? { sourceVersion } : {}),
       },
       { jobId: job.id },
     );

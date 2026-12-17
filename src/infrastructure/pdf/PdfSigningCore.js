@@ -18,8 +18,8 @@ import { PdfCryptographicSigner } from "./PdfCryptographicSigner.js";
  *
  * @description Core PDF signing logic, hasil ekstraksi dari `PDFService._generateSignedPdf`.
  */
-function assertPdfSigningDependencies({ versionRepository, fileStorage }) {
-  if (!versionRepository) {
+function assertPdfSigningDependencies({ versionRepository, fileStorage, sourceVersion = null }) {
+  if (!sourceVersion && !versionRepository) {
     throw CommonError.InternalServerError("PdfSigningCore: versionRepository wajib disediakan.");
   }
   if (!fileStorage) {
@@ -28,12 +28,24 @@ function assertPdfSigningDependencies({ versionRepository, fileStorage }) {
 }
 
 // ─── Helper: load version & PDF ─────────────────────────────────────────
-async function loadVersionForPdfSigning(versionRepository, documentVersionId, signaturesToEmbed) {
-  let version;
-  try {
-    version = await versionRepository.findForPdfGeneration(documentVersionId);
-  } catch (err) {
-    throw CommonError.DatabaseError(`Gagal mengambil versi dokumen: ${err.message}`);
+async function loadVersionForPdfSigning(
+  versionRepository,
+  documentVersionId,
+  signaturesToEmbed,
+  prefetchedVersion = null,
+) {
+  let version = null;
+  if (
+    prefetchedVersion &&
+    (!documentVersionId || String(prefetchedVersion.id) === String(documentVersionId))
+  ) {
+    version = prefetchedVersion;
+  } else {
+    try {
+      version = await versionRepository.findForPdfGeneration(documentVersionId);
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal mengambil versi dokumen: ${err.message}`);
+    }
   }
   if (!version) {
     throw DocumentError.NotFound(`Versi dokumen ID '${documentVersionId}' tidak ditemukan.`);
@@ -170,13 +182,13 @@ async function signPdfWithCertificate(pdfDoc, certPassword, memoryContext, pdfSt
  * Sign a PDF document end-to-end and upload artifacts. Returns small metadata.
  */
 export async function signPdfDocument({
-  versionRepository,
+  versionRepository = null,
   fileStorage,
   hasher = new Hasher(),
   auditTrailUploader,
   logContext = {},
-}, { documentVersionId, signaturesToEmbed, options = {}, storageKeys = {} } = {}) {
-  assertPdfSigningDependencies({ versionRepository, fileStorage });
+}, { documentVersionId, signaturesToEmbed, options = {}, storageKeys = {}, sourceVersion = null } = {}) {
+  assertPdfSigningDependencies({ versionRepository, fileStorage, sourceVersion });
   const uploader = auditTrailUploader || new AuditTrailUploader(fileStorage);
   const memoryContext = { documentVersionId, ...logContext };
   const signer = new PdfCryptographicSigner();
@@ -189,8 +201,13 @@ export async function signPdfDocument({
     auditTrailMode: options.auditTrailMode || "embedded",
   });
 
-  // 1. Load Data
-  const version = await loadVersionForPdfSigning(versionRepository, documentVersionId, signaturesToEmbed);
+  // 1. Load Data (pakai metadata pre-fetched dari main thread bila tersedia agar thread tidak buka pool DB)
+  const version = await loadVersionForPdfSigning(
+    versionRepository,
+    documentVersionId,
+    signaturesToEmbed,
+    sourceVersion,
+  );
 
   // 2. Load PDF
   let pdfDoc = await loadPdfDocForSigning(fileStorage, version, memoryContext, pdfStartMemory);

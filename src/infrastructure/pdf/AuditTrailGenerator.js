@@ -10,8 +10,7 @@
  * Struktur: Page 1 (Document Evidence) → Page 2 (Participants) → Page 3 (Terms)
  */
 
-import pkg from "pdf-lib";
-const { PDFDocument, rgb, StandardFonts } = pkg;
+import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import QRCode from "qrcode";
 
 // ─── Constants ──────────────────────────────────────────────────────────────

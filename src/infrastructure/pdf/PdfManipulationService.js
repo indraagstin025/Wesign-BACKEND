@@ -1,5 +1,4 @@
-import pkg from "pdf-lib";
-const { PDFDocument, PDFName, PDFNumber } = pkg;
+import { PDFDocument, PDFName, PDFNumber } from "pdf-lib";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../../utils/urlValidator.js";
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";

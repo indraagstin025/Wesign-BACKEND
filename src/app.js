@@ -15,7 +15,7 @@ import swaggerJsdoc from "swagger-jsdoc";
 
 import { getPrisma, setPrisma } from "./config/prismaClient.js";
 import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
-import { initCache } from "./lib/cache.js";
+import { isReady as isCacheReady } from "./lib/cache.js";
 import { allowedOrigins, isAllowedOrigin } from "./config/corsOrigins.js";
 import logger from "./utils/logger.js";
 import requestIdMiddleware from "./middleware/requestIdMiddleware.js";
@@ -44,10 +44,7 @@ import createDashboardRoutes from "./routes/dashboardRoutes.js";
 import { createHistoryRoutes } from "./routes/historyRoutes.js";
 import { createSigningJobRoutes } from "./routes/signingJobRoutes.js";
 
-// Inisialisasi cache di top-level
-await initCache();
-
-export { allowedOrigins };
+export { allowedOrigins, isAllowedOrigin };
 
 export const corsOptions = {
   origin: (origin, callback) => {
@@ -55,7 +52,7 @@ export const corsOptions = {
     if (isAllowedOrigin(origin)) {
       callback(null, true);
     } else {
-      console.warn(`[CORS Blocked] Origin: ${origin} not in allowed list.`);
+      logger.warn(`[CORS Blocked] Origin: ${origin} not in allowed list.`);
       callback(null, false);
     }
   },
@@ -211,8 +208,27 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   app.use("/api/group-signatures", createGroupSignatureRoutes(groupSignatureController));
   app.use("/api/signing-jobs", createSigningJobRoutes(signingJobController));
 
-  app.use("/api/health", (req, res) => {
-    res.status(200).json({ status: "ok", timestamp: new Date() });
+  app.get("/api/health", (req, res) => {
+    res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+  });
+
+  app.get("/api/health/ready", async (req, res) => {
+    try {
+      await effectivePrisma.$queryRaw`SELECT 1`;
+      return res.status(200).json({
+        status: "ready",
+        db: "up",
+        cache: isCacheReady() ? "up" : "fallback",
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      logger.error(`[HealthReady] Database readiness check failed: ${err?.message || err}`);
+      return res.status(503).json({
+        status: "not_ready",
+        db: "down",
+        timestamp: new Date().toISOString(),
+      });
+    }
   });
 
   app.get("/", (req, res) => {
@@ -238,7 +254,4 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   };
 };
 
-// Default singleton instance untuk backward-compatibility & testing
-export const { app, container, prisma } = createApp();
-
-export default app;
+export default createApp;
