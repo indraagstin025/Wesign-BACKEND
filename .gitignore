@@ -23,8 +23,6 @@ scratch/
 
 .idea/
 
-.github/
-
 # Temporary logs, reports, and scratch scripts
 *_output.txt
 *.html
