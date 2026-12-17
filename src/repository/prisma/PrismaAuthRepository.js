@@ -6,16 +6,60 @@ import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import { normalizeEmail } from "../../utils/emailHelper.js";
 import { getRedisClient } from "../../config/redisClient.js";
+import {
+  SESSION_ABSOLUTE_TTL_SECONDS,
+  SESSION_IDLE_TTL_SECONDS,
+} from "../../utils/authCookieHelper.js";
+import {
+  ACCESS_TOKEN_EXPIRES_IN,
+  REFRESH_TOKEN_EXPIRES_IN,
+  jwtSignOptions,
+  jwtVerifyOptions,
+} from "../../config/authJwt.js";
+import {
+  hashRefreshToken,
+  isUserAgentMismatch,
+  normalizeUserAgent,
+} from "../../utils/refreshTokenHelper.js";
+import { invalidate as invalidateCache } from "../../lib/cache.js";
 
 const getAccessTokenSecret = () => process.env.ACCESS_TOKEN_SECRET;
 const getRefreshTokenSecret = () => process.env.REFRESH_TOKEN_SECRET;
 const getVerificationTokenPepper = () => process.env.VERIFICATION_TOKEN_PEPPER;
 
-function validateAuthSecrets() {
-  if (process.env.NODE_ENV !== "test") {
-    if (!getAccessTokenSecret() || !getRefreshTokenSecret() || !getVerificationTokenPepper()) {
-      throw new Error("ACCESS_TOKEN_SECRET, REFRESH_TOKEN_SECRET, dan VERIFICATION_TOKEN_PEPPER harus didefinisikan di environment variables.");
-    }
+const MIN_AUTH_SECRET_BYTES = 32;
+const MIN_AUTH_SECRET_UNIQUE_CHARS = 16;
+
+function assertStrongAuthSecret(name, value) {
+  if (!value) {
+    throw new Error(`${name} harus didefinisikan di environment variables.`);
+  }
+  if (value !== value.trim()) {
+    throw new Error(`${name} tidak boleh mengandung spasi di awal atau akhir.`);
+  }
+  if (Buffer.byteLength(value, "utf8") < MIN_AUTH_SECRET_BYTES) {
+    throw new Error(`${name} minimal ${MIN_AUTH_SECRET_BYTES} byte (256-bit).`);
+  }
+  if (new Set(value).size < MIN_AUTH_SECRET_UNIQUE_CHARS) {
+    throw new Error(`${name} terlalu lemah; gunakan nilai acak dengan variasi karakter yang cukup.`);
+  }
+}
+
+export function validateAuthSecrets() {
+  if (process.env.NODE_ENV === "test") return;
+
+  const secrets = [
+    ["ACCESS_TOKEN_SECRET", getAccessTokenSecret()],
+    ["REFRESH_TOKEN_SECRET", getRefreshTokenSecret()],
+    ["VERIFICATION_TOKEN_PEPPER", getVerificationTokenPepper()],
+  ];
+
+  for (const [name, value] of secrets) {
+    assertStrongAuthSecret(name, value);
+  }
+
+  if (new Set(secrets.map(([, value]) => value)).size !== secrets.length) {
+    throw new Error("ACCESS_TOKEN_SECRET, REFRESH_TOKEN_SECRET, dan VERIFICATION_TOKEN_PEPPER harus berbeda.");
   }
 }
 validateAuthSecrets();
@@ -25,20 +69,55 @@ function hashVerificationToken(token, type) {
   return crypto.createHmac("sha256", pepper).update(`${type}:${token}`).digest("hex");
 }
 
-// ✅ Redis Key Prefixes & TTL Constants
-const REDIS_RT_PREFIX = "rt:";              // rt:<token_string>
-const REDIS_RT_USER_SET = "rt_user:";       // rt_user:<userId> → Set of active tokens
-const REDIS_RT_REVOKED_PREFIX = "rt_revoked:"; // rt_revoked:<token_string> → Token Reuse Detection
-const REFRESH_TOKEN_TTL = 7 * 24 * 60 * 60; // 7 Hari dalam detik (604800)
-const REVOKED_TOKEN_TTL = 8 * 24 * 60 * 60; // 8 Hari (sedikit lebih lama untuk detection window)
-const REFRESH_REUSE_GRACE_SECONDS = 10; // [H-10] window benign rotation race
+const REDIS_RT_PREFIX = "rt:";
+const REDIS_RT_USER_SET = "rt_user:";
+const REDIS_RT_REVOKED_PREFIX = "rt_revoked:";
+const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+const REVOKED_TOKEN_TTL_SECONDS = 8 * 24 * 60 * 60;
+const REFRESH_CONFLICT_WINDOW_SECONDS = 15;
+const BCRYPT_COST = 12;
 
-// Precomputed valid bcrypt hash (cost 10) untuk constant-time dummy compare (mencegah timing attack / user enumeration)
+class RefreshRotationConflictError extends Error {
+  constructor() {
+    super("Refresh token sudah diklaim oleh request lain.");
+    this.name = "RefreshRotationConflictError";
+  }
+}
+
+// Precomputed dummy hash untuk constant-time compare saat user tidak ada.
 const DUMMY_BCRYPT_HASH =
   process.env.DUMMY_BCRYPT_HASH ||
-  bcrypt.hashSync(crypto.randomBytes(16).toString("hex"), 10);
+  bcrypt.hashSync(crypto.randomBytes(16).toString("hex"), BCRYPT_COST);
 const MAX_LOGIN_ATTEMPTS_PER_ACCOUNT = 5;
 const ACCOUNT_LOCKOUT_WINDOW_SECONDS = 15 * 60; // 15 menit lockout window
+const localLoginFailures = new Map();
+
+const getLocalLoginFailures = (key) => {
+  const entry = localLoginFailures.get(key);
+  if (!entry) return 0;
+  if (entry.expiresAt <= Date.now()) {
+    localLoginFailures.delete(key);
+    return 0;
+  }
+  return entry.count;
+};
+
+const incrementLocalLoginFailures = (key) => {
+  const current = localLoginFailures.get(key);
+  if (!current || current.expiresAt <= Date.now()) {
+    localLoginFailures.set(key, {
+      count: 1,
+      expiresAt: Date.now() + ACCOUNT_LOCKOUT_WINDOW_SECONDS * 1000,
+    });
+    return 1;
+  }
+  current.count += 1;
+  return current.count;
+};
+
+const clearLocalLoginFailures = (key) => {
+  localLoginFailures.delete(key);
+};
 
 class PrismaAuthRepository extends AuthRepository {
   /**
@@ -46,34 +125,65 @@ class PrismaAuthRepository extends AuthRepository {
    * @param {object} [options]
    * @param {import("../../infrastructure/email/EmailService.js").EmailService} [options.emailService]
    */
-  constructor(prismaClient, { emailService = null } = {}) {
+  constructor(prismaClient, { emailService = null, auditService = null } = {}) {
     super();
     if (!prismaClient) {
       throw CommonError.InternalServerError("PrismaClient harus disediakan.");
     }
     this.prisma = prismaClient;
     this.emailService = emailService;
+    this.auditService = auditService;
+  }
+
+  async _logAuthEvent(action, userId, description, fingerprint = {}) {
+    if (!this.auditService || !userId) return;
+    try {
+      await this.auditService.log(action, userId, userId, description, null, {
+        targetType: "USER",
+        ipAddress: fingerprint.ip || null,
+        userAgent: fingerprint.userAgent || null,
+      });
+    } catch (error) {
+      console.warn(`[AUTH AUDIT] Gagal mencatat ${action}: ${error.message}`);
+    }
   }
 
   // --- HELPER UNTUK TOKEN ---
-  _generateAccessToken(user) {
-    return jwt.sign(
-      { userId: user.id, email: user.email, isSuperAdmin: user.isSuperAdmin },
-      getAccessTokenSecret(),
-      { expiresIn: "15m" } // ⏱️ Token pendek: 15 menit
-    );
-  }
-
-  _generateRefreshToken(user) {
+  _generateAccessToken(user, sessionStartedAt = Math.floor(Date.now() / 1000), rememberMe = false) {
     return jwt.sign(
       {
         userId: user.id,
-        jti: crypto.randomUUID(), // Unique Identifier
-        iat_ms: Date.now() // Menambahkan milidetik agar benar-benar unik meskipun login berurutan
+        email: user.email,
+        isSuperAdmin: user.isSuperAdmin,
+        session_started_at: sessionStartedAt,
+        remember_me: rememberMe,
+      },
+      getAccessTokenSecret(),
+      jwtSignOptions(ACCESS_TOKEN_EXPIRES_IN),
+    );
+  }
+
+  _generateRefreshToken(user, sessionStartedAt = Math.floor(Date.now() / 1000), rememberMe = false) {
+    return jwt.sign(
+      {
+        userId: user.id,
+        jti: crypto.randomUUID(),
+        iat_ms: Date.now(),
+        session_started_at: sessionStartedAt,
+        remember_me: rememberMe,
       },
       getRefreshTokenSecret(),
-      { expiresIn: "7d" } // Token panjang untuk refresh
+      jwtSignOptions(REFRESH_TOKEN_EXPIRES_IN),
     );
+  }
+
+  _buildSessionMetadata(sessionStartedAt, tokenIssuedAt, rememberMe) {
+    return {
+      session_expires_at: (sessionStartedAt + SESSION_ABSOLUTE_TTL_SECONDS) * 1000,
+      idle_expires_at: (tokenIssuedAt + SESSION_IDLE_TTL_SECONDS) * 1000,
+      server_time: Date.now(),
+      remember_me: Boolean(rememberMe),
+    };
   }
 
   // =============================================
@@ -81,76 +191,84 @@ class PrismaAuthRepository extends AuthRepository {
   // =============================================
 
   /**
-   * Menyimpan Refresh Token ke Redis.
-   * Key utama: rt:<token> → JSON data (userId, fingerprint)
-   * Set tracking: rt_user:<userId> → kumpulan token milik user
+   * Menyimpan hash refresh token ke Redis. Token mentah tidak pernah
+   * dijadikan key. Kegagalan Redis tidak boleh menggagalkan login/refresh;
+   * Postgres tetap menjadi source of truth.
    */
   async _saveRefreshTokenToRedis(token, userId, fingerprint = {}) {
     const redis = getRedisClient();
-    if (!redis) return; // Fallback: skip jika Redis tidak tersedia
+    if (!redis) return false;
 
-    const data = JSON.stringify({
-      userId,
-      ipAddress: fingerprint.ip || null,
-      userAgent: fingerprint.userAgent || null,
-      createdAt: new Date().toISOString(),
-    });
+    try {
+      const tokenHash = hashRefreshToken(token);
+      const data = JSON.stringify({
+        userId,
+        ipAddress: fingerprint.ip || null,
+        userAgent: fingerprint.userAgent || null,
+        createdAt: new Date().toISOString(),
+      });
 
-    await Promise.all([
-      redis.setEx(`${REDIS_RT_PREFIX}${token}`, REFRESH_TOKEN_TTL, data),
-      redis.sAdd(`${REDIS_RT_USER_SET}${userId}`, token),
-      redis.expire(`${REDIS_RT_USER_SET}${userId}`, REFRESH_TOKEN_TTL),
-    ]);
+      await Promise.all([
+        redis.setEx(`${REDIS_RT_PREFIX}${tokenHash}`, REFRESH_TOKEN_TTL_SECONDS, data),
+        redis.sAdd(`${REDIS_RT_USER_SET}${userId}`, tokenHash),
+        redis.expire(`${REDIS_RT_USER_SET}${userId}`, REFRESH_TOKEN_TTL_SECONDS),
+      ]);
+      return true;
+    } catch (error) {
+      console.warn(`[AUTH] Gagal menulis refresh token ke Redis: ${error.message}`);
+      return false;
+    }
   }
 
-  /**
-   * Mengambil data Refresh Token dari Redis.
-   */
-  async _getRefreshTokenFromRedis(token) {
+  async _revokeRefreshTokenHash(tokenHash, userId) {
     const redis = getRedisClient();
-    if (!redis) return null;
-    const raw = await redis.get(`${REDIS_RT_PREFIX}${token}`);
-    return raw ? JSON.parse(raw) : null;
+    if (!redis || !tokenHash) return false;
+
+    try {
+      await redis.setEx(
+        `${REDIS_RT_REVOKED_PREFIX}${tokenHash}`,
+        REVOKED_TOKEN_TTL_SECONDS,
+        "revoked",
+      );
+      await redis.del(`${REDIS_RT_PREFIX}${tokenHash}`);
+      if (userId) await redis.sRem(`${REDIS_RT_USER_SET}${userId}`, tokenHash);
+      return true;
+    } catch (error) {
+      console.warn(`[AUTH] Gagal mencabut refresh token di Redis: ${error.message}`);
+      return false;
+    }
   }
 
   /**
-   * Mencabut (Revoke) satu Refresh Token.
-   * Pindahkan ke daftar revoked (untuk Token Reuse Detection) lalu hapus key asli.
-   */
-  async _revokeRefreshToken(token, userId) {
-    const redis = getRedisClient();
-    if (!redis) return;
-    // Tandai sebagai revoked (dengan TTL lebih panjang untuk detection window)
-    await redis.setEx(`${REDIS_RT_REVOKED_PREFIX}${token}`, REVOKED_TOKEN_TTL, "revoked");
-    // Hapus key aktif
-    await redis.del(`${REDIS_RT_PREFIX}${token}`);
-    // Hapus dari set user
-    if (userId) await redis.sRem(`${REDIS_RT_USER_SET}${userId}`, token);
-  }
-
-  /**
-   * Mencabut SEMUA Refresh Token milik seorang user.
-   * Digunakan saat Token Reuse terdeteksi (keamanan darurat).
+   * Mencabut semua refresh token user di Redis. Set berisi hash, bukan JWT.
    */
   async _revokeAllUserTokens(userId) {
     const redis = getRedisClient();
-    if (!redis) return;
-    const tokens = await redis.sMembers(`${REDIS_RT_USER_SET}${userId}`);
-    for (const token of tokens) {
-      await redis.setEx(`${REDIS_RT_REVOKED_PREFIX}${token}`, REVOKED_TOKEN_TTL, "revoked");
-      await redis.del(`${REDIS_RT_PREFIX}${token}`);
+    if (!redis) return false;
+
+    try {
+      const tokenHashes = await redis.sMembers(`${REDIS_RT_USER_SET}${userId}`);
+      for (const tokenHash of tokenHashes) {
+        await redis.setEx(
+          `${REDIS_RT_REVOKED_PREFIX}${tokenHash}`,
+          REVOKED_TOKEN_TTL_SECONDS,
+          "revoked",
+        );
+        await redis.del(`${REDIS_RT_PREFIX}${tokenHash}`);
+      }
+      await redis.del(`${REDIS_RT_USER_SET}${userId}`);
+      return true;
+    } catch (error) {
+      console.warn(`[AUTH] Gagal mencabut semua refresh token di Redis: ${error.message}`);
+      return false;
     }
-    await redis.del(`${REDIS_RT_USER_SET}${userId}`);
   }
 
-  /**
-   * Mengecek apakah token pernah di-revoke (untuk Token Reuse Detection).
-   */
-  async _isTokenRevoked(token) {
-    const redis = getRedisClient();
-    if (!redis) return false;
-    const result = await redis.get(`${REDIS_RT_REVOKED_PREFIX}${token}`);
-    return result === "revoked";
+  async _revokeAllUserRefreshTokens(userId, tx = this.prisma) {
+    return tx.refreshToken.updateMany({
+      where: { userId, isRevoked: false },
+      data: { isRevoked: true, revokedAt: new Date() },
+    });
   }
 
   // =============================================
@@ -162,34 +280,41 @@ class PrismaAuthRepository extends AuthRepository {
     try {
       const existingUser = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
       if (existingUser) {
-        if (existingUser.deletedAt) {
-          throw AuthError.EmailAlreadyExist("Email ini terikat dengan akun yang telah dinonaktifkan. Hubungi admin.");
-        }
-        throw AuthError.EmailAlreadyExist("Email sudah terdaftar.");
+        // Tetap jalankan bcrypt agar waktu respons tidak membocorkan status email.
+        await bcrypt.hash(password, BCRYPT_COST).catch(() => {});
+        return { id: null, email: normalizedEmail, name: null, created: false };
       }
 
-      const hashedPassword = await bcrypt.hash(password, 10);
+      const hashedPassword = await bcrypt.hash(password, BCRYPT_COST);
 
-      const newUser = await this.prisma.user.create({
-        data: {
-          id: crypto.randomUUID(),
-          email: normalizedEmail,
-          password: hashedPassword,
-          name: additionalData?.name || normalizedEmail.split("@")[0],
-          company: additionalData?.isCompany ? additionalData?.name : null,
-          phoneNumber: additionalData?.phoneNumber,
-          address: additionalData?.address,
-        },
-        select: { id: true, email: true, name: true }
-      });
+      const { newUser, dbVerifyToken } = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.user.create({
+          data: {
+            id: crypto.randomUUID(),
+            email: normalizedEmail,
+            password: hashedPassword,
+            name: additionalData?.name || normalizedEmail.split("@")[0],
+            company: additionalData?.isCompany ? additionalData?.name : null,
+            phoneNumber: additionalData?.phoneNumber,
+            address: additionalData?.address,
+          },
+          select: { id: true, email: true, name: true },
+        });
 
-      // --- EMAIL VERIFICATION (Anti-Replay VerificationToken) ---
-      const dbVerifyToken = await this.createVerificationToken(newUser.id, "EMAIL_VERIFICATION", {
-        expiresInSeconds: 24 * 3600,
+        const token = await this.createVerificationToken(
+          created.id,
+          "EMAIL_VERIFICATION",
+          { expiresInSeconds: 24 * 3600 },
+          tx,
+        );
+
+        return { newUser: created, dbVerifyToken: token };
       });
 
       const verifyBaseUrl = process.env.VERIFY_EMAIL_URL || "http://localhost:5173/verify-email";
-      const verifyUrl = `${verifyBaseUrl}?token=${dbVerifyToken.token}`;
+      // Token di fragment, bukan query string: fragment tidak dikirim ke server,
+      // tidak ikut Referer, dan tidak tersimpan di log akses.
+      const verifyUrl = `${verifyBaseUrl.replace(/#.*$/, "")}#token=${dbVerifyToken.token}`;
 
       let emailSent = false;
       if (this.emailService) {
@@ -200,35 +325,68 @@ class PrismaAuthRepository extends AuthRepository {
       if (!emailSent) {
         console.warn("[AUTH] Layanan pengiriman email tidak aktif atau gagal mengirimkan email verifikasi.");
       }
-      // --------------------------
 
-      return newUser;
+      return { ...newUser, created: true };
     } catch (error) {
       if (error instanceof AuthError) throw error;
+      if (error.code === "P2002") {
+        // Race dengan request register lain untuk email yang sama.
+        return { id: null, email: normalizedEmail, name: null, created: false };
+      }
       throw CommonError.DatabaseError("Gagal menyimpan data pengguna.");
     }
   }
 
-  async loginUser(email, password, fingerprint = {}) {
+  async loginUser(email, password, fingerprint = {}, options = {}) {
+    const rememberMe = Boolean(options.rememberMe);
     try {
       const normalizedEmail = normalizeEmail(email);
       const redis = getRedisClient();
-      const failKey = `auth:failed_attempts:${normalizedEmail}`;
+      const failKey = `auth:failed_attempts:${normalizedEmail}:${fingerprint.ip || "unknown"}`;
 
-      // 1. [DEFENSE] Cek apakah akun sedang terkunci karena brute-force berulang
+      // Lockout per email+IP agar penyerang tidak bisa mengunci akun korban
+      // hanya dengan mengirim password salah berulang dari satu alamat.
+      // Counter lokal tetap aktif bila Redis tidak tersedia.
+      const localFailure = localLoginFailures.get(failKey);
+      if (getLocalLoginFailures(failKey) >= MAX_LOGIN_ATTEMPTS_PER_ACCOUNT) {
+        const remainingMs = localFailure ? localFailure.expiresAt - Date.now() : 0;
+        const waitMinutes = Math.max(1, Math.ceil(remainingMs / 60000));
+        const lockedUser = await this.prisma.user
+          .findUnique({ where: { email: normalizedEmail }, select: { id: true } })
+          .catch(() => null);
+        await this._logAuthEvent(
+          "LOGIN",
+          lockedUser?.id,
+          "Login ditolak karena akun terkunci sementara.",
+          fingerprint,
+        );
+        throw AuthError.AccountLocked(
+          `Terlalu banyak percobaan login. Silakan coba lagi setelah ${waitMinutes} menit.`
+        );
+      }
+
       if (redis) {
         try {
           const attempts = await redis.get(failKey);
           if (attempts && parseInt(attempts, 10) >= MAX_LOGIN_ATTEMPTS_PER_ACCOUNT) {
             const ttl = await redis.ttl(failKey);
             const waitMinutes = Math.max(1, Math.ceil(ttl / 60));
+            const lockedUser = await this.prisma.user
+              .findUnique({ where: { email: normalizedEmail }, select: { id: true } })
+              .catch(() => null);
+            await this._logAuthEvent(
+              "LOGIN",
+              lockedUser?.id,
+              "Login ditolak karena akun terkunci sementara.",
+              fingerprint,
+            );
             throw AuthError.AccountLocked(
-              `Akun sementara dikunci karena terlalu banyak percobaan login yang gagal. Silakan coba lagi setelah ${waitMinutes} menit.`
+              `Terlalu banyak percobaan login. Silakan coba lagi setelah ${waitMinutes} menit.`
             );
           }
         } catch (lockCheckErr) {
           if (lockCheckErr.statusCode === 429) throw lockCheckErr;
-          // Redis error is non-fatal, proceed with auth
+          // Redis error is non-fatal; counter lokal tetap dipakai.
         }
       }
 
@@ -238,7 +396,13 @@ class PrismaAuthRepository extends AuthRepository {
       if (user && user.deletedAt) {
         // deepcode ignore HardcodedNonCryptoSecret: Constant-time dummy compare
         await bcrypt.compare(password || "", DUMMY_BCRYPT_HASH);
-        throw AuthError.InvalidCredentials("Akun ini telah dinonaktifkan atau dihapus. Silakan hubungi admin.");
+        await this._logAuthEvent(
+          "LOGIN",
+          user.id,
+          "Login ditolak: akun telah dihapus.",
+          fingerprint,
+        );
+        throw AuthError.InvalidCredentials("Email atau password salah.");
       }
 
       // 2. [DEFENSE] Mencegah User Enumeration via Timing Attack:
@@ -253,10 +417,17 @@ class PrismaAuthRepository extends AuthRepository {
             if (fails === 1) await redis.expire(failKey, ACCOUNT_LOCKOUT_WINDOW_SECONDS);
           } catch { /* non-fatal */ }
         }
+        incrementLocalLoginFailures(failKey);
         if (user && !user.password) {
-          throw AuthError.InvalidCredentials("Akun ini terdaftar via Google. Harap gunakan tombol Login Google.");
+          await this._logAuthEvent(
+            "LOGIN",
+            user.id,
+            "Login gagal: akun tidak memiliki password lokal.",
+            fingerprint,
+          );
+          throw AuthError.InvalidCredentials("Email atau password salah.");
         }
-        throw AuthError.InvalidCredentials("Email atau password tidak ditemukan.");
+        throw AuthError.InvalidCredentials("Email atau password salah.");
       }
 
       const isPasswordValid = await bcrypt.compare(password, user.password);
@@ -267,10 +438,18 @@ class PrismaAuthRepository extends AuthRepository {
             if (fails === 1) await redis.expire(failKey, ACCOUNT_LOCKOUT_WINDOW_SECONDS);
           } catch { /* non-fatal */ }
         }
-        throw AuthError.InvalidCredentials("Email atau password tidak ditemukan.");
+        incrementLocalLoginFailures(failKey);
+        await this._logAuthEvent(
+          "LOGIN",
+          user.id,
+          "Login gagal: password salah.",
+          fingerprint,
+        );
+        throw AuthError.InvalidCredentials("Email atau password salah.");
       }
 
-      // Login berhasil -> reset hitungan kegagalan login di Redis
+      // Login berhasil -> reset hitungan kegagalan login
+      clearLocalLoginFailures(failKey);
       if (redis) {
         try {
           await redis.del(failKey);
@@ -288,19 +467,18 @@ class PrismaAuthRepository extends AuthRepository {
         throw AuthError.EmailNotVerified("Silakan verifikasi email Anda terlebih dahulu.");
       }
 
-      const accessToken = this._generateAccessToken(user);
-      const refreshToken = this._generateRefreshToken(user);
+      const sessionStartedAt = Math.floor(Date.now() / 1000);
+      const accessToken = this._generateAccessToken(user, sessionStartedAt, rememberMe);
+      const refreshToken = this._generateRefreshToken(user, sessionStartedAt, rememberMe);
 
-      const persistDb = this.prisma.refreshToken.create({
+      const persistDb = await this.prisma.refreshToken.create({
         data: {
-          token: refreshToken,
+          token: hashRefreshToken(refreshToken),
           userId: user.id,
-          ipAddress: fingerprint.ip,
-          userAgent: fingerprint.userAgent,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          ipAddress: fingerprint.ip || null,
+          userAgent: normalizeUserAgent(fingerprint.userAgent) || null,
+          expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
         }
-      }).catch((err) => {
-        console.warn("[AUTH] Gagal persist refresh token ke Postgres:", err.message);
       });
 
       const persistRedis = this._saveRefreshTokenToRedis(refreshToken, user.id, fingerprint);
@@ -315,7 +493,12 @@ class PrismaAuthRepository extends AuthRepository {
       await Promise.all([persistDb, persistRedis, updateLastLogin]);
 
       return {
-        session: { access_token: accessToken, refresh_token: refreshToken, expires_in: 900 },
+        session: {
+          access_token: accessToken,
+          refresh_token: refreshToken,
+          expires_in: 900,
+          ...this._buildSessionMetadata(sessionStartedAt, sessionStartedAt, rememberMe),
+        },
         user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
       };
     } catch (error) {
@@ -329,34 +512,49 @@ class PrismaAuthRepository extends AuthRepository {
 
   async refreshToken(oldToken, fingerprint = {}) {
     try {
-      // 1. Verifikasi JWT signature & expiry
-      this._verifyRefreshJwt(oldToken);
+      const decoded = this._verifyRefreshJwt(oldToken);
+      const now = Math.floor(Date.now() / 1000);
+      const sessionStartedAt = Number(decoded.session_started_at) || Number(decoded.iat) || now;
+      const rememberMe = decoded.remember_me === true;
 
-      // 2. Cari token di DB
-      const storedToken = await this._findStoredRefreshToken(oldToken);
+      if (now >= sessionStartedAt + SESSION_ABSOLUTE_TTL_SECONDS) {
+        throw AuthError.SessionExpired("Sesi maksimum 10 jam telah berakhir. Silakan login kembali.");
+      }
 
-      // 3. 🛡️ TOKEN REUSE DETECTION dengan GRACE PERIOD
+      const lastActivityAt = Number(decoded.iat) || now;
+      if (now >= lastActivityAt + SESSION_IDLE_TTL_SECONDS) {
+        throw AuthError.SessionExpired("Sesi berakhir karena tidak ada aktivitas selama 1 jam. Silakan login kembali.");
+      }
+
+      const tokenHash = hashRefreshToken(oldToken);
+      const storedToken = await this._findStoredRefreshToken(tokenHash, fingerprint);
+
       if (storedToken.isRevoked) {
         return await this._handleRevokedRefreshToken(storedToken);
       }
 
-      // 4. ROTASI TOKEN normal
-      return await this._rotateRefreshToken(storedToken, oldToken, fingerprint);
+      return await this._rotateRefreshToken(storedToken, tokenHash, fingerprint, {
+        sessionStartedAt,
+        rememberMe,
+      });
     } catch (error) {
       if (error instanceof AuthError) throw error;
-      console.error("Refresh Error:", error.message);
+      if (error instanceof RefreshRotationConflictError) {
+        throw AuthError.InvalidToken("Refresh token sudah digunakan. Silakan login kembali.");
+      }
+      console.error("Refresh Error:", error.name || "UnknownError");
       throw AuthError.InvalidToken("Sesi berakhir. Silakan login kembali.");
     }
   }
 
   /**
    * @private
-   * Verifikasi signature & expiry refresh JWT. Map error ke AuthError.
+   * Verifikasi signature, expiry, issuer, dan audience refresh JWT.
    * @returns {object} decoded payload
    */
   _verifyRefreshJwt(oldToken) {
     try {
-      return jwt.verify(oldToken, getRefreshTokenSecret());
+      return jwt.verify(oldToken, getRefreshTokenSecret(), jwtVerifyOptions);
     } catch (jwtError) {
       if (jwtError.name === 'TokenExpiredError') {
         throw AuthError.SessionExpired("Refresh token telah kadaluarsa. Silakan login kembali.");
@@ -367,157 +565,166 @@ class PrismaAuthRepository extends AuthRepository {
 
   /**
    * @private
-   * Ambil refresh token row + user dari DB. Throw bila tidak ditemukan.
+   * Ambil refresh token row + user dari DB berdasarkan hash. Hanya user
+   * aktif yang boleh melanjutkan sesi.
    */
-  async _findStoredRefreshToken(oldToken) {
+  async _findStoredRefreshToken(tokenHash, fingerprint = {}) {
     const storedToken = await this.prisma.refreshToken.findUnique({
-      where: { token: oldToken },
-      include: { user: true }
+      where: { token: tokenHash },
+      include: { user: true },
     });
-    if (!storedToken) {
+
+    if (!storedToken || storedToken.expiresAt <= new Date()) {
       throw AuthError.InvalidToken("Refresh token tidak ditemukan. Silakan login kembali.");
     }
+
     if (!storedToken.user || storedToken.user.deletedAt) {
       throw AuthError.InvalidToken("Akun pengguna tidak ditemukan atau telah dinonaktifkan.");
     }
+
+    const status = storedToken.user.userStatus;
+    if (status && status !== "ACTIVE" && status !== "FREE") {
+      throw AuthError.InvalidCredentials(
+        `Akun Anda telah ${status === "SUSPENDED" ? "di-suspend" : "di-disable"}. Hubungi admin untuk informasi lebih lanjut.`,
+      );
+    }
+
+    if (isUserAgentMismatch(storedToken.userAgent, fingerprint.userAgent)) {
+      await this._revokeAllUserRefreshTokens(storedToken.userId);
+      await this._revokeAllUserTokens(storedToken.userId);
+      throw AuthError.InvalidToken(
+        "Sesi tidak valid karena perangkat berbeda. Silakan login kembali.",
+      );
+    }
+
     return storedToken;
   }
 
   /**
    * @private
-   * True bila revokedAt masih dalam window grace (benign rotation race).
-   */
-  _isWithinRefreshReuseGrace(storedToken) {
-    const revokedAt = storedToken.revokedAt;
-    return Boolean(
-      revokedAt &&
-      (Date.now() - new Date(revokedAt).getTime()) < REFRESH_REUSE_GRACE_SECONDS * 1000,
-    );
-  }
-
-  /**
-   * @private
-   * Coba bangun session dari token replacement bila reuse masih benign.
-   * @returns {Promise<object|null>} response session atau null bila tidak applicable.
-   */
-  async _tryBuildReplacementRefreshSession(storedToken) {
-    if (!this._isWithinRefreshReuseGrace(storedToken) || !storedToken.replacedById) {
-      return null;
-    }
-
-    // Benign reuse — kembalikan token replacement (yang sudah ada).
-    const replacement = await this.prisma.refreshToken.findUnique({
-      where: { id: storedToken.replacedById },
-      include: { user: true },
-    });
-    if (!replacement || replacement.isRevoked || replacement.expiresAt <= new Date()) {
-      return null;
-    }
-
-    console.warn(`[AUTH] Benign refresh reuse dalam ${REFRESH_REUSE_GRACE_SECONDS}s grace untuk user ${storedToken.userId} — re-issue dari replacement.`);
-    const user = replacement.user;
-    const newAccessToken = this._generateAccessToken(user);
-    return {
-      session: { access_token: newAccessToken, refresh_token: replacement.token, expires_in: 900 },
-      user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
-    };
-  }
-
-  /**
-   * @private
-   * Handle token yang sudah revoked: benign reuse → replacement session,
-   * selain itu → token theft, cabut semua sesi user.
-   *
-   * [H-10] Sebelumnya: setiap token revoked yang dipakai ulang langsung
-   *   revoke ALL sesi user — agresif untuk skenario benign multi-tab di
-   *   mana 2 tab refresh hampir bersamaan, salah satu lihat token revoked
-   *   dari tab lain dan ter-trigger.
-   *
-   *   Sekarang: cek `revokedAt` — kalau revoke baru terjadi dalam
-   *   GRACE_SECONDS terakhir, asumsikan benign rotation race. Re-issue
-   *   token dari `replacedById` (token baru yang sudah dibuat sebelumnya)
-   *   alih-alih revoke semua. Bila revoked > grace period → masih asumsi
-   *   theft, revoke semua sesuai pattern semula.
+   * Token revoked tidak pernah diterbitkan ulang. Reuse dalam window
+   * konflik dianggap request paralel dan ditolak; reuse setelah window
+   * dianggap pencurian token dan seluruh sesi user dicabut.
    */
   async _handleRevokedRefreshToken(storedToken) {
-    const replacementSession = await this._tryBuildReplacementRefreshSession(storedToken);
-    if (replacementSession) return replacementSession;
+    const revokedAt = storedToken.revokedAt
+      ? new Date(storedToken.revokedAt).getTime()
+      : 0;
+    const withinConflictWindow =
+      revokedAt > 0 &&
+      Date.now() - revokedAt <= REFRESH_CONFLICT_WINDOW_SECONDS * 1000;
 
-    // Reuse di luar grace period atau replacement tidak valid → token theft.
-    console.warn(`[SECURITY] Token reuse terdeteksi untuk user ${storedToken.userId} (di luar grace ${REFRESH_REUSE_GRACE_SECONDS}s). Mencabut semua sesi.`);
-    await this.prisma.refreshToken.updateMany({
-      where: { userId: storedToken.userId, isRevoked: false },
-      data: { isRevoked: true, revokedAt: new Date() }
-    });
+    if (!withinConflictWindow) {
+      console.warn(
+        `[SECURITY] Token reuse terdeteksi untuk user ${storedToken.userId}. Mencabut semua sesi.`,
+      );
+      await this._logAuthEvent(
+        "LOGOUT",
+        storedToken.userId,
+        "Token reuse terdeteksi; seluruh sesi dicabut.",
+      );
+      await this._revokeAllUserRefreshTokens(storedToken.userId);
+      await this._revokeAllUserTokens(storedToken.userId);
+      throw AuthError.InvalidToken(
+        "Aktivitas mencurigakan terdeteksi. Semua sesi telah dicabut untuk keamanan. Silakan login kembali.",
+      );
+    }
+
     throw AuthError.InvalidToken(
-      "Aktivitas mencurigakan terdeteksi. Semua sesi telah dicabut untuk keamanan. Silakan login kembali."
+      "Refresh token sudah digunakan oleh request lain. Silakan coba lagi.",
     );
   }
 
   /**
    * @private
-   * Rotasi token normal — Atomic transaction.
-   *   [H-10] Track replacement chain (replacedById + revokedAt) agar
-   *   benign reuse di tab lain bisa dideteksi via grace period.
-   *
-   *   Catatan: Redis hanya dipakai sebagai cache for fast lookup di
-   *   loginUser. Source of truth untuk reuse detection adalah Postgres
-   *   (storedToken.isRevoked / revokedAt / replacedById). Sebelumnya
-   *   ada double-check ke Redis di sini yang bikin login fresh gagal
-   *   refresh kalau Redis miss (cache evict, restart, dll).
+   * Rotasi token atomik. Klaim token lama dilakukan dengan kondisi
+   * `isRevoked: false` di dalam transaksi, sehingga hanya satu request
+   * paralel yang bisa menang.
    */
-  async _rotateRefreshToken(storedToken, oldToken, fingerprint) {
+  async _rotateRefreshToken(storedToken, oldTokenHash, fingerprint, session = {}) {
     const user = storedToken.user;
-    const newAccessToken = this._generateAccessToken(user);
-    const newRefreshToken = this._generateRefreshToken(user);
+    const sessionStartedAt = Number(session.sessionStartedAt) || Math.floor(Date.now() / 1000);
+    const rememberMe = session.rememberMe === true;
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const newAccessToken = this._generateAccessToken(user, sessionStartedAt, rememberMe);
+    const newRefreshToken = this._generateRefreshToken(user, sessionStartedAt, rememberMe);
+    const newTokenId = crypto.randomUUID();
 
     await this.prisma.$transaction(async (tx) => {
-      // Create token baru DULU agar dapat ID-nya untuk replacedById.
-      const newRow = await tx.refreshToken.create({
-        data: {
-          token: newRefreshToken,
-          userId: user.id,
-          ipAddress: fingerprint.ip,
-          userAgent: fingerprint.userAgent,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-        }
-      });
-
-      // Revoke token lama dengan timestamp + replacedById.
-      await tx.refreshToken.update({
-        where: { id: storedToken.id },
+      const claimed = await tx.refreshToken.updateMany({
+        where: {
+          id: storedToken.id,
+          isRevoked: false,
+          expiresAt: { gt: new Date() },
+        },
         data: {
           isRevoked: true,
           revokedAt: new Date(),
-          replacedById: newRow.id,
-        }
+          replacedById: newTokenId,
+        },
+      });
+
+      if (claimed.count !== 1) {
+        throw new RefreshRotationConflictError();
+      }
+
+      await tx.refreshToken.create({
+        data: {
+          id: newTokenId,
+          token: hashRefreshToken(newRefreshToken),
+          userId: user.id,
+          ipAddress: fingerprint.ip || null,
+          userAgent: normalizeUserAgent(fingerprint.userAgent) || null,
+          expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
+        },
       });
     });
 
-    // Sync Redis cache: tambah token baru, revoke yang lama.
-    // Best-effort — kalau Redis gagal, refresh tetap sukses karena
-    // Postgres adalah source of truth.
-    await this._saveRefreshTokenToRedis(newRefreshToken, user.id, fingerprint);
-    await this._revokeRefreshToken(oldToken, storedToken.userId);
+    // Redis best-effort. Kegagalan cache tidak membatalkan rotasi yang
+    // sudah commit di PostgreSQL.
+    await Promise.allSettled([
+      this._saveRefreshTokenToRedis(newRefreshToken, user.id, fingerprint),
+      this._revokeRefreshTokenHash(oldTokenHash, storedToken.userId),
+    ]);
 
     return {
-      session: { access_token: newAccessToken, refresh_token: newRefreshToken, expires_in: 900 },
+      session: {
+        access_token: newAccessToken,
+        refresh_token: newRefreshToken,
+        expires_in: 900,
+        ...this._buildSessionMetadata(sessionStartedAt, issuedAt, rememberMe),
+      },
       user: { id: user.id, email: user.email, name: user.name, isSuperAdmin: user.isSuperAdmin }
     };
   }
 
   async logoutUser(userId, token) {
-    if (token) {
-      // Revoke (bukan delete) agar token reuse detection tetap bisa mendeteksi
-      // jika token yang sudah di-logout dipakai ulang oleh attacker.
+    const decoded = token ? jwt.decode(token) : null;
+    const effectiveUserId = userId || decoded?.userId || null;
+    const tokenHash = token ? hashRefreshToken(token) : null;
+    const where = tokenHash
+      ? (effectiveUserId ? { token: tokenHash, userId: effectiveUserId } : { token: tokenHash })
+      : (effectiveUserId ? { userId: effectiveUserId } : null);
+
+    if (where) {
+      // Revoke (bukan delete) agar token yang sudah logout tetap terdeteksi
+      // bila dipakai ulang. Error DB sengaja tidak ditelan: controller sudah
+      // membersihkan cookie, tetapi client perlu tahu revoke gagal.
       await this.prisma.refreshToken.updateMany({
-        where: { token, userId },
-        data: { isRevoked: true }
-      }).catch((err) => {
-        console.warn(`[Auth] Gagal revoke refresh token saat logout:`, err.message);
+        where,
+        data: { isRevoked: true, revokedAt: new Date() }
       });
     }
-    return { success: true, message: "Berhasil keluar dan sesi dicabut." };
+
+    if (tokenHash) {
+      await this._revokeRefreshTokenHash(tokenHash, effectiveUserId);
+    }
+
+    if (effectiveUserId) {
+      await invalidateCache(`user:profile:${effectiveUserId}`).catch(() => {});
+    }
+
+    return { success: true, message: "Berhasil keluar dan sesi dicabut.", userId: effectiveUserId };
   }
 
   // =============================================
@@ -533,9 +740,16 @@ class PrismaAuthRepository extends AuthRepository {
    * @param {object} [options]
    * @param {number} [options.expiresInSeconds=900] - Default 15 menit (900 detik)
    * @param {boolean} [options.isOtp=false] - Jika true, generate 6-digit numeric OTP
+   * @param {object} [tx] - Prisma transaction client; dipakai agar pembuatan
+   *   user dan token verifikasi atomik.
    * @returns {Promise<object>} Objek VerificationToken yang tersimpan
    */
-  async createVerificationToken(userId, type, { expiresInSeconds = 900, isOtp = false } = {}) {
+  async createVerificationToken(
+    userId,
+    type,
+    { expiresInSeconds = 900, isOtp = false } = {},
+    tx = null,
+  ) {
     if (!userId || !type) {
       throw CommonError.BadRequest("userId dan type wajib disediakan untuk membuat VerificationToken.");
     }
@@ -551,15 +765,15 @@ class PrismaAuthRepository extends AuthRepository {
     const hmacToken = hashVerificationToken(tokenString, type);
     const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
 
-    // Tandai token lama bertipe sama milik user ini yang belum terpakai sebagai kadaluwarsa/isUsed: true
-    // agar hanya token terbaru yang aktif. Dibungkus transaksi agar atomik dan anti-replay.
-    const verificationToken = await this.prisma.$transaction(async (tx) => {
-      await tx.verificationToken.updateMany({
+    const persist = async (client) => {
+      // Hanya token terbaru yang aktif. Ini juga mencegah token lama
+      // dipakai ulang setelah permintaan baru.
+      await client.verificationToken.updateMany({
         where: { userId, type, isUsed: false },
         data: { isUsed: true },
       });
 
-      return tx.verificationToken.create({
+      return client.verificationToken.create({
         data: {
           id: crypto.randomUUID(),
           userId,
@@ -569,7 +783,11 @@ class PrismaAuthRepository extends AuthRepository {
           isUsed: false,
         },
       });
-    });
+    };
+
+    const verificationToken = tx
+      ? await persist(tx)
+      : await this.prisma.$transaction(persist);
 
     return { ...verificationToken, token: tokenString }; // Kembalikan token mentah untuk dikirim ke user
   }
@@ -623,6 +841,52 @@ class PrismaAuthRepository extends AuthRepository {
     return { token: record, user: record.user };
   }
 
+  /**
+   * Mengirim ulang email verifikasi. Respons selalu generik agar tidak
+   * membocorkan status email. Token lama otomatis diinvalidasi oleh
+   * createVerificationToken.
+   */
+  async resendVerificationEmail(email) {
+    const genericMessage =
+      "Jika email tersebut terdaftar dan belum diverifikasi, tautan verifikasi baru telah dikirim.";
+    const normalizedEmail = normalizeEmail(email);
+
+    const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (
+      !user ||
+      user.deletedAt ||
+      user.isVerified ||
+      (user.userStatus && user.userStatus !== "ACTIVE" && user.userStatus !== "FREE")
+    ) {
+      return { message: genericMessage };
+    }
+
+    const dbToken = await this.createVerificationToken(
+      user.id,
+      "EMAIL_VERIFICATION",
+      { expiresInSeconds: 24 * 3600 },
+    );
+
+    const verifyBaseUrl = process.env.VERIFY_EMAIL_URL || "http://localhost:5173/verify-email";
+    const verifyUrl = `${verifyBaseUrl.replace(/#.*$/, "")}#token=${dbToken.token}`;
+
+    let emailSent = false;
+    if (this.emailService) {
+      const result = await this.emailService.sendVerificationEmail(
+        normalizedEmail,
+        verifyUrl,
+        user.name,
+      );
+      emailSent = Boolean(result);
+    }
+
+    if (!emailSent) {
+      console.warn("[AUTH] Gagal mengirim ulang email verifikasi.");
+    }
+
+    return { message: genericMessage };
+  }
+
   async forgotPassword(email) {
     const normalizedEmail = normalizeEmail(email);
     const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
@@ -635,7 +899,7 @@ class PrismaAuthRepository extends AuthRepository {
 
     // Kirim email reset password via EmailService
     const resetBaseUrl = process.env.RESET_PASSWORD_URL || "http://localhost:5173/reset-password";
-    const resetUrl = `${resetBaseUrl}?token=${dbToken.token}`;
+    const resetUrl = `${resetBaseUrl.replace(/#.*$/, "")}#token=${dbToken.token}`;
 
     let emailSent = false;
     if (this.emailService) {
@@ -652,14 +916,9 @@ class PrismaAuthRepository extends AuthRepository {
 
   async resetPassword(token, newPassword) {
     try {
-      let user;
-
-      // 1. Konsumsi token sebagai VerificationToken (HMAC Anti-Replay)
-      // Fallback JWT legacy telah dihapus untuk menghindari replay attack.
       const consumed = await this.verifyAndConsumeToken(token, "PASSWORD_RESET");
-      user = consumed.user;
+      const user = consumed.user;
 
-      // Cek apakah password baru sama dengan password lama
       if (user.password) {
         const isSamePassword = await bcrypt.compare(newPassword, user.password);
         if (isSamePassword) {
@@ -667,23 +926,27 @@ class PrismaAuthRepository extends AuthRepository {
         }
       }
 
-      const hashedPassword = await bcrypt.hash(newPassword, 10);
+      const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_COST);
 
-      await this.prisma.user.update({
-        where: { id: user.id },
-        data: { password: hashedPassword },
+      // Password dan pencabutan seluruh refresh token harus commit bersama.
+      // Access token lama hanya hidup maksimal 15 menit dan cache profil
+      // diinvalidasi agar perubahan status langsung terbaca.
+      await this.prisma.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: user.id },
+          data: { password: hashedPassword },
+        });
+        await this._revokeAllUserRefreshTokens(user.id, tx);
       });
 
-      // ✅ [REDIS] Cabut semua refresh token aktif (user harus login ulang dengan password baru)
       await this._revokeAllUserTokens(user.id);
+      await invalidateCache(`user:profile:${user.id}`).catch(() => {});
 
-      return { message: "Kata sandi Anda berhasil diperbarui. Silakan login kembali dengan kata sandi baru." };
+      return { message: "Kata sandi Anda berhasil diperbarui. Silakan login kembali dengan kata sandi baru.", userId: user.id };
     } catch (error) {
       if (error instanceof AuthError) throw error;
-      if (error.name === "TokenExpiredError") {
-        throw AuthError.ResetPasswordExpired("Link reset kata sandi telah kedaluwarsa. Silakan request kembali.");
-      }
-      throw AuthError.InvalidToken(error.message || "Link reset kata sandi tidak valid atau rusak.");
+      console.error("[AUTH] Reset password gagal:", error.name || "UnknownError");
+      throw AuthError.InvalidToken("Link reset kata sandi tidak valid atau sudah kedaluwarsa.");
     }
   }
 
@@ -705,13 +968,11 @@ class PrismaAuthRepository extends AuthRepository {
         data: { isVerified: true },
       });
 
-      return { message: "Email berhasil diverifikasi. Anda sekarang dapat login." };
+      return { message: "Email berhasil diverifikasi. Anda sekarang dapat login.", userId: user.id };
     } catch (error) {
       if (error instanceof AuthError) throw error;
-      if (error.name === "TokenExpiredError") {
-        throw AuthError.InvalidToken("Link verifikasi email telah kedaluwarsa. Silakan request kembali.");
-      }
-      throw AuthError.InvalidToken(error.message || "Link verifikasi email tidak valid atau rusak.");
+      console.error("[AUTH] Verifikasi email gagal:", error.name || "UnknownError");
+      throw AuthError.InvalidToken("Link verifikasi email tidak valid atau sudah kedaluwarsa.");
     }
   }
 
@@ -772,17 +1033,70 @@ class PrismaAuthRepository extends AuthRepository {
           );
         }
 
-        // Update data user: tautkan googleId jika belum ada, update lastLoginAt, avatarUrl jika kosong
+        // [K-03] Jangan pernah auto-link akun lokal yang belum terverifikasi.
+        // Penyerang bisa mendaftarkan email korban lebih dulu, lalu login
+        // Google korban akan mengaktifkan password milik penyerang.
+        //
+        // Password lokal yang sudah terlanjur dipasang dinonaktifkan agar
+        // tidak bisa dipakai setelah email diverifikasi. Akun tetap tidak
+        // di-link pada percobaan ini; pengguna harus memverifikasi email
+        // lalu login Google lagi.
+        if (!user.isVerified) {
+          if (user.password) {
+            await this.prisma.user.update({
+              where: { id: user.id },
+              data: { password: null },
+            });
+          }
+          await this._revokeAllUserRefreshTokens(user.id);
+          await this._revokeAllUserTokens(user.id);
+          await invalidateCache(`user:profile:${user.id}`).catch(() => {});
+          await this._logAuthEvent(
+            "LOGIN_GOOGLE",
+            user.id,
+            "Login Google ditolak: akun lokal belum terverifikasi; password lokal dinonaktifkan.",
+            fingerprint,
+          );
+          throw AuthError.EmailNotVerified(
+            "Akun dengan email ini belum diverifikasi. Verifikasi email terlebih dahulu sebelum menghubungkan akun Google.",
+          );
+        }
+
+        // [K-03] Linking ke akun lokal yang sudah terverifikasi hanya boleh
+        // terjadi setelah password lokal dihapus dan sesi lama dicabut.
+        // Dengan begitu password yang mungkin dipasang pihak lain tidak
+        // lagi berlaku setelah akun terhubung ke Google.
+        const linkedLocalAccount = !user.googleId;
+        const updateData = {
+          googleId,
+          authProvider: user.authProvider === "local" ? "google" : user.authProvider,
+          isVerified: true,
+          lastLoginAt: new Date(),
+          ...(picture && !user.profilePictureUrl ? { profilePictureUrl: picture } : {}),
+        };
+        if (linkedLocalAccount && user.password) {
+          updateData.password = null;
+        }
+
         user = await this.prisma.user.update({
           where: { id: user.id },
-          data: {
-            googleId,
-            authProvider: user.authProvider === "local" ? "google" : user.authProvider,
-            isVerified: true,
-            lastLoginAt: new Date(),
-            ...(picture && !user.profilePictureUrl ? { profilePictureUrl: picture } : {}),
-          },
+          data: updateData,
         });
+
+        if (linkedLocalAccount) {
+          await this._revokeAllUserRefreshTokens(user.id);
+          await this._revokeAllUserTokens(user.id);
+          await invalidateCache(`user:profile:${user.id}`).catch(() => {});
+        }
+
+        await this._logAuthEvent(
+          "LOGIN_GOOGLE",
+          user.id,
+          linkedLocalAccount
+            ? "Akun Google ditautkan; password lokal dihapus dan sesi lama dicabut."
+            : "Login Google berhasil.",
+          fingerprint,
+        );
       } else {
         // 3. User baru -> Auto-provisioning akun baru via Google SSO
         user = await this.prisma.user.create({
@@ -802,19 +1116,18 @@ class PrismaAuthRepository extends AuthRepository {
       }
 
       // 4. Terbitkan token sesi (Access Token & Refresh Token)
-      const accessToken = this._generateAccessToken(user);
-      const refreshToken = this._generateRefreshToken(user);
+      const sessionStartedAt = Math.floor(Date.now() / 1000);
+      const accessToken = this._generateAccessToken(user, sessionStartedAt, false);
+      const refreshToken = this._generateRefreshToken(user, sessionStartedAt, false);
 
       const persistDb = this.prisma.refreshToken.create({
         data: {
-          token: refreshToken,
+          token: hashRefreshToken(refreshToken),
           userId: user.id,
           ipAddress: fingerprint?.ip || null,
-          userAgent: fingerprint?.userAgent || null,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          userAgent: normalizeUserAgent(fingerprint?.userAgent) || null,
+          expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
         },
-      }).catch((err) => {
-        console.warn("[AUTH] Gagal persist refresh token ke Postgres:", err.message);
       });
 
       const persistRedis = this._saveRefreshTokenToRedis(refreshToken, user.id, fingerprint);
@@ -822,7 +1135,12 @@ class PrismaAuthRepository extends AuthRepository {
       await Promise.all([persistDb, persistRedis]);
 
       return {
-        session: { access_token: accessToken, refresh_token: refreshToken, expires_in: 900 },
+        session: {
+          access_token: accessToken,
+          refresh_token: refreshToken,
+          expires_in: 900,
+          ...this._buildSessionMetadata(sessionStartedAt, sessionStartedAt, false),
+        },
         user: {
           id: user.id,
           email: user.email,
@@ -841,10 +1159,6 @@ class PrismaAuthRepository extends AuthRepository {
       }
       throw CommonError.InternalServerError("Terjadi kesalahan pada server saat memproses autentikasi Google.");
     }
-  }
-
-  async handleOAuthCallback(googleProfile, fingerprint = {}) {
-    return this.handleGoogleAuth(googleProfile, fingerprint);
   }
 }
 

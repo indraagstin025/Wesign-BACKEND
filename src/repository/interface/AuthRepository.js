@@ -28,15 +28,19 @@ class AuthRepository {
     throw new Error("Metode resetPassword belum diimplementasikan.");
   }
 
-  async handleOAuthCallback(accessToken, refreshToken) {
-    throw new Error("Metode handleOAuthCallback belum diimplementasikan.");
+  async resendVerificationEmail(email) {
+    throw new Error("Metode resendVerificationEmail belum diimplementasikan.");
+  }
+
+  async verifyEmail(token) {
+    throw new Error("Metode verifyEmail belum diimplementasikan.");
   }
 
   async handleGoogleAuth(googleProfile, fingerprint = {}) {
     throw new Error("Metode handleGoogleAuth belum diimplementasikan.");
   }
 
-  async createVerificationToken(userId, type, options = {}) {
+  async createVerificationToken(userId, type, options = {}, tx = null) {
     throw new Error("Metode createVerificationToken belum diimplementasikan.");
   }
 

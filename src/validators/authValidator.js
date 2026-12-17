@@ -33,11 +33,31 @@ const forgotPasswordValidation = [
  * Validasi untuk reset password.
  */
 const resetPasswordValidation = [
-  body("token").notEmpty().withMessage("Token tidak boleh kosong"),
+  body("token")
+    .trim()
+    .matches(/^[a-f0-9]{64}$/i)
+    .withMessage("Token tidak valid"),
   body("newPassword").custom((value) => {
     validatePasswordStrength(value);
     return true;
   }),
+];
+
+/**
+ * Validasi untuk verifikasi email.
+ */
+const verifyEmailValidation = [
+  body("token")
+    .trim()
+    .matches(/^[a-f0-9]{64}$/i)
+    .withMessage("Token tidak valid"),
+];
+
+/**
+ * Validasi untuk pengiriman ulang email verifikasi.
+ */
+const resendVerificationValidation = [
+  body("email").trim().toLowerCase().isEmail().withMessage("Format email tidak valid"),
 ];
 
 export const authValidation = {
@@ -45,4 +65,6 @@ export const authValidation = {
   login: loginValidation,
   forgotPassword: forgotPasswordValidation,
   resetPassword: resetPasswordValidation,
+  verifyEmail: verifyEmailValidation,
+  resendVerification: resendVerificationValidation,
 };

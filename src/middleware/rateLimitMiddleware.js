@@ -170,3 +170,64 @@ export const verificationRateLimiter = rateLimit({
   handler: rateLimitHandler,
   store: new DynamicRedisStore({ prefix: "rl:verify:" }),
 });
+
+/**
+ * Rate limiter upload avatar. Hanya dijalankan bila request benar-benar
+ * membawa file, sehingga edit profil teks tidak ikut terkena batas upload.
+ * 5 upload per jam per user.
+ */
+export const avatarUploadRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  message: "Batas unggah foto profil tercapai (5 upload/jam). Silakan coba lagi nanti.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
+  handler: rateLimitHandler,
+  store: new DynamicRedisStore({ prefix: "rl:avatarupload:" }),
+});
+
+export const conditionalAvatarUploadRateLimiter = (req, res, next) => {
+  if (!req.file) return next();
+  return avatarUploadRateLimiter(req, res, next);
+};
+
+/**
+ * Rate limiter endpoint tour progress. Mencegah write amplification ke
+ * kolom JSON tourProgress. 30 request/menit per user.
+ */
+export const tourProgressRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  message: "Terlalu banyak pembaruan tour. Tunggu sebentar lalu coba lagi.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
+  handler: rateLimitHandler,
+  store: new DynamicRedisStore({ prefix: "rl:tourprogress:" }),
+});
+
+/**
+ * Rate limiter pembuatan laporan user: 5 per jam dan 20 per hari.
+ */
+export const userReportHourlyRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  message: "Batas pengiriman laporan tercapai (5 laporan/jam). Silakan coba lagi nanti.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
+  handler: rateLimitHandler,
+  store: new DynamicRedisStore({ prefix: "rl:reporthourly:" }),
+});
+
+export const userReportDailyRateLimiter = rateLimit({
+  windowMs: 24 * 60 * 60 * 1000,
+  max: 20,
+  message: "Batas pengiriman laporan harian tercapai (20 laporan/hari).",
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
+  handler: rateLimitHandler,
+  store: new DynamicRedisStore({ prefix: "rl:reportdaily:" }),
+});

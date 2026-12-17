@@ -53,7 +53,11 @@ function makeToken(userId) {
   return jwt.sign(
     { userId, email: "user@example.com", isSuperAdmin: false },
     process.env.ACCESS_TOKEN_SECRET,
-    { expiresIn: "15m" }
+    {
+      expiresIn: "15m",
+      issuer: process.env.JWT_ISSUER || "digisign-api",
+      audience: process.env.JWT_AUDIENCE || "digisign-client",
+    }
   );
 }
 

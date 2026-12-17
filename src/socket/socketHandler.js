@@ -1,10 +1,12 @@
-import prisma from '../config/prismaClient.js';
+import { getPrisma } from '../config/prismaClient.js';
 import jwt from 'jsonwebtoken';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { get, set } from '../lib/cache.js';
 import { parse as parseCookies } from 'cookie';
-import { ACCESS_COOKIE_NAME } from '../utils/authCookieHelper.js';
+import { ACCESS_COOKIE_NAME, SESSION_ABSOLUTE_TTL_SECONDS } from '../utils/authCookieHelper.js';
+import { jwtVerifyOptions } from '../config/authJwt.js';
+import { registerSocketServer } from './socketRegistry.js';
 
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
@@ -49,6 +51,8 @@ const formatAvatarUrl = (path) => {
 };
 
 export const initSocket = (io) => {
+    registerSocketServer(io);
+
     // 🔧 [DEBUG] Log untuk memastikan env variable REDIS_URL terbaca
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     console.log('🔧 [REDIS DEBUG] REDIS_URL exists:', !!REDIS_URL);
@@ -119,13 +123,16 @@ export const initSocket = (io) => {
 
             // Validasi JWT Token
             let user = null;
+            let sessionStartedAt = null;
 
             try {
                 // [CR-3] Pakai ACCESS_TOKEN_SECRET dari module-level constant
                 // (sudah divalidasi non-null saat module load).
-                const decoded = jwt.verify(accessToken, ACCESS_TOKEN_SECRET);
+                const decoded = jwt.verify(accessToken, ACCESS_TOKEN_SECRET, jwtVerifyOptions);
                 if (decoded?.userId) {
                     user = { id: decoded.userId };
+                    sessionStartedAt =
+                        Number(decoded.session_started_at) || Number(decoded.iat) || null;
                 }
             } catch (err) {
                 console.error("❌ [Socket Auth] JWT Verification failed:", err.message);
@@ -138,8 +145,22 @@ export const initSocket = (io) => {
 
             if (!user) return next(new Error("Authentication error: Invalid or expired token."));
 
+            // Sama seperti authMiddleware HTTP: handshake tidak boleh melewati
+            // batas absolut sesi walau access token masih valid 15 menit.
+            if (
+                sessionStartedAt &&
+                Math.floor(Date.now() / 1000) >=
+                    sessionStartedAt + SESSION_ABSOLUTE_TTL_SECONDS
+            ) {
+                socket.emit("session_expired", {
+                    message: "Sesi maksimum 10 jam telah berakhir. Silakan login kembali.",
+                    reason: "session-absolute-expired",
+                });
+                return next(new Error("Authentication error: Session expired."));
+            }
+
             // B. Ambil Data User dari DB Lokal (Prisma)
-            const localUser = await prisma.user.findUnique({
+            const localUser = await getPrisma().user.findUnique({
                 where: { id: user.id },
                 select: {
                     id: true,
@@ -147,10 +168,35 @@ export const initSocket = (io) => {
                     email: true,
                     isSuperAdmin: true,
                     profilePictureUrl: true, // Ambil path relatif dari DB
+                    userStatus: true,
+                    deletedAt: true,
                 },
             });
 
             if (!localUser) return next(new Error("Authentication error: User not found in local DB."));
+
+            // Status akun harus diperiksa saat handshake, bukan hanya saat
+            // refresh HTTP. Socket yang dibuka sebelum suspend tetap
+            // diputus oleh admin via room user:<id>.
+            if (localUser.deletedAt) {
+                socket.emit("session_expired", {
+                    message: "Akun ini telah dinonaktifkan. Silakan hubungi administrator.",
+                    reason: "account-deleted",
+                });
+                return next(new Error("Authentication error: Account disabled."));
+            }
+
+            if (
+                localUser.userStatus &&
+                localUser.userStatus !== "ACTIVE" &&
+                localUser.userStatus !== "FREE"
+            ) {
+                socket.emit("session_expired", {
+                    message: `Akun Anda telah ${localUser.userStatus === "SUSPENDED" ? "di-suspend" : "di-disable"}. Hubungi admin untuk informasi lebih lanjut.`,
+                    reason: "account-inactive",
+                });
+                return next(new Error("Authentication error: Account inactive."));
+            }
 
             // 🔥 [LANGKAH KUNCI] Mutasi path relatif menjadi Full URL Public
             // Menggunakan helper yang sudah terhubung dengan supabaseAdmin config
@@ -159,6 +205,7 @@ export const initSocket = (io) => {
             // Simpan user object ke socket session
             socket.user = localUser;
             socket.data.user = localUser;
+            socket.data.sessionStartedAt = sessionStartedAt;
 
             next();
 
@@ -170,7 +217,41 @@ export const initSocket = (io) => {
 
     // --- 3. EVENT HANDLERS ---
     io.on("connection", (socket) => {
-        // console.log(`🟢 User Connected: ${socket.user.name}`);
+        // Room per user dipakai admin/security untuk memutus semua koneksi
+        // user saat akun disuspend, dihapus, atau tokennya dicabut.
+        if (socket.user?.id) {
+            socket.join(`user:${socket.user.id}`);
+        }
+
+        // Putuskan socket yang sudah melewati batas absolut 10 jam. Tanpa
+        // timer ini, koneksi yang dibuka sebelum batas tetap hidup walau
+        // access token sudah tidak boleh dipakai HTTP.
+        const sessionStartedAt = Number(socket.data.sessionStartedAt);
+        if (sessionStartedAt) {
+            const remainingMs =
+                sessionStartedAt * 1000 +
+                SESSION_ABSOLUTE_TTL_SECONDS * 1000 -
+                Date.now();
+
+            if (remainingMs <= 0) {
+                socket.emit("session_expired", {
+                    message: "Sesi maksimum 10 jam telah berakhir. Silakan login kembali.",
+                    reason: "session-absolute-expired",
+                });
+                socket.disconnect(true);
+                return;
+            }
+
+            const expiryTimer = setTimeout(() => {
+                socket.emit("session_expired", {
+                    message: "Sesi maksimum 10 jam telah berakhir. Silakan login kembali.",
+                    reason: "session-absolute-expired",
+                });
+                socket.disconnect(true);
+            }, remainingMs);
+
+            socket.once("disconnect", () => clearTimeout(expiryTimer));
+        }
 
         // A. EVENT JOIN ROOM
         socket.on("join_room", async (documentId) => {
@@ -314,7 +395,7 @@ export const initSocket = (io) => {
         socket.on("join_group_room", async (groupId) => {
             try {
                 const gId = parseInt(groupId);
-                const isMember = await prisma.groupMember.findFirst({
+                const isMember = await getPrisma().groupMember.findFirst({
                     where: { groupId: gId, userId: socket.user.id }
                 });
                 if (isMember) {

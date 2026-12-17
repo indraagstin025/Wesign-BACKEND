@@ -6,6 +6,32 @@
 
 export const ACCESS_COOKIE_NAME = "wesign_access";
 export const REFRESH_COOKIE_NAME = "wesign_refresh";
+export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
+export const SESSION_ABSOLUTE_TTL_SECONDS = 10 * 60 * 60;
+export const SESSION_IDLE_TTL_SECONDS = 60 * 60;
+
+/**
+ * SameSite default:
+ * - production: "none" + Secure, karena frontend (Vercel) dan backend (Railway)
+ *   berada pada registrable domain berbeda.
+ * - development: "lax", cukup untuk localhost:5173 -> localhost:3000.
+ * Dapat dioverride lewat COOKIE_SAME_SITE.
+ */
+const getSameSite = () => {
+  const configured = String(process.env.COOKIE_SAME_SITE || "").toLowerCase();
+  if (["lax", "strict", "none"].includes(configured)) return configured;
+  return process.env.NODE_ENV === "production" ? "none" : "lax";
+};
+
+if (process.env.NODE_ENV === "production" && process.env.COOKIE_SECURE === "false") {
+  throw new Error("COOKIE_SECURE=false tidak diizinkan di production environment.");
+}
+
+const getSecureCookie = (sameSite) => {
+  if (process.env.COOKIE_SECURE === "true") return true;
+  if (process.env.COOKIE_SECURE === "false") return false;
+  return process.env.NODE_ENV === "production" || sameSite === "none";
+};
 
 /**
  * Mendapatkan opsi dasar cookie sesi.
@@ -14,18 +40,22 @@ export const REFRESH_COOKIE_NAME = "wesign_refresh";
  *
  * @returns {import("express").CookieOptions}
  */
-export const getBaseCookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax",
-  path: "/",
-});
+export const getBaseCookieOptions = () => {
+  const sameSite = getSameSite();
+  return {
+    httpOnly: true,
+    secure: getSecureCookie(sameSite),
+    sameSite,
+    path: "/",
+  };
+};
 
 /**
- * Memasang cookie sesi access token (15m) dan refresh token (7d) ke HTTP response.
+ * Memasang cookie sesi access token (15m) dan refresh token
+ * (session cookie, atau persisten maksimal 10 jam bila rememberMe).
  *
  * @param {import("express").Response} res
- * @param {{ access_token?: string, refresh_token?: string }} session
+ * @param {{ access_token?: string, refresh_token?: string, remember_me?: boolean }} session
  */
 export const setSessionCookies = (res, session) => {
   if (!res || !session) return;
@@ -34,14 +64,16 @@ export const setSessionCookies = (res, session) => {
   if (session.access_token) {
     res.cookie(ACCESS_COOKIE_NAME, session.access_token, {
       ...baseOptions,
-      maxAge: 15 * 60 * 1000, // 15 menit
+      maxAge: ACCESS_TOKEN_TTL_SECONDS * 1000,
     });
   }
 
   if (session.refresh_token) {
     res.cookie(REFRESH_COOKIE_NAME, session.refresh_token, {
       ...baseOptions,
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 hari
+      // "Ingat perangkat ini" memperpanjang cookie sampai batas absolut sesi.
+      // Tanpa rememberMe, cookie menjadi session cookie (hilang saat browser ditutup).
+      ...(session.remember_me ? { maxAge: SESSION_ABSOLUTE_TTL_SECONDS * 1000 } : {}),
     });
   }
 };

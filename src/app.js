@@ -16,10 +16,12 @@ import swaggerJsdoc from "swagger-jsdoc";
 import { getPrisma, setPrisma } from "./config/prismaClient.js";
 import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
 import { initCache } from "./lib/cache.js";
+import { allowedOrigins, isAllowedOrigin } from "./config/corsOrigins.js";
 import logger from "./utils/logger.js";
 import requestIdMiddleware from "./middleware/requestIdMiddleware.js";
 import { securityMiddleware, requestFingerprint } from "./middleware/securityMiddleware.js";
 import { csrfValidation } from "./middleware/csrfMiddleware.js";
+import { noStore } from "./middleware/noStoreMiddleware.js";
 import { trafficLogger } from "./middleware/trafficLogger.js";
 import errorHandler from "./middleware/errorHandler.js";
 import CommonError from "./errors/CommonError.js";
@@ -45,26 +47,12 @@ import { createSigningJobRoutes } from "./routes/signingJobRoutes.js";
 // Inisialisasi cache di top-level
 await initCache();
 
-export const allowedOrigins = [
-  "https://www.moodvis.my.id",
-  "https://moodvis.my.id",
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://localhost:4173",
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-  "https://we-sign-frontend-version2.vercel.app",
-];
-
-const envFrontendUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL)?.replace(/\/$/, "");
-if (envFrontendUrl && !allowedOrigins.includes(envFrontendUrl)) {
-  allowedOrigins.push(envFrontendUrl);
-}
+export { allowedOrigins };
 
 export const corsOptions = {
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin)) {
+    if (isAllowedOrigin(origin)) {
       callback(null, true);
     } else {
       console.warn(`[CORS Blocked] Origin: ${origin} not in allowed list.`);
@@ -101,8 +89,13 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   app.disable("x-powered-by");
 
   // 1. Prisma setup
-  const effectivePrisma = prisma || applySoftDeleteExtension(getPrisma());
-  setPrisma(effectivePrisma);
+  // Singleton dari getPrisma() sudah memakai extension soft delete. Jangan
+  // memanggil setPrisma() tanpa syarat: setter ini sengaja dilarang di
+  // production dan sebelumnya membuat production gagal boot.
+  const effectivePrisma = prisma ? applySoftDeleteExtension(prisma) : getPrisma();
+  if (prisma) {
+    setPrisma(effectivePrisma);
+  }
 
   // 2. Dependency Injection Container
   const container = createContainer(effectivePrisma, io);
@@ -123,7 +116,15 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   } = container.controllers;
 
   // 3. Middlewares Dasar
-  app.set("trust proxy", 1);
+  // Jangan percaya header X-Forwarded-* kecuali deployment memang berada di
+  // belakang reverse proxy yang jumlah hop-nya diketahui. Default 0 membuat
+  // req.ip memakai alamat peer TCP sehingga header klien tidak bisa dipakai
+  // untuk memalsukan rate-limit key.
+  const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS);
+  app.set(
+    "trust proxy",
+    Number.isInteger(trustProxyHops) && trustProxyHops >= 0 ? trustProxyHops : 0,
+  );
   app.use(requestIdMiddleware);
   app.use(securityMiddleware);
   app.use(requestFingerprint);
@@ -135,7 +136,7 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
       if (requestPrivateNetwork === "true") {
         res.setHeader("Access-Control-Allow-Private-Network", "true");
         const origin = req.headers.origin;
-        if (origin && allowedOrigins.includes(origin)) {
+        if (origin && isAllowedOrigin(origin)) {
           res.setHeader("Access-Control-Allow-Origin", origin);
           res.setHeader("Access-Control-Allow-Credentials", "true");
           res.setHeader(
@@ -158,7 +159,6 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
 
   app.use(cookieParser());
   app.use(express.json({ limit: "10mb" }));
-  app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
   // JSON Parse Error Handler
   app.use((err, req, res, next) => {
@@ -175,23 +175,30 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   app.use(csrfValidation);
 
   // 4. Swagger API Documentation
-  const specs = swaggerJsdoc(swaggerConfig);
-  app.use(
-    "/api-docs",
-    swaggerUi.serve,
-    swaggerUi.setup(specs, {
-      swaggerOptions: {
-        persistAuthorization: true,
-        displayOperationId: true,
-      },
-      customCss: `.swagger-ui .topbar { display: none }
-                .swagger-ui .model-box { box-shadow: 0 0 20px rgba(0, 0, 0, 0.3); }`,
-      customSiteTitle: "DigiSign API Documentation",
-    }),
-  );
+  // Dokumentasi hanya tersedia di non-production atau bila ENABLE_SWAGGER
+  // secara eksplisit diaktifkan. Endpoint ini tidak boleh menjadi permukaan
+  // publik di production.
+  const swaggerEnabled =
+    process.env.NODE_ENV !== "production" || process.env.ENABLE_SWAGGER === "true";
+  if (swaggerEnabled) {
+    const specs = swaggerJsdoc(swaggerConfig);
+    app.use(
+      "/api-docs",
+      swaggerUi.serve,
+      swaggerUi.setup(specs, {
+        swaggerOptions: {
+          persistAuthorization: true,
+          displayOperationId: true,
+        },
+        customCss: `.swagger-ui .topbar { display: none }
+                  .swagger-ui .model-box { box-shadow: 0 0 20px rgba(0, 0, 0, 0.3); }`,
+        customSiteTitle: "DigiSign API Documentation",
+      }),
+    );
+  }
 
   // 5. Mounting Routes
-  app.use("/api/auth", createAuthRoutes(authController));
+  app.use("/api/auth", noStore, createAuthRoutes(authController));
   app.use("/api/users", createUserRoutes(userController, adminController));
   app.use("/api/admin", createAdminRoutes(adminController));
   app.use("/api/documents", createDocumentRoutes(documentController));

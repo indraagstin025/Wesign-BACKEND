@@ -3,7 +3,12 @@ import { getPrisma } from "../config/prismaClient.js";
 import AuthError from "../errors/AuthError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { cacheAside } from "../lib/cache.js";
-import { ACCESS_COOKIE_NAME } from "../utils/authCookieHelper.js";
+import {
+  ACCESS_COOKIE_NAME,
+  SESSION_ABSOLUTE_TTL_SECONDS,
+  SESSION_IDLE_TTL_SECONDS,
+} from "../utils/authCookieHelper.js";
+import { jwtVerifyOptions } from "../config/authJwt.js";
 
 const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
 
@@ -24,10 +29,11 @@ if (!ACCESS_TOKEN_SECRET) {
  * profile endpoint). authMiddleware hanya baca id/email/name/isSuperAdmin/
  * userStatus; sisanya di-cache untuk dipakai userService tanpa DB query ulang.
  *
- * TTL: 300 detik (5 menit). Trade-off: status change (suspend/disable)
- * tidak immediately effective â€” max 5 menit lag.
+ * TTL: 60 detik (dapat dioverride AUTH_CACHE_TTL_SECONDS). Perubahan
+ * status admin juga menginvalidasi key ini; TTL pendek membatasi lag bila
+ * ada jalur perubahan status lain.
  */
-const AUTH_CACHE_TTL_SECONDS = 5 * 60;
+const AUTH_CACHE_TTL_SECONDS = Number(process.env.AUTH_CACHE_TTL_SECONDS) || 60;
 const profileCacheKey = (userId) => `user:profile:${userId}`;
 
 /**
@@ -68,9 +74,34 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
 
   try {
     // 3. Verifikasi JWT
-    const decoded = jwt.verify(token, ACCESS_TOKEN_SECRET);
+    const decoded = jwt.verify(token, ACCESS_TOKEN_SECRET, jwtVerifyOptions);
 
-    // 4. Cari user di Database (dengan cache 5 menit â€” [BE-15]).
+    // 3b. Batas absolut 10 jam juga ditegakkan di access token. Refresh
+    // sudah menolak setelah 10 jam, tetapi access token yang diterbitkan
+    // sesaat sebelum batas masih bisa hidup sampai 15 menit melewatinya.
+    const sessionStartedAt =
+      Number(decoded.session_started_at) || Number(decoded.iat);
+    const now = Math.floor(Date.now() / 1000);
+    if (sessionStartedAt && now >= sessionStartedAt + SESSION_ABSOLUTE_TTL_SECONDS) {
+      throw AuthError.SessionExpired(
+        "Sesi maksimum 10 jam telah berakhir. Silakan login kembali.",
+      );
+    }
+
+    const tokenIssuedAt = Number(decoded.iat) || now;
+    if (tokenIssuedAt && now >= tokenIssuedAt + SESSION_IDLE_TTL_SECONDS) {
+      throw AuthError.SessionExpired(
+        "Sesi berakhir karena tidak ada aktivitas selama 1 jam. Silakan login kembali.",
+      );
+    }
+
+    req.auth = {
+      sessionStartedAt,
+      tokenIssuedAt,
+      rememberMe: decoded.remember_me === true,
+    };
+
+    // 4. Cari user di Database (dengan cache 60 detik - [BE-15]).
     //    [PERF] Pakai key `user:profile:{userId}` yang sama dengan
     //    userService.getMyProfile. Satu cache entry = satu Redis GET.
     const user = await cacheAside(
@@ -84,10 +115,12 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
             name: true,
             phoneNumber: true,
             title: true,
+            company: true,
             address: true,
             profilePictureUrl: true,
             isSuperAdmin: true,
             userStatus: true,
+            tourProgress: true,
             deletedAt: true,
             createdAt: true,
             updatedAt: true,
@@ -133,7 +166,7 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
     }
 
     // [FIX SECURITY-L3] Log nama error saja (mis. `TokenExpiredError`,
-    // `JsonWebTokenError`) â€” bukan `error.message` yang bisa berisi detail
+    // `JsonWebTokenError`) - bukan `error.message` yang bisa berisi detail
     // implementasi (`"jwt malformed"`, `"invalid signature"`, dll). Detail
     // tersebut bermanfaat untuk debug tapi memberi profile sistem ke pihak
     // yang membaca log aggregator. Nama error cukup untuk diagnostik umum.

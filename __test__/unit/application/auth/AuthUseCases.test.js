@@ -29,6 +29,10 @@ describe("AuthUseCases & Commands (AAA Pattern)", () => {
         refreshToken: "new-refresh-token",
       }),
       revokeRefreshToken: jest.fn().mockResolvedValue(true),
+      logoutUser: jest.fn().mockResolvedValue({
+        success: true,
+        message: "Berhasil keluar dan sesi dicabut.",
+      }),
       forgotPassword: jest.fn().mockResolvedValue({ message: "Email reset terkirim" }),
       resetPassword: jest.fn().mockResolvedValue({ message: "Password berhasil diubah" }),
       verifyEmail: jest.fn().mockResolvedValue({ message: "Email berhasil diverifikasi" }),
@@ -119,6 +123,19 @@ describe("AuthUseCases & Commands (AAA Pattern)", () => {
       );
     });
 
+    it("berhasil melakukan logout dan mencabut refresh token", async () => {
+      // Arrange
+      const userId = "user-01";
+      const refreshToken = "refresh-token-xyz";
+
+      // Act
+      const result = await authUseCases.logoutUser(userId, refreshToken);
+
+      // Assert
+      expect(result.success).toBe(true);
+      expect(mockAuthRepo.logoutUser).toHaveBeenCalledWith(userId, refreshToken);
+    });
+
     it("berhasil memverifikasi email dengan token yang valid", async () => {
       // Arrange
       const token = "raw-verification-token-6digit";
@@ -200,6 +217,18 @@ describe("AuthUseCases & Commands (AAA Pattern)", () => {
       ).rejects.toThrow("Gagal memperoleh access token dari Google OAuth.");
 
       expect(mockGoogleOAuthService.getUserInfo).not.toHaveBeenCalled();
+    });
+
+    it("meneruskan kegagalan revoke logout agar client dapat memberi peringatan", async () => {
+      // Arrange: database gagal saat revoke
+      mockAuthRepo.logoutUser.mockRejectedValueOnce(
+        CommonError.InternalServerError("Database tidak tersedia")
+      );
+
+      // Act & Assert
+      await expect(
+        authUseCases.logoutUser("user-01", "refresh-token-xyz")
+      ).rejects.toThrow("Database tidak tersedia");
     });
   });
 });

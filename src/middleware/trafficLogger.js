@@ -20,7 +20,7 @@
  * (bukan critical audit log seperti `auditLog` yang tetap di-INSERT
  * langsung).
  */
-import prisma from "../config/prismaClient.js";
+import { getPrisma } from "../config/prismaClient.js";
 
 const FLUSH_INTERVAL_MS = 1000; // flush tiap 1 detik
 const MAX_BATCH_SIZE = 100;     // flush langsung kalau batch penuh
@@ -46,14 +46,14 @@ async function flushBuffer() {
         const userIds = [...new Set(batch.map(l => l.userId).filter(Boolean))];
         let validIds = new Set();
         if (userIds.length > 0) {
-            const existing = await prisma.user.findMany({
+            const existing = await getPrisma().user.findMany({
                 where: { id: { in: userIds } },
                 select: { id: true },
             });
             validIds = new Set(existing.map(u => u.id));
         }
 
-        await prisma.apiRequestLog.createMany({
+        await getPrisma().apiRequestLog.createMany({
             data: batch.map(log => ({
                 ...log,
                 userId: log.userId && validIds.has(log.userId) ? log.userId : null,

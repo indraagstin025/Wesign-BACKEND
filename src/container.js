@@ -83,7 +83,9 @@ export const createContainer = (prisma, io = null) => {
   const googleOAuthService = new GoogleOAuthService();
 
   // 2. Repositories
-  const authRepository = new PrismaAuthRepository(prisma, { emailService });
+  const auditRepository = new PrismaAuditLogRepository(prisma);
+  const auditService = new AuditService(auditRepository);
+  const authRepository = new PrismaAuthRepository(prisma, { emailService, auditService });
   const adminRepository = new PrismaAdminRepository(prisma);
   const userRepository = new PrismaUserRepository(prisma);
   const documentRepository = new PrismaDocumentRepository(prisma);
@@ -98,12 +100,10 @@ export const createContainer = (prisma, io = null) => {
   const packageRepository = new PrismaPackageRepository(prisma);
   const dashboardRepository = new PrismaDashboardRepository(prisma);
   const historyRepository = new PrismaHistoryRepository(prisma);
-  const auditRepository = new PrismaAuditLogRepository(prisma);
   const groupSignatureRepository = new PrismaGroupSignatureRepository(prisma);
   const signingJobRepository = new PrismaSigningJobRepository(prisma);
 
   // 3. Technical Infrastructure Services
-  const auditService = new AuditService(auditRepository);
   const notificationService = new WhatsAppNotificationService(userRepository);
   const pdfService = new PDFService(versionRepository, signatureRepository, fileStorage);
 
@@ -114,8 +114,8 @@ export const createContainer = (prisma, io = null) => {
   });
 
   const authUseCases = new AuthUseCases(authRepository, googleOAuthService);
-  const userUseCases = new UserUseCases(userRepository, avatarStorage);
-  const adminUseCases = new AdminUseCases(adminRepository, auditService, fileStorage);
+  const userUseCases = new UserUseCases(userRepository, avatarStorage, auditService);
+  const adminUseCases = new AdminUseCases(adminRepository, auditService, fileStorage, avatarStorage);
   const dashboardUseCases = new DashboardUseCases(dashboardRepository, groupDocumentSignerRepository);
   const historyUseCases = new HistoryUseCases(historyRepository);
   const signatureAssetUseCases = new SignatureAssetUseCases(signatureAssetRepository, fileStorage);
@@ -198,7 +198,7 @@ export const createContainer = (prisma, io = null) => {
   });
 
   // 5. Controllers
-  const authController = createAuthController(authUseCases);
+  const authController = createAuthController(authUseCases, auditService);
   const userController = createUserController(userUseCases);
   const adminController = createAdminController(adminUseCases);
   const documentController = createDocumentController(documentUseCases);

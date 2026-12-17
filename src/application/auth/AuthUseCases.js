@@ -7,6 +7,7 @@ import ForgotPassword from "./commands/ForgotPassword.js";
 import ResetPassword from "./commands/ResetPassword.js";
 import HandleGoogleCallback from "./commands/HandleGoogleCallback.js";
 import VerifyEmail from "./commands/VerifyEmail.js";
+import ResendVerification from "./commands/ResendVerification.js";
 
 /**
  * UseCases untuk menangani logika bisnis autentikasi.
@@ -28,6 +29,7 @@ export class AuthUseCases {
     this.resetPasswordUseCase = new ResetPassword(authRepository);
     this.handleGoogleCallbackUseCase = new HandleGoogleCallback(authRepository, googleOAuthService);
     this.verifyEmailUseCase = new VerifyEmail(authRepository);
+    this.resendVerificationUseCase = new ResendVerification(authRepository);
   }
 
   getGoogleAuthUrl(state, options = {}) {
@@ -41,8 +43,11 @@ export class AuthUseCases {
     return this.registerUserUseCase.execute(email, password, additionalData);
   }
 
-  async loginUser(email, password, fingerprint) {
-    return this.loginUserUseCase.execute(email, password, fingerprint);
+  async loginUser(email, password, fingerprint, options) {
+    if (options === undefined) {
+      return this.loginUserUseCase.execute(email, password, fingerprint);
+    }
+    return this.loginUserUseCase.execute(email, password, fingerprint, options);
   }
 
   async refreshToken(token, fingerprint) {
@@ -67,6 +72,10 @@ export class AuthUseCases {
 
   async verifyEmail(token) {
     return this.verifyEmailUseCase.execute(token);
+  }
+
+  async resendVerificationEmail(email) {
+    return this.resendVerificationUseCase.execute(email);
   }
 }
 

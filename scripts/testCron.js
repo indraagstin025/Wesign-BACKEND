@@ -1,5 +1,7 @@
 import 'dotenv/config';
-import prisma from '../src/config/prismaClient.js';
+import { getPrisma } from '../src/config/prismaClient.js';
+
+const prisma = getPrisma();
 
 const restoreUser = async () => {
   const email = '714230051@std.ulbi.ac.id'; // Email dari log Anda tadi

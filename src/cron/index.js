@@ -4,6 +4,12 @@
  */
 import { cleanupDeletedRecords } from "./cleanupDeletedRecords.js";
 import { cleanupExpiredLocks } from "./cleanupExpiredLocks.js";
+import { cleanupExpiredAuthTokens } from "./cleanupExpiredAuthTokens.js";
+
+const unrefTimer = (timer) => {
+  timer.unref?.();
+  return timer;
+};
 
 /**
  * @param {object} deps - Dependencies yang di-inject dari app.js
@@ -20,14 +26,18 @@ export const initAllCronJobs = (deps = {}) => {
     const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
 
     // Jalankan pertama kali setelah 1 menit (beri waktu server startup)
-    setTimeout(() => {
-      cleanupDeletedRecords(prisma, fileStorage);
-    }, 60_000);
+    unrefTimer(setTimeout(() => {
+      cleanupDeletedRecords(prisma, fileStorage).catch((err) => {
+        console.error("[Cron] Cleanup deleted records gagal:", err.message);
+      });
+    }, 60_000));
 
     // Lalu jalankan setiap 24 jam
-    setInterval(() => {
-      cleanupDeletedRecords(prisma, fileStorage);
-    }, TWENTY_FOUR_HOURS);
+    unrefTimer(setInterval(() => {
+      cleanupDeletedRecords(prisma, fileStorage).catch((err) => {
+        console.error("[Cron] Cleanup deleted records gagal:", err.message);
+      });
+    }, TWENTY_FOUR_HOURS));
 
     console.log("  📋 [Cron] Cleanup deleted records: setiap 24 jam (retensi 30 hari)");
   }
@@ -42,15 +52,42 @@ export const initAllCronJobs = (deps = {}) => {
     const THIRTY_MINUTES = 30 * 60 * 1000;
 
     // Jalankan pertama kali setelah 2 menit.
-    setTimeout(() => {
-      cleanupExpiredLocks(prisma);
-    }, 2 * 60 * 1000);
+    unrefTimer(setTimeout(() => {
+      cleanupExpiredLocks(prisma).catch((err) => {
+        console.error("[Cron] Cleanup expired locks gagal:", err.message);
+      });
+    }, 2 * 60 * 1000));
 
-    setInterval(() => {
-      cleanupExpiredLocks(prisma);
-    }, THIRTY_MINUTES);
+    unrefTimer(setInterval(() => {
+      cleanupExpiredLocks(prisma).catch((err) => {
+        console.error("[Cron] Cleanup expired locks gagal:", err.message);
+      });
+    }, THIRTY_MINUTES));
 
     console.log("  🔓 [Cron] Cleanup expired locks: setiap 30 menit (skip-if-empty)");
+
+    // Token autentikasi kedaluwarsa tidak boleh menumpuk di database.
+    const SIX_HOURS = 6 * 60 * 60 * 1000;
+
+    unrefTimer(setTimeout(() => {
+      cleanupExpiredAuthTokens(prisma).then((result) => {
+        if (result.verificationTokens || result.refreshTokens) {
+          console.log(
+            `  🧹 [Cron] Hapus token auth: ${result.verificationTokens} verification, ${result.refreshTokens} refresh`,
+          );
+        }
+      }).catch((err) => {
+        console.error("[Cron] Cleanup token auth gagal:", err.message);
+      });
+    }, 5 * 60 * 1000));
+
+    unrefTimer(setInterval(() => {
+      cleanupExpiredAuthTokens(prisma).catch((err) => {
+        console.error("[Cron] Cleanup token auth gagal:", err.message);
+      });
+    }, SIX_HOURS));
+
+    console.log("  🧹 [Cron] Cleanup token auth: setiap 6 jam");
   }
 
   console.log("✅ [Cron] All cron jobs initialized.");
