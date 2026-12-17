@@ -24,17 +24,25 @@ import { getPrisma } from "../config/prismaClient.js";
 
 const FLUSH_INTERVAL_MS = 1000; // flush tiap 1 detik
 const MAX_BATCH_SIZE = 100;     // flush langsung kalau batch penuh
+const MAX_BUFFER_SIZE = 1000;   // batas maksimal buffer untuk cegah OOM saat DB lambat
+const MAX_ENDPOINT_LEN = 500;
+const MAX_USER_AGENT_LEN = 500;
 
 const buffer = [];
 let flushTimer = null;
+let activeFlushPromise = null;
+let lastDropWarnAt = 0;
 
-async function flushBuffer() {
-    flushTimer = null;
+/** Memangkas query string sensitif agar token/pencarian tidak masuk log analytics. */
+function sanitizeEndpointPath(rawUrl) {
+    return String(rawUrl || "").split("?")[0].slice(0, MAX_ENDPOINT_LEN) || "/";
+}
+
+async function runSingleFlush() {
     if (buffer.length === 0) return;
 
-    // Splice supaya log baru yang masuk saat flush in-flight tidak ikut
-    // di-flush ulang. Worst case: log baru akan ikut batch berikutnya.
-    const batch = buffer.splice(0, buffer.length);
+    // Splice maksimal MAX_BATCH_SIZE per flush agar bulk INSERT tetap ringan
+    const batch = buffer.splice(0, MAX_BATCH_SIZE);
 
     try {
         // Validate userId — user mungkin sudah dihapus di window antara
@@ -69,14 +77,37 @@ async function flushBuffer() {
     }
 }
 
+function flushBuffer() {
+    flushTimer = null;
+    if (activeFlushPromise) return activeFlushPromise;
+    if (buffer.length === 0) return Promise.resolve();
+
+    activeFlushPromise = (async () => {
+        try {
+            await runSingleFlush();
+        } finally {
+            activeFlushPromise = null;
+            if (buffer.length >= MAX_BATCH_SIZE) {
+                flushBuffer();
+            } else if (buffer.length > 0) {
+                scheduleFlush();
+            }
+        }
+    })();
+
+    return activeFlushPromise;
+}
+
 function scheduleFlush() {
     if (flushTimer) return;
     flushTimer = setTimeout(flushBuffer, FLUSH_INTERVAL_MS);
+    flushTimer.unref?.();
 }
 
 export const trafficLogger = (req, res, next) => {
     // Skip request ke file statis atau OPTIONS
-    if (req.method === "OPTIONS" || req.url.includes("/public") || req.url.includes("favicon")) {
+    const rawPath = req.url || "";
+    if (req.method === "OPTIONS" || rawPath.includes("/public") || rawPath.includes("favicon")) {
         return next();
     }
 
@@ -84,15 +115,24 @@ export const trafficLogger = (req, res, next) => {
 
     // Hook ke event 'finish' response (saat response dikirim ke user)
     res.on("finish", () => {
+        if (buffer.length >= MAX_BUFFER_SIZE) {
+            const now = Date.now();
+            if (now - lastDropWarnAt >= 10_000) {
+                lastDropWarnAt = now;
+                console.warn(`[TrafficLogger] Buffer penuh (${MAX_BUFFER_SIZE}), entri traffic baru di-drop.`);
+            }
+            return;
+        }
+
         const duration = Date.now() - start;
 
         const logEntry = {
             method: req.method,
-            endpoint: req.originalUrl || req.url,
+            endpoint: sanitizeEndpointPath(req.originalUrl || req.url),
             statusCode: res.statusCode,
             duration: duration,
-            ipAddress: req.headers["x-forwarded-for"] || req.socket.remoteAddress || "0.0.0.0",
-            userAgent: req.headers["user-agent"] || "Unknown",
+            ipAddress: req.ip || req.socket?.remoteAddress || "0.0.0.0",
+            userAgent: String(req.headers["user-agent"] || "Unknown").slice(0, MAX_USER_AGENT_LEN),
             userId: req.user ? req.user.id : null,
         };
 
@@ -116,7 +156,7 @@ export const trafficLogger = (req, res, next) => {
 };
 
 /**
- * [BE-14] Graceful shutdown — flush buffer sebelum process exit.
+ * [BE-14] Graceful shutdown — flush seluruh buffer sebelum process exit.
  * Panggil di app.js / server.js saat handle SIGTERM/SIGINT.
  */
 export async function flushTrafficLoggerOnShutdown() {
@@ -124,5 +164,20 @@ export async function flushTrafficLoggerOnShutdown() {
         clearTimeout(flushTimer);
         flushTimer = null;
     }
-    await flushBuffer();
+    if (activeFlushPromise) {
+        await activeFlushPromise;
+    }
+    while (buffer.length > 0) {
+        if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+        }
+        const before = buffer.length;
+        await flushBuffer();
+        if (buffer.length >= before) break;
+    }
+    if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+    }
 }

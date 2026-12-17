@@ -54,7 +54,7 @@ export default class GetDashboardSummary {
     const [incomingRequests, myDrafts, groupPending, pendingPackages] = await Promise.all([
       this.dashboardRepository.findPendingSignatures(userId, DASHBOARD_LIMIT),
       this.dashboardRepository.findActionRequiredDocuments(userId, DASHBOARD_LIMIT),
-      this.groupDocumentSignerRepository ? this.groupDocumentSignerRepository.findPendingByUser(userId) : Promise.resolve([]),
+      this.groupDocumentSignerRepository ? this.groupDocumentSignerRepository.findPendingByUser(userId, DASHBOARD_LIMIT) : Promise.resolve([]),
       this.dashboardRepository.findPendingPackageSignatures(userId, DASHBOARD_LIMIT),
     ]);
 

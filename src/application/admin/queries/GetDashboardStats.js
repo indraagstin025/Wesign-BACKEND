@@ -12,13 +12,19 @@ export default class GetDashboardStats {
       trafficMap[hourLabel] = 0;
     }
 
-    trafficLogs.forEach((log) => {
-      const date = new Date(log.createdAt);
+    trafficLogs.forEach((entry) => {
+      const rawDate = entry.bucket ?? entry.createdAt;
+      if (!rawDate) return;
+
+      const date = new Date(rawDate);
+      if (Number.isNaN(date.getTime())) return;
+
       const hour = date.getHours();
       const label = `${hour.toString().padStart(2, "0")}:00`;
+      const increment = entry.count !== undefined ? Number(entry.count) || 0 : 1;
 
       if (trafficMap[label] !== undefined) {
-        trafficMap[label]++;
+        trafficMap[label] += increment;
       }
     });
 

@@ -5,6 +5,7 @@
 import { cleanupDeletedRecords } from "./cleanupDeletedRecords.js";
 import { cleanupExpiredLocks } from "./cleanupExpiredLocks.js";
 import { cleanupExpiredAuthTokens } from "./cleanupExpiredAuthTokens.js";
+import { cleanupOldApiLogs } from "./cleanupOldApiLogs.js";
 
 const unrefTimer = (timer) => {
   timer.unref?.();
@@ -88,6 +89,21 @@ export const initAllCronJobs = (deps = {}) => {
     }, SIX_HOURS));
 
     console.log("  🧹 [Cron] Cleanup token auth: setiap 6 jam");
+
+    const TWENTY_FOUR_HOURS_LOGS = 24 * 60 * 60 * 1000;
+    unrefTimer(setTimeout(() => {
+      cleanupOldApiLogs(prisma).catch((err) => {
+        console.error("[Cron] Cleanup api_request_logs gagal:", err.message);
+      });
+    }, 3 * 60 * 1000));
+
+    unrefTimer(setInterval(() => {
+      cleanupOldApiLogs(prisma).catch((err) => {
+        console.error("[Cron] Cleanup api_request_logs gagal:", err.message);
+      });
+    }, TWENTY_FOUR_HOURS_LOGS));
+
+    console.log("  📊 [Cron] Cleanup api_request_logs: setiap 24 jam (retensi 30 hari)");
   }
 
   console.log("✅ [Cron] All cron jobs initialized.");

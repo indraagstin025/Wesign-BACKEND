@@ -16,6 +16,10 @@ class HistoryRepository {
     throw new Error("Metode findPackageSignatures belum diimplementasikan.");
   }
 
+  async findAllSigningHistoryPaginated(userId, options) {
+    throw new Error("Metode findAllSigningHistoryPaginated belum diimplementasikan.");
+  }
+
 }
 
 export default HistoryRepository;

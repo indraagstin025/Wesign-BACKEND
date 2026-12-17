@@ -2,6 +2,7 @@ import AdminRepository from "../interface/AdminRepository.js";
 import bcrypt from "bcrypt";
 import CommonError from "../../errors/CommonError.js";
 import { normalizeEmail } from "../../utils/emailHelper.js";
+import logger from "../../utils/logger.js";
 
 export class PrismaAdminRepository extends AdminRepository {
   constructor(prisma) {
@@ -300,21 +301,20 @@ export class PrismaAdminRepository extends AdminRepository {
   }
 
   async getTrafficStats() {
-    const twentyFourHoursAgo = new Date(new Date() - 24 * 60 * 60 * 1000);
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     try {
-      return await this.prisma.apiRequestLog.findMany({
-        where: {
-          createdAt: {
-            gte: twentyFourHoursAgo,
-          },
-        },
-        select: {
-          createdAt: true, // Kita hanya butuh waktu request-nya
-        },
-      });
+      return await this.prisma.$queryRaw`
+        SELECT
+          DATE_TRUNC('hour', "created_at") AS "bucket",
+          COUNT(*)::int AS "count"
+        FROM "public"."api_request_logs"
+        WHERE "created_at" >= ${twentyFourHoursAgo}
+        GROUP BY 1
+        ORDER BY 1 ASC
+      `;
     } catch (error) {
-      console.error("Gagal ambil traffic stats:", error);
+      logger.error("Gagal ambil traffic stats:", error);
       return []; // Return array kosong jika gagal, jangan throw error agar dashboard tetap jalan
     }
   }

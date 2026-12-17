@@ -97,12 +97,13 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
    * Mencari dokumen yang PERLU ditandatangani oleh User tertentu (Untuk Dashboard).
    * [GP-2] Optimized: hanya select field yang dibutuhkan untuk list view.
    */
-  async findPendingByUser(userId) {
+  async findPendingByUser(userId, limit = null) {
     try {
+      const safeLimit = limit ? Math.max(1, Number(limit)) : null;
       const result = await this.prisma.groupDocumentSigner.findMany({
         where: {
           userId,
-          status: SignerStatus.PENDING, 
+          status: SignerStatus.PENDING,
         },
         select: {
           id: true,
@@ -113,12 +114,15 @@ export class PrismaGroupDocumentSignerRepository extends GroupDocumentSignerRepo
               id: true,
               title: true,
               status: true,
+              groupId: true,
               createdAt: true,
+              updatedAt: true,
               group: { select: { id: true, name: true } },
             },
           },
         },
         orderBy: { createdAt: "desc" },
+        ...(safeLimit ? { take: safeLimit } : {}),
       });
       return result;
     } catch (err) {
