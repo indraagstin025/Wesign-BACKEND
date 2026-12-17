@@ -20,9 +20,19 @@ export class PrismaSignatureAssetRepository extends SignatureAssetRepository {
     }
   }
 
-  async createWithDefault(data, shouldBeDefault = false) {
+  async createWithDefault(data, shouldBeDefault = false, maxQuota = null) {
     try {
       return await this.prisma.$transaction(async (tx) => {
+        if (maxQuota && typeof tx.$queryRaw === "function") {
+          await tx.$queryRaw`SELECT id FROM "public"."users" WHERE id = ${data.userId}::uuid FOR UPDATE`;
+          const count = await tx.signatureAsset.count({
+            where: { userId: data.userId, type: data.type },
+          });
+          if (count >= maxQuota) {
+            throw CommonError.BadRequest(`Batas maksimal ${maxQuota} asset per tipe tercapai.`);
+          }
+        }
+
         if (shouldBeDefault) {
           await tx.signatureAsset.updateMany({
             where: { userId: data.userId, type: data.type, isDefault: true },
@@ -32,6 +42,7 @@ export class PrismaSignatureAssetRepository extends SignatureAssetRepository {
         return tx.signatureAsset.create({ data });
       });
     } catch (err) {
+      if (err instanceof CommonError) throw err;
       throw CommonError.DatabaseError(`Gagal membuat signature asset: ${err.message}`);
     }
   }

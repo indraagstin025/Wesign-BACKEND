@@ -2,7 +2,7 @@ export default class GetAllUsers {
   constructor(adminRepository) {
     this.adminRepository = adminRepository;
   }
-  async execute() {
-    return this.adminRepository.findAllUsers();
+  async execute(options = {}) {
+    return this.adminRepository.findAllUsers(options);
   }
 }

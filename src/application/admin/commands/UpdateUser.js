@@ -3,6 +3,7 @@ import { invalidateUserCache } from "../../users/UserCacheHelper.js";
 import { normalizeEmail } from "../../../utils/emailHelper.js";
 import { disconnectUserSockets } from "../../../socket/socketRegistry.js";
 import { AUDIT_TARGET_TYPE } from "../../../config/constants.js";
+import CommonError from "../../../errors/CommonError.js";
 
 const INACTIVE_STATUSES = new Set(["SUSPENDED", "INACTIVE", "DISABLED", "BANNED"]);
 
@@ -46,6 +47,24 @@ export default class UpdateUser {
     const previousUser = typeof this.adminRepository.findUserById === "function"
       ? await this.adminRepository.findUserById(userId)
       : null;
+
+    // Proteksi super admin aktif terakhir: jangan izinkan demosi/nonaktifkan
+    // jika tidak ada super admin aktif tersisa di sistem.
+    const willDemoteOrDisableSuperAdmin =
+      previousUser?.isSuperAdmin &&
+      (updatePayload.isSuperAdmin === false ||
+        (typeof updatePayload.userStatus === "string" && updatePayload.userStatus !== "ACTIVE"));
+    if (
+      willDemoteOrDisableSuperAdmin &&
+      typeof this.adminRepository.countActiveSuperAdmins === "function"
+    ) {
+      const remainingSuperAdmins = await this.adminRepository.countActiveSuperAdmins(userId);
+      if (remainingSuperAdmins === 0) {
+        throw CommonError.Conflict(
+          "Tidak dapat mencabut hak atau menonaktifkan super admin aktif terakhir."
+        );
+      }
+    }
 
     const updated = await this.adminRepository.updateUserById(userId, updatePayload);
 

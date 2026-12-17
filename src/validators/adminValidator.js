@@ -2,6 +2,15 @@ import { body, param, query } from 'express-validator';
 import { validatePasswordStrength } from '../utils/validationUtils.js';
 
 const ADMIN_USER_STATUSES = Object.freeze(["ACTIVE", "INACTIVE", "SUSPENDED"]);
+const ADMIN_DOC_STATUSES = Object.freeze([
+    "draft",
+    "pending",
+    "finalizing",
+    "completed",
+    "archived",
+    "rejected",
+    "expired",
+]);
 const REPORT_STATUSES = Object.freeze(["PENDING", "IN_PROGRESS", "RESOLVED", "REJECTED"]);
 const REPORT_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -166,6 +175,49 @@ const getAllReportsValidation = [
         .withMessage(`Status laporan harus salah satu dari: ${REPORT_STATUSES.join(', ')}.`),
 ];
 
+const paginationQueryValidation = [
+    query('page')
+        .optional()
+        .isInt({ min: 1 })
+        .withMessage('Page minimal 1.'),
+    query('limit')
+        .optional()
+        .isInt({ min: 1, max: 100 })
+        .withMessage('Limit harus antara 1 dan 100.'),
+    query('search')
+        .optional()
+        .isString()
+        .trim()
+        .isLength({ max: 100 })
+        .withMessage('Kata kunci pencarian maksimal 100 karakter.'),
+];
+
+const getAllDocumentsValidation = [
+    ...paginationQueryValidation,
+    query('status')
+        .optional()
+        .isIn(ADMIN_DOC_STATUSES)
+        .withMessage(`Status dokumen harus salah satu dari: ${ADMIN_DOC_STATUSES.join(', ')}.`),
+];
+
+const documentIdValidation = [
+    param('documentId')
+        .isUUID()
+        .withMessage('Format Document ID tidak valid.'),
+];
+
+const forceDeleteDocumentValidation = [
+    ...documentIdValidation,
+    body('reason')
+        .optional()
+        .isString()
+        .withMessage('Alasan penghapusan harus berupa teks.')
+        .trim()
+        .isLength({ max: 500 })
+        .withMessage('Alasan penghapusan maksimal 500 karakter.'),
+    rejectUnknownFields(['reason']),
+];
+
 export const adminValidation = {
     createUser: createUserValidation,
     deleteUser: deleteUserValidation,
@@ -173,4 +225,8 @@ export const adminValidation = {
     reportId: reportIdValidation,
     updateReportStatus: updateReportStatusValidation,
     getAllReports: getAllReportsValidation,
+    paginationQuery: paginationQueryValidation,
+    getAllDocuments: getAllDocumentsValidation,
+    documentId: documentIdValidation,
+    forceDeleteDocument: forceDeleteDocumentValidation,
 };

@@ -1,12 +1,22 @@
 import CommonError from '../../errors/CommonError.js';
 
-const RETRYABLE_ERROR_CODES = new Set([
+export const RETRYABLE_ERROR_CODES = new Set([
   'BACKBLAZE_TIMEOUT',
   'BACKBLAZE_DNS_ERROR',
   'DATABASE_TIMEOUT',
   'WORKER_TIMEOUT',
   'WORKER_CRASH',
 ]);
+
+export function sanitizeJobErrorMessage(rawMessage) {
+  if (!rawMessage) return null;
+  // Pangkas stack/path internal agar tidak terekspos pada endpoint polling job (`PA-02`).
+  return String(rawMessage)
+    .replace(/(?:\/[\w.-]+)+|(?:[A-Za-z]:\\[\w\\.-]+)/g, '[path]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+}
 
 export async function loadJobOrThrow(repo, jobId) {
   if (!jobId) throw CommonError.BadRequest('jobId wajib diisi.');
@@ -61,7 +71,7 @@ export function toPublicShape(job) {
     progress: job.progress ?? 0,
     result: job.status === 'completed' ? job.resultJson || null : null,
     errorCode,
-    errorMessage: job.errorMessage || null,
+    errorMessage: sanitizeJobErrorMessage(job.errorMessage),
     retryable,
     attemptCount: job.attemptCount ?? 0,
     createdAt: toIso(job.createdAt),

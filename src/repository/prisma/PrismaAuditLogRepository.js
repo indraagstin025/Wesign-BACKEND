@@ -37,7 +37,9 @@ export class PrismaAuditLogRepository extends AuditLogRepository {
    */
   async findAllLogs(page = 1, limit = 10, filters = {}) {
     try {
-      const skip = (page - 1) * limit;
+      const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+      const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 10));
+      const skip = (safePage - 1) * safeLimit;
       const where = {};
       if (filters.targetType) where.targetType = filters.targetType;
       if (filters.targetId) where.targetId = String(filters.targetId);
@@ -48,8 +50,8 @@ export class PrismaAuditLogRepository extends AuditLogRepository {
       const [data, total] = await this.prisma.$transaction([
         this.prisma.auditLog.findMany({
           where,
-          skip: skip,
-          take: limit,
+          skip,
+          take: safeLimit,
           orderBy: { createdAt: "desc" },
           include: {
             actor: { select: { id: true, name: true, email: true } },
@@ -62,9 +64,9 @@ export class PrismaAuditLogRepository extends AuditLogRepository {
         data,
         meta: {
           total,
-          page,
-          limit,
-          totalPages: Math.ceil(total / limit),
+          page: safePage,
+          limit: safeLimit,
+          totalPages: Math.ceil(total / safeLimit),
         },
       };
     } catch (error) {

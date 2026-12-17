@@ -12,7 +12,7 @@ export default (adminController) => {
   router.use(adminMiddleware);
 
   // --- User Management ---
-  router.get("/users", adminController.getAllUsers);
+  router.get("/users", ...adminValidation.paginationQuery, validate, adminController.getAllUsers);
 
   router.post("/users", ...adminValidation.createUser, validate, adminController.createUser);
 
@@ -27,16 +27,16 @@ export default (adminController) => {
 
   // --- [BARU] Audit Logs ---
   // Melihat riwayat aktivitas admin
-  router.get("/audit-logs", adminController.getAuditLogs);
+  router.get("/audit-logs", ...adminValidation.paginationQuery, validate, adminController.getAuditLogs);
 
-  router.get("/documents", adminController.getAllDocuments);
+  router.get("/documents", ...adminValidation.getAllDocuments, validate, adminController.getAllDocuments);
 
   // --- [BARU] Content Moderation ---
   // Menghapus dokumen secara paksa (Force Delete)
   router.delete(
     "/documents/:documentId",
-    // Anda bisa menambahkan validator khusus di sini nanti jika perlu
-    // misal: check('reason').notEmpty()
+    ...adminValidation.forceDeleteDocument,
+    validate,
     adminController.forceDeleteDocument
   );
 
@@ -55,9 +55,9 @@ export default (adminController) => {
   );
 
   // --- Trash Management (Soft Delete) ---
-  router.get("/trash", adminController.getTrash);
-  router.post("/trash/:documentId/restore", adminController.restoreDocument);
-  router.delete("/trash/:documentId/permanent", adminController.permanentDelete);
+  router.get("/trash", ...adminValidation.paginationQuery, validate, adminController.getTrash);
+  router.post("/trash/:documentId/restore", ...adminValidation.documentId, validate, adminController.restoreDocument);
+  router.delete("/trash/:documentId/permanent", ...adminValidation.documentId, validate, adminController.permanentDelete);
 
   return router;
 };

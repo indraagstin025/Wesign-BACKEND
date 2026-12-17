@@ -22,12 +22,27 @@ export function createSignatureAssetController(signatureAssetUseCases) {
         throw CommonError.BadRequest('Field "image" dan "type" wajib diisi.');
       }
 
+      let parsedMetadata = null;
+      if (metadata !== undefined && metadata !== null && metadata !== '') {
+        if (typeof metadata === 'string') {
+          try {
+            parsedMetadata = JSON.parse(metadata);
+          } catch {
+            throw CommonError.BadRequest('Format metadata JSON tidak valid.');
+          }
+        } else if (typeof metadata === 'object') {
+          parsedMetadata = metadata;
+        } else {
+          throw CommonError.BadRequest('Format metadata harus berupa objek JSON.');
+        }
+      }
+
       const asset = await signatureAssetUseCases.uploadAsset(userId, {
         image,
         type,
         label,
         isDefault,
-        metadata: metadata ? (typeof metadata === 'string' ? JSON.parse(metadata) : metadata) : null,
+        metadata: parsedMetadata,
       });
 
       return sendSuccess(res, 'Asset berhasil disimpan.', asset, 201);

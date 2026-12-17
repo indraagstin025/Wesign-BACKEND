@@ -77,27 +77,64 @@ export class PrismaAdminRepository extends AdminRepository {
     });
   }
 
-  async findAllUsers() {
-    return this.prisma.user.findMany({
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        profilePictureUrl: true,
+  async countActiveSuperAdmins(excludeUserId = null) {
+    return this.prisma.user.count({
+      where: {
         isSuperAdmin: true,
-        createdAt: true,
-      },
-      orderBy: {
-        createdAt: "desc",
+        deletedAt: null,
+        userStatus: "ACTIVE",
+        ...(excludeUserId ? { id: { not: excludeUserId } } : {}),
       },
     });
   }
 
+  async findAllUsers({ page = 1, limit = 50, search = null } = {}) {
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 50));
+    const skip = (safePage - 1) * safeLimit;
+
+    const where = search
+      ? {
+          OR: [
+            { name: { contains: search, mode: "insensitive" } },
+            { email: { contains: search, mode: "insensitive" } },
+          ],
+        }
+      : {};
+
+    const [data, total] = await Promise.all([
+      this.prisma.user.findMany({
+        where,
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          profilePictureUrl: true,
+          isSuperAdmin: true,
+          userStatus: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: safeLimit,
+      }),
+      typeof this.prisma.user.count === "function"
+        ? this.prisma.user.count({ where })
+        : Promise.resolve(0),
+    ]);
+
+    return {
+      data,
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+    };
+  }
+
   async createUser({ email, password, name, isSuperAdmin = false }) {
-    // Generate UUID manually since Prisma normally expects DB generated or we can let Prisma default it if schema has `id String @id @default(uuid())`
-    // However, Supabase UUID was provided auth.users.id. We can use a UUID generator.
-    // Let Prisma generate it by omitting `id`.
-    
     // Hash password
     let hashedPassword = null;
     if (password) {
@@ -111,6 +148,14 @@ export class PrismaAdminRepository extends AdminRepository {
           password: hashedPassword,
           name,
           isSuperAdmin,
+        },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          isSuperAdmin: true,
+          userStatus: true,
+          createdAt: true,
         },
       });
     } catch (dbError) {
@@ -133,21 +178,35 @@ export class PrismaAdminRepository extends AdminRepository {
     }
   }
 
-  async updateUserById(userId, dataToUpdate) {    const prismaUpdateData = { ...dataToUpdate };
-    
+  async updateUserById(userId, dataToUpdate) {
+    const prismaUpdateData = { ...dataToUpdate };
+
     if (Object.prototype.hasOwnProperty.call(prismaUpdateData, "email") && prismaUpdateData.email !== undefined) {
       prismaUpdateData.email = normalizeEmail(prismaUpdateData.email);
     }
 
     // Hash password if updating
     if (prismaUpdateData.password) {
-        prismaUpdateData.password = await bcrypt.hash(prismaUpdateData.password, 12);
+      prismaUpdateData.password = await bcrypt.hash(prismaUpdateData.password, 12);
     }
 
     try {
       return await this.prisma.user.update({
         where: { id: userId },
         data: prismaUpdateData,
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          phoneNumber: true,
+          title: true,
+          company: true,
+          address: true,
+          isSuperAdmin: true,
+          userStatus: true,
+          isVerified: true,
+          updatedAt: true,
+        },
       });
     } catch (dbError) {
       if (dbError.code === "P2025") {
@@ -493,9 +552,22 @@ export class PrismaAdminRepository extends AdminRepository {
    */
   async hardDeleteDocument(documentId) {
     try {
-      await this.prisma.$executeRaw`DELETE FROM "public"."documents" WHERE "id" = ${documentId}::uuid`;
-      return { success: true };
+      const versions = await this.prisma.$queryRaw`
+        SELECT "url", "storage_key" FROM "public"."document_versions"
+        WHERE "document_id" = ${documentId}::uuid
+      `;
+      const fileKeys = versions.map((v) => v.storage_key || v.url).filter(Boolean);
+
+      const deleted = await this.prisma.$executeRaw`
+        DELETE FROM "public"."documents" WHERE "id" = ${documentId}::uuid
+      `;
+      if (deleted === 0) {
+        throw CommonError.NotFound("Dokumen tidak ditemukan di trash.");
+      }
+
+      return { success: true, fileKeys };
     } catch (error) {
+      if (error instanceof CommonError) throw error;
       throw CommonError.DatabaseError(`Gagal hard delete dokumen: ${error.message}`);
     }
   }

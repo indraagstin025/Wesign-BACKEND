@@ -31,11 +31,11 @@ export class AdminUseCases {
     this.forceDeleteDocumentUseCase = new ForceDeleteDocument(adminRepository, auditService, fileStorage);
     this.updateReportStatusUseCase = new UpdateReportStatus(adminRepository, auditService);
     this.restoreDocumentUseCase = new RestoreDocument(adminRepository);
-    this.permanentDeleteDocumentUseCase = new PermanentDeleteDocument(adminRepository, auditService);
+    this.permanentDeleteDocumentUseCase = new PermanentDeleteDocument(adminRepository, auditService, fileStorage);
   }
 
-  async getAllUsers() {
-    return this.getAllUsersUseCase.execute();
+  async getAllUsers(options = {}) {
+    return this.getAllUsersUseCase.execute(options);
   }
 
   async createNewUser(userData, adminId, req) {
@@ -50,16 +50,16 @@ export class AdminUseCases {
     return this.deleteUserUseCase.execute(userId, adminId, req);
   }
 
-  async forceDeleteDocument(documentId, adminId, req) {
-    return this.forceDeleteDocumentUseCase.execute(documentId, adminId, req);
+  async forceDeleteDocument(adminId, documentId, reason, req) {
+    return this.forceDeleteDocumentUseCase.execute(adminId, documentId, reason, req);
   }
 
-  async restoreDocument(documentId) {
-    return this.restoreDocumentUseCase.execute(documentId);
+  async restoreDocument(documentId, adminId = null, req = null) {
+    return this.restoreDocumentUseCase.execute(documentId, adminId, req);
   }
 
-  async permanentDeleteDocument(documentId, adminId, req) {
-    return this.permanentDeleteDocumentUseCase.execute(documentId, adminId, req);
+  async permanentDeleteDocument(adminId, documentId, req) {
+    return this.permanentDeleteDocumentUseCase.execute(adminId, documentId, req);
   }
 
   async getDeletedDocuments(page, limit) {
@@ -70,8 +70,8 @@ export class AdminUseCases {
     return this.getDashboardStatsUseCase.execute();
   }
 
-  async getAllDocuments(page, limit, filterStatus) {
-    return this.getAllDocumentsUseCase.execute(page, limit, filterStatus);
+  async getAllDocuments(options = {}) {
+    return this.getAllDocumentsUseCase.execute(options);
   }
 
   async getAllAuditLogs(page, limit) {

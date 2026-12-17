@@ -2,10 +2,38 @@ import crypto from 'node:crypto';
 import CommonError from '../../errors/CommonError.js';
 import { invalidate } from '../../lib/cache.js';
 import { compressSignatureAsset } from '../../infrastructure/image/imageCompressor.js';
+import { checkMagicBytes } from '../../utils/fileSignature.js';
+import logger from '../../utils/logger.js';
 
 const VALID_SIGNATURE_ASSET_TYPES = Object.freeze(['signature', 'initial', 'stamp', 'text', 'date']);
 const MAX_ASSET_PER_TYPE = 10;
-const MAX_ASSET_INPUT_BYTES = 5 * 1024 * 1024; // 2MB
+const MAX_ASSET_INPUT_BYTES = 2 * 1024 * 1024; // 2MB
+
+const UNSAFE_SVG_PATTERNS = [
+  /<script\b/i,
+  /\bon[a-z]+\s*=/i,
+  /javascript\s*:/i,
+  /vbscript\s*:/i,
+  /data\s*:\s*text\/html/i,
+  /<foreignObject\b/i,
+  /<iframe\b/i,
+  /<embed\b/i,
+  /<object\b/i,
+  /<!ENTITY\b/i,
+  /(?:href|xlink:href)\s*=\s*["']\s*https?:/i,
+];
+
+function assertSafeSvgBuffer(buffer) {
+  const svgText = buffer.toString('utf8');
+  if (!/<svg\b/i.test(svgText)) {
+    throw CommonError.BadRequest('File SVG tidak valid (elemen <svg> tidak ditemukan).');
+  }
+  for (const pattern of UNSAFE_SVG_PATTERNS) {
+    if (pattern.test(svgText)) {
+      throw CommonError.BadRequest('Konten SVG mengandung elemen/skrip berbahaya dan ditolak.');
+    }
+  }
+}
 
 export class SignatureAssetCommandUseCases {
   constructor(signatureAssetRepository, fileStorage) {
@@ -39,22 +67,25 @@ export class SignatureAssetCommandUseCases {
       // Generate signed URL (long expiry: 7 days)
       const imageUrl = await this.fileStorage.getSignedUrl(storageKey, 7 * 24 * 60 * 60);
 
-      // Simpan ke DB. Default switching dibungkus transaction agar tidak ada
-      // state "semua default false" bila create gagal setelah unset.
-      const asset = await this.repo.createWithDefault({
-        userId,
-        type,
-        imageUrl,
-        storageKey,
-        label: label || null,
-        isDefault: shouldBeDefault,
-        metadata: metadata || undefined,
-      }, shouldBeDefault);
+      // Simpan ke DB dengan batas kuota atomik di dalam transaksi.
+      const asset = await this.repo.createWithDefault(
+        {
+          userId,
+          type,
+          imageUrl,
+          storageKey,
+          label: label || null,
+          isDefault: shouldBeDefault,
+          metadata: metadata || undefined,
+        },
+        shouldBeDefault,
+        MAX_ASSET_PER_TYPE
+      );
 
       return asset;
     } catch (err) {
       await this.fileStorage.deleteFile(storageKey).catch((cleanupErr) => {
-        console.warn(`[signatureAsset] Gagal cleanup orphan storage ${storageKey}: ${cleanupErr.message}`);
+        logger.warn(`[signatureAsset] Gagal cleanup orphan storage ${storageKey}: ${cleanupErr.message}`);
       });
       throw err;
     }
@@ -65,19 +96,18 @@ export class SignatureAssetCommandUseCases {
     if (!asset) throw CommonError.NotFound('Asset tidak ditemukan.');
     if (asset.userId !== userId) throw CommonError.Forbidden('Anda tidak memiliki akses ke asset ini.');
 
-    // Hapus dari storage
+    // Hapus baris DB terlebih dahulu agar tidak meninggalkan row DB yang menunjuk ke objek hilang.
+    await this.repo.delete(assetId);
+
+    // Best-effort cleanup storage + cache invalidation setelah DB berhasil terhapus.
     try {
       await this.fileStorage.deleteFile(asset.storageKey);
     } catch (err) {
-      console.warn(`[SignatureAssetService] Gagal hapus file dari storage: ${err.message}`);
+      logger.warn(`[SignatureAssetService] Gagal hapus file dari storage: ${err.message}`);
     }
 
-    // [H-7][Redis P1-2] Invalidate cache entry — file sudah hilang,
-    // jangan return URL stale.
     await invalidate(`signurl:asset:${asset.storageKey}`);
 
-    // Hapus dari DB
-    await this.repo.delete(assetId);
     return { message: 'Asset berhasil dihapus.' };
   }
 
@@ -122,37 +152,37 @@ export class SignatureAssetCommandUseCases {
     }
 
     const mimeSubtype = matches[1];
+    const base64Body = matches[2];
+    const estimatedBytes = Math.ceil((base64Body.length * 3) / 4);
+    if (estimatedBytes > MAX_ASSET_INPUT_BYTES + 16) {
+      throw CommonError.BadRequest('Ukuran gambar melebihi 2MB.');
+    }
+
     const ext = mimeSubtype === 'jpeg' ? 'jpg' : mimeSubtype.replace('+xml', '');
-    const originalBuffer = Buffer.from(matches[2], 'base64');
+    const originalBuffer = Buffer.from(base64Body, 'base64');
     return { ext, mimeSubtype, originalBuffer };
   }
 
   /**
    * @private
-   * Validasi ukuran lalu compress (kecuali SVG). Return buffer + mime final.
+   * Validasi ukuran, magic bytes, dan keamanan SVG sebelum compress.
    * @returns {Promise<{buffer: Buffer, uploadMime: string}>}
    */
   async _prepareSignatureAssetBuffer(originalBuffer, mimeSubtype, type, userId) {
-    // Validasi ukuran (max 2MB) — cek sebelum compress supaya user yang
-    // upload image gigantis (mis. screenshot 5MB) langsung di-tolak tanpa
-    // sia-sia waktu CPU compress.
+    if (!originalBuffer || originalBuffer.length === 0) {
+      throw CommonError.BadRequest('Gambar asset tidak boleh kosong.');
+    }
     if (originalBuffer.length > MAX_ASSET_INPUT_BYTES) {
       throw CommonError.BadRequest('Ukuran gambar melebihi 2MB.');
     }
 
-    // [PERF] Compress image sebelum upload ke Backblaze.
-    //
-    // SVG di-skip karena sharp tidak optimal untuk vector image — biarkan
-    // raw upload. Format raster (PNG/JPEG) di-pipeline melalui sharp:
-    //   - Trim transparent edges (signature canvas biasanya banyak whitespace)
-    //   - Resize max 800x400 (cukup untuk display PDF page)
-    //   - Re-encode PNG palette compression level 9
-    //
-    // Hasil: typical signature canvas ~30-100KB → 5-15KB (-70-90%).
-    // Audit trail PDF generation jadi lebih cepat (image lebih kecil =
-    // base64 lebih pendek = pdf-lib parse lebih cepat).
     if (mimeSubtype === 'svg+xml') {
+      assertSafeSvgBuffer(originalBuffer);
       return { buffer: originalBuffer, uploadMime: `image/${mimeSubtype}` };
+    }
+
+    if (!checkMagicBytes(originalBuffer, `image/${mimeSubtype}`)) {
+      throw CommonError.BadRequest('Isi file gambar tidak cocok dengan tipe MIME (PNG/JPEG invalid).');
     }
 
     const compressed = await compressSignatureAsset(originalBuffer, {
@@ -161,12 +191,11 @@ export class SignatureAssetCommandUseCases {
       maxHeight: 400,
     });
 
-    // Log saving untuk monitoring (opsional — bisa pakai logger.info nanti).
     const savedKB = (compressed.originalSize - compressed.compressedSize) / 1024;
     if (savedKB > 5) {
-      console.log(
+      logger.info(
         `[signatureAsset] Compressed ${type} for user ${userId}: ` +
-        `${(compressed.originalSize / 1024).toFixed(1)}KB → ${(compressed.compressedSize / 1024).toFixed(1)}KB ` +
+        `${(compressed.originalSize / 1024).toFixed(1)}KB -> ${(compressed.compressedSize / 1024).toFixed(1)}KB ` +
         `(saved ${savedKB.toFixed(1)}KB)`
       );
     }

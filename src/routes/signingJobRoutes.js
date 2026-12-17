@@ -4,6 +4,7 @@ import express from "express";
 import { param } from "express-validator";
 import authMiddleware from "../middleware/authMiddleware.js";
 import { validate } from "../middleware/validate.js";
+import { signingJobMutationRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 /**
  * @description Routes untuk lifecycle signing job (status, retry, cancel).
@@ -34,6 +35,7 @@ export const createSigningJobRoutes = (signingJobController) => {
   router.post(
     "/:jobId/retry",
     authMiddleware,
+    signingJobMutationRateLimiter,
     validateJobId,
     signingJobController.retry,
   );
@@ -41,6 +43,7 @@ export const createSigningJobRoutes = (signingJobController) => {
   router.post(
     "/:jobId/cancel",
     authMiddleware,
+    signingJobMutationRateLimiter,
     validateJobId,
     signingJobController.cancel,
   );

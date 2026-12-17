@@ -4,7 +4,11 @@
  * Otomatis di-generate untuk sinkronisasi dengan implementasi Prisma.
  */
 class AdminRepository {
-  async findAllUsers() {
+  async countActiveSuperAdmins(excludeUserId = null) {
+    throw new Error("Metode countActiveSuperAdmins belum diimplementasikan.");
+  }
+
+  async findAllUsers(options = {}) {
     throw new Error("Metode findAllUsers belum diimplementasikan.");
   }
 

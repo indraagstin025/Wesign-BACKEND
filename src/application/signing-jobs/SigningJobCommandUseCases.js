@@ -1,7 +1,12 @@
 import CommonError from '../../errors/CommonError.js';
 import logger from '../../utils/logger.js';
 import { buildPayloadFingerprint } from '../../utils/idempotencyFingerprint.js';
-import { loadJobOrThrow, assertOwnerOrSuperAdmin, toPublicShape } from './SigningJobHelper.js';
+import {
+  RETRYABLE_ERROR_CODES,
+  loadJobOrThrow,
+  assertOwnerOrSuperAdmin,
+  toPublicShape,
+} from './SigningJobHelper.js';
 
 export class SigningJobCommandUseCases {
   constructor(signingJobRepository, groupMemberRepository) {
@@ -19,13 +24,19 @@ export class SigningJobCommandUseCases {
       );
     }
 
+    if (job.errorCode && !RETRYABLE_ERROR_CODES.has(job.errorCode)) {
+      throw CommonError.Conflict(
+        `Job gagal permanen dengan kode '${job.errorCode}' dan tidak dapat di-retry ulang.`
+      );
+    }
+
     const updated = await this.repo.manualRetry(jobId);
     if (!updated) {
       throw CommonError.Conflict("Job tidak lagi dalam status 'failed'.");
     }
     const fresh = await this.repo.findById(jobId);
     logger.info(
-      `[SigningJob] manual retry oleh user=${authContext.id} jobId=${jobId} type=${fresh?.type}`
+      `[SigningJob] manual retry oleh actor=${authContext.id} role=${authContext.role} jobId=${jobId} type=${fresh?.type} errorCode=${job.errorCode || 'none'}`
     );
     return toPublicShape(fresh);
   }

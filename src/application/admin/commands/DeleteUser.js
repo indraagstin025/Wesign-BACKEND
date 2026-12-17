@@ -1,8 +1,10 @@
 import { invalidateAuthUserCache } from "../../../middleware/authMiddleware.js";
 import { invalidateUserCache } from "../../users/UserCacheHelper.js";
 import AdminError from "../../../errors/AdminError.js";
+import CommonError from "../../../errors/CommonError.js";
 import { disconnectUserSockets } from "../../../socket/socketRegistry.js";
 import { AUDIT_TARGET_TYPE } from "../../../config/constants.js";
+import logger from "../../../utils/logger.js";
 
 export default class DeleteUser {
   constructor(adminRepository, auditService, avatarStorage = null) {
@@ -16,10 +18,23 @@ export default class DeleteUser {
       throw AdminError.SelfActionNotAllowed("Tidak dapat menghapus akun Anda sendiri.");
     }
 
+    if (
+      typeof this.adminRepository.findUserById === "function" &&
+      typeof this.adminRepository.countActiveSuperAdmins === "function"
+    ) {
+      const targetUser = await this.adminRepository.findUserById(targetUserId);
+      if (targetUser?.isSuperAdmin) {
+        const remainingSuperAdmins = await this.adminRepository.countActiveSuperAdmins(targetUserId);
+        if (remainingSuperAdmins === 0) {
+          throw CommonError.Conflict("Tidak dapat menghapus super admin aktif terakhir.");
+        }
+      }
+    }
+
     let avatarPaths = [];
     if (typeof this.adminRepository.findUserAvatarPaths === "function") {
       avatarPaths = await this.adminRepository.findUserAvatarPaths(targetUserId).catch((err) => {
-        console.warn(`[DeleteUser] Gagal membaca avatar user ${targetUserId}: ${err.message}`);
+        logger.warn(`[DeleteUser] Gagal membaca avatar user ${targetUserId}: ${err.message}`);
         return [];
       });
     }

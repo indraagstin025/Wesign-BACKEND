@@ -13,10 +13,20 @@ export const createAdminController = (adminService) => {
      * @access Admin only
      */
     getAllUsers: asyncHandler(async (req, res) => {
-      const users = await adminService.getAllUsers();
+      const page = Math.max(1, Number.parseInt(req.query?.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(req.query?.limit, 10) || 50));
+      const search = typeof req.query?.search === "string" ? req.query.search.trim() : null;
+
+      const result = await adminService.getAllUsers({ page, limit, search });
+      const users = Array.isArray(result) ? result : (result?.data || []);
+      const pagination = Array.isArray(result)
+        ? { total: users.length, page: 1, limit: users.length, totalPages: 1 }
+        : result?.meta;
+
       return sendSuccess(res, "Daftar user berhasil diambil.", {
         count: users.length,
-        users: users,
+        users,
+        pagination,
       });
     }),
 
@@ -77,8 +87,8 @@ export const createAdminController = (adminService) => {
      * @access Admin only
      */
     getAuditLogs: asyncHandler(async (req, res) => {
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 10;
+      const page = Math.max(1, Number.parseInt(req.query?.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(req.query?.limit, 10) || 10));
 
       const result = await adminService.getAllAuditLogs(page, limit);
 
@@ -94,8 +104,8 @@ export const createAdminController = (adminService) => {
      * @access Admin only
      */
     getAllDocuments: asyncHandler(async (req, res) => {
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 10;
+      const page = Math.max(1, Number.parseInt(req.query?.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(req.query?.limit, 10) || 10));
       // deepcode ignore TypeConfusion: safe string type validation applied
       const search = typeof req.query?.search === "string" ? req.query.search : null;
       // deepcode ignore TypeConfusion: safe string type validation applied
@@ -157,8 +167,8 @@ export const createAdminController = (adminService) => {
      * @access Admin only
      */
     getTrash: asyncHandler(async (req, res) => {
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 10;
+      const page = Math.max(1, Number.parseInt(req.query?.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(req.query?.limit, 10) || 10));
 
       const result = await adminService.getDeletedDocuments({ page, limit });
 
@@ -172,8 +182,9 @@ export const createAdminController = (adminService) => {
      */
     restoreDocument: asyncHandler(async (req, res) => {
       const { documentId } = req.params;
+      const adminId = req.user.id;
 
-      const restored = await adminService.restoreDocument(documentId);
+      const restored = await adminService.restoreDocument(documentId, adminId, req);
 
       return sendSuccess(res, "Dokumen berhasil di-restore dari trash.", restored);
     }),

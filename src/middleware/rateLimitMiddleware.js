@@ -231,3 +231,32 @@ export const userReportDailyRateLimiter = rateLimit({
   handler: rateLimitHandler,
   store: new DynamicRedisStore({ prefix: "rl:reportdaily:" }),
 });
+
+/**
+ * Rate limiter mutasi signing job (retry / cancel) agar tidak di-spam membanjiri
+ * worker thread pool PDF & Backblaze B2 (`PA-02`). 15 aksi / 5 menit per user.
+ */
+export const signingJobMutationRateLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 15,
+  message: "Terlalu banyak permintaan retry/cancel job. Silakan tunggu sebentar.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
+  handler: rateLimitHandler,
+  store: new DynamicRedisStore({ prefix: "rl:jobmut:" }),
+});
+
+/**
+ * Rate limiter upload signature asset (TTD/paraf/stempel). 20 upload/jam per user (`PA-03`).
+ */
+export const signatureAssetUploadRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  message: "Batas unggah signature asset tercapai (20 upload/jam). Silakan coba lagi nanti.",
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id || getRealIpAddress(req),
+  handler: rateLimitHandler,
+  store: new DynamicRedisStore({ prefix: "rl:assetupload:" }),
+});

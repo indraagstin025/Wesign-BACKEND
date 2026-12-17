@@ -1,4 +1,5 @@
 import CommonError from "../../../errors/CommonError.js";
+import logger from "../../../utils/logger.js";
 
 const DASHBOARD_LIMIT = 5;
 
@@ -28,16 +29,23 @@ export default class GetDashboardSummary {
 
     const getValue = (result, defaultValue) => (result.status === "fulfilled" ? result.value : defaultValue);
 
+    let failedCount = 0;
     results.forEach((res, index) => {
       if (res.status === "rejected") {
-        console.error(`[GetDashboardSummary] Query index ${index} failed:`, res.reason);
+        failedCount += 1;
+        logger.error(`[GetDashboardSummary] Query index ${index} failed:`, res.reason);
       }
     });
+
+    if (failedCount === results.length) {
+      throw CommonError.DatabaseError("Gagal memuat data dashboard. Silakan coba beberapa saat lagi.");
+    }
 
     return {
       counts: getValue(results[0], { waiting: 0, process: 0, completed: 0 }),
       actions: getValue(results[1], []),
       activities: getValue(results[2], []),
+      ...(failedCount > 0 ? { partial: true } : {}),
     };
   }
 
