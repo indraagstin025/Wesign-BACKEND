@@ -1,4 +1,5 @@
 import { DocumentStatus, SignerStatus, GroupRole } from "../config/documentConstants.js";
+import { DOCUMENT_TYPES } from "../config/constants.js";
 import CommonError from "../errors/CommonError.js";
 import DocumentError from "../errors/DocumentError.js";
 import { isSameId } from "../utils/idUtils.js";
@@ -21,11 +22,17 @@ export class GroupDocumentPolicy {
   }
 
   async assertCanUploadGroupDocument(groupId, userId) {
-    await this._assertGroupMember(
+    const member = await this._assertGroupMember(
       groupId,
       userId,
       "Anda bukan anggota grup ini, sehingga tidak dapat mengunggah dokumen grup."
     );
+    // Audit-GroupDocument H-01: Viewer hanya memiliki akses baca
+    if (member.role === GroupRole.VIEWER) {
+      throw CommonError.Forbidden(
+        "Anggota dengan peran viewer tidak dapat mengunggah dokumen grup."
+      );
+    }
   }
 
   async assertCanAssignDocumentToGroup(document, groupId, userId) {
@@ -35,11 +42,28 @@ export class GroupDocumentPolicy {
       );
     }
 
-    await this._assertGroupMember(
+    // Audit-GroupDocument K-02: Cegah pemindahan dokumen yang masih terikat grup lain atau paket
+    if (document.groupId !== null && document.groupId !== undefined) {
+      throw CommonError.BadRequest(
+        "Dokumen sudah tergabung dalam grup. Lepaskan dari grup sebelumnya terlebih dahulu."
+      );
+    }
+    if (document.type === DOCUMENT_TYPES.PACKAGE_ITEM) {
+      throw CommonError.BadRequest(
+        "Dokumen bagian dari paket tidak dapat dipindahkan ke grup."
+      );
+    }
+
+    const member = await this._assertGroupMember(
       groupId,
       userId,
       "Anda bukan anggota grup ini, sehingga tidak dapat memindahkan dokumen ke grup."
     );
+    if (member.role === GroupRole.VIEWER) {
+      throw CommonError.Forbidden(
+        "Anggota dengan peran viewer tidak dapat memindahkan dokumen ke grup."
+      );
+    }
   }
 
   async assertCanUnassignDocument(document, userId) {
@@ -121,13 +145,18 @@ export class GroupDocumentPolicy {
       throw DocumentError.Forbidden(message);
     }
 
-    if (isSameId(document.userId, userId)) return;
-
+    // Audit-GroupDocument K-01: Uploader yang sudah dikeluarkan dari grup
+    // tidak boleh tetap memiliki hak lifecycle atas dokumen grup.
     const member = await this.groupMemberRepository.findByGroupAndUser(
       document.groupId,
       userId
     );
-    if (member?.role === GroupRole.ADMIN) return;
+    if (!member) {
+      throw DocumentError.Forbidden(message);
+    }
+
+    if (member.role === GroupRole.ADMIN) return;
+    if (isSameId(document.userId, userId) && member.role !== GroupRole.VIEWER) return;
 
     throw DocumentError.Forbidden(message);
   }

@@ -346,6 +346,56 @@ describe("DocumentSignatureUseCases (Personal Signing)", () => {
       expect(mockSignatureRepo.deleteManyByIds).toHaveBeenCalledWith(["sig-1"]);
       expect(mockDocumentRepo.update).not.toHaveBeenCalled();
     });
+
+    it("Security (K-01): menolak penandatanganan dokumen grup atau PackageItem lewat endpoint personal", async () => {
+      mockVersionRepo.findById.mockResolvedValueOnce({
+        id: "ver-001",
+        documentId: "doc-group-1",
+        document: {
+          id: "doc-group-1",
+          userId: "user-123",
+          groupId: 10,
+          status: "pending",
+        },
+      });
+
+      await expect(
+        useCases.addPersonalSignature("user-123", "ver-001", sampleSignatures, sampleAuditData, {})
+      ).rejects.toThrow("Dokumen grup hanya dapat ditandatangani melalui alur tanda tangan grup.");
+
+      mockVersionRepo.findById.mockResolvedValueOnce({
+        id: "ver-002",
+        documentId: "doc-pkg-1",
+        document: {
+          id: "doc-pkg-1",
+          userId: "user-123",
+          groupId: null,
+          type: "PackageItem",
+          status: "pending",
+        },
+      });
+
+      await expect(
+        useCases.addPersonalSignature("user-123", "ver-002", sampleSignatures, sampleAuditData, {})
+      ).rejects.toThrow("Dokumen paket hanya dapat ditandatangani melalui alur tanda tangan paket.");
+    });
+
+    it("Security (H-01): menolak penandatanganan jika documentVersionId bukan currentVersionId aktif", async () => {
+      mockVersionRepo.findById.mockResolvedValueOnce({
+        id: "ver-old-001",
+        documentId: "doc-001",
+        document: {
+          id: "doc-001",
+          userId: "user-123",
+          status: "pending",
+          currentVersionId: "ver-current-002",
+        },
+      });
+
+      await expect(
+        useCases.addPersonalSignature("user-123", "ver-old-001", sampleSignatures, sampleAuditData, {})
+      ).rejects.toThrow("Versi dokumen ini bukan versi aktif.");
+    });
   });
 
   // =================================================================

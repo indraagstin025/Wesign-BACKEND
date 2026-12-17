@@ -1,4 +1,5 @@
 import CommonError from "../../errors/CommonError.js";
+import { DOCUMENT_TYPES } from "../../config/constants.js";
 import logger from "../../utils/logger.js";
 
 /**
@@ -39,6 +40,21 @@ export class PackageTrashUseCases {
   }
 
   /**
+   * Audit-PackageDocument K-02: Pastikan dokumen turunan yang ikut dihapus
+   * saat penghapusan paket benar-benar dimiliki oleh pemilik paket, bukan
+   * dokumen grup, bukan dokumen personal mandiri (hanya `PackageItem`), dan
+   * tidak sedang dalam proses finalisasi.
+   */
+  _canCascadeDeletePackageDocument(doc, userId) {
+    if (!doc) return false;
+    if (doc.userId !== undefined && String(doc.userId) !== String(userId)) return false;
+    if (doc.groupId !== null && doc.groupId !== undefined) return false;
+    if (doc.type !== undefined && doc.type !== DOCUMENT_TYPES.PACKAGE_ITEM) return false;
+    if (doc.status === "finalizing") return false;
+    return true;
+  }
+
+  /**
    * Menghapus paket secara soft-delete.
    * Hanya pemilik yang boleh menghapus.
    */
@@ -50,8 +66,9 @@ export class PackageTrashUseCases {
     }
 
     for (const packageDoc of (pkg.documents || [])) {
-      const docId = packageDoc.docVersion?.document?.id;
-      if (!docId) continue;
+      const doc = packageDoc.docVersion?.document;
+      const docId = doc?.id;
+      if (!docId || !this._canCascadeDeletePackageDocument(doc, userId)) continue;
       try {
         await this.documentRepository.deleteById(docId);
       } catch (e) {
@@ -109,14 +126,18 @@ export class PackageTrashUseCases {
       throw CommonError.NotFound("Paket tidak ditemukan di trash.");
     }
 
-    // Kumpulkan URL file dari semua dokumen di dalam paket untuk dihapus secara fisik
+    // Kumpulkan dokumen yang sah untuk ikut di-hard-delete (milik user & PackageItem)
+    const deletableDocs = (pkg.documents || []).filter((pd) => {
+      const doc = pd.docVersion?.document;
+      if (!doc) return Boolean(pd.docVersion?.documentId);
+      return this._canCascadeDeletePackageDocument(doc, userId);
+    });
+
     const urlsToDelete = [];
-    if (pkg.documents) {
-      for (const pd of pkg.documents) {
-        if (pd.docVersion) {
-          if (pd.docVersion.url) urlsToDelete.push(pd.docVersion.url);
-          if (pd.docVersion.auditTrailUrl) urlsToDelete.push(pd.docVersion.auditTrailUrl);
-        }
+    for (const pd of deletableDocs) {
+      if (pd.docVersion) {
+        if (pd.docVersion.url) urlsToDelete.push(pd.docVersion.url);
+        if (pd.docVersion.auditTrailUrl) urlsToDelete.push(pd.docVersion.auditTrailUrl);
       }
     }
 
@@ -130,18 +151,14 @@ export class PackageTrashUseCases {
       }
     }
 
-    // Hard delete dokumen yang bertipe package_item milik paket ini.
-    // Relasi cascade DB biasanya menghapus baris tabel signing_packages dan child-nya, 
-    // tapi tabel documents (package_item) tidak selalu ter-cascade dari signing_packages.
-    // Oleh karena itu, kita hard delete documents secara eksplisit.
-    if (pkg.documents) {
-      for (const pd of pkg.documents) {
-        if (pd.docVersion && pd.docVersion.documentId) {
-          try {
-            await this.documentRepository.hardDelete(pd.docVersion.documentId);
-          } catch (e) {
-            logger.warn(`[PackageTrash] hard-delete dokumen ${pd.docVersion.documentId} gagal: ${e.message}`);
-          }
+    // Hard delete dokumen yang bertipe PackageItem milik paket ini.
+    for (const pd of deletableDocs) {
+      const docId = pd.docVersion?.documentId || pd.docVersion?.document?.id;
+      if (docId) {
+        try {
+          await this.documentRepository.hardDelete(docId);
+        } catch (e) {
+          logger.warn(`[PackageTrash] hard-delete dokumen ${docId} gagal: ${e.message}`);
         }
       }
     }

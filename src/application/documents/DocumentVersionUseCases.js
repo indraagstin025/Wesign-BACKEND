@@ -1,5 +1,6 @@
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
+import { DocumentStatus, GroupRole } from "../../config/documentConstants.js";
 import { isSameId } from "../../utils/idUtils.js";
 import logger from "../../utils/logger.js";
 
@@ -8,15 +9,67 @@ export class DocumentVersionUseCases {
     this.context = context;
   }
 
+  /**
+   * Audit-Document K-01: Mutasi versi (hapus/rollback) membutuhkan hak
+   * kepemilikan (dokumen personal) atau admin grup / uploader aktif (dokumen grup),
+   * BUKAN sekadar akses baca (`_verifyAccess`).
+   */
+  async _assertCanMutateVersion(document, userId, errorMessage) {
+    const ctx = this.context;
+
+    if (!document.groupId) {
+      if (!isSameId(document.userId, userId)) {
+        throw DocumentError.Forbidden(errorMessage);
+      }
+      return;
+    }
+
+    // Dokumen grup: harus anggota aktif grup DAN (admin_group atau pemilik/uploader)
+    if (ctx.groupMemberRepository?.findByGroupAndUser) {
+      const member = await ctx.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
+      if (!member) {
+        throw DocumentError.Forbidden(errorMessage);
+      }
+      if (member.role === GroupRole.ADMIN || isSameId(document.userId, userId)) {
+        return;
+      }
+      throw DocumentError.Forbidden(errorMessage);
+    }
+
+    if (!isSameId(document.userId, userId)) {
+      throw DocumentError.Forbidden(errorMessage);
+    }
+  }
+
   async deleteVersion(documentId, versionId, userId, req = null) {
     const ctx = this.context;
     const document = await ctx.getDocumentById(documentId, userId);
-    await ctx._verifyAccess(document, userId, "Anda tidak memiliki izin menghapus versi ini.");
+    await this._assertCanMutateVersion(
+      document,
+      userId,
+      "Anda tidak memiliki izin menghapus versi ini.",
+    );
+
+    // Audit-Document H-03: Immutability dokumen final/sedang finalisasi
+    if (
+      document.status === DocumentStatus.COMPLETED ||
+      document.status === DocumentStatus.FINALIZING
+    ) {
+      throw CommonError.BadRequest(
+        "Versi dari dokumen yang sudah final atau sedang difinalisasi tidak dapat dihapus.",
+      );
+    }
 
     const version = await ctx.versionRepository.findMetadataById(versionId);
     // D-06: Perbandingan ID aman tipe data
     if (!version || !isSameId(version.documentId, documentId)) {
       throw DocumentError.InvalidVersion(versionId, documentId);
+    }
+
+    if (version.signedFileHash || version.auditTrailUrl) {
+      throw CommonError.BadRequest(
+        "Versi dokumen yang sudah bertanda tangan kriptografis tidak dapat dihapus.",
+      );
     }
 
     if (isSameId(document.currentVersionId, versionId)) {
@@ -61,7 +114,21 @@ export class DocumentVersionUseCases {
   async useOldVersion(documentId, versionId, userId, req = null) {
     const ctx = this.context;
     const document = await ctx.getDocumentById(documentId, userId);
-    await ctx._verifyAccess(document, userId, "Anda tidak memiliki akses membatalkan dokumen ini.");
+    await this._assertCanMutateVersion(
+      document,
+      userId,
+      "Anda tidak memiliki akses membatalkan dokumen ini.",
+    );
+
+    // Audit-Document H-03: Immutability dokumen final/sedang finalisasi
+    if (
+      document.status === DocumentStatus.COMPLETED ||
+      document.status === DocumentStatus.FINALIZING
+    ) {
+      throw CommonError.BadRequest(
+        "Dokumen yang sudah final atau sedang difinalisasi tidak dapat di-rollback.",
+      );
+    }
 
     const allVersions = await ctx.versionRepository.findRollbackCandidatesByDocumentId(documentId);
 

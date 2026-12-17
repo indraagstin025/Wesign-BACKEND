@@ -212,5 +212,47 @@ describe("DocumentVersionUseCases (Versioning & Rollback)", () => {
 
       expect(mockContext.documentRepository.rollbackToVersion).not.toHaveBeenCalled();
     });
+
+    it("Security (K-01): menolak non-owner menghapus versi atau rollback dokumen personal", async () => {
+      mockContext.getDocumentById.mockResolvedValue({
+        id: "doc-100",
+        userId: "owner-999",
+        currentVersionId: "ver-current",
+        groupId: null,
+        status: "pending",
+      });
+
+      await expect(
+        useCases.deleteVersion("doc-100", "ver-old", "signer-123")
+      ).rejects.toThrow("Anda tidak memiliki izin menghapus versi ini.");
+
+      await expect(
+        useCases.useOldVersion("doc-100", "ver-v1", "signer-123")
+      ).rejects.toThrow("Anda tidak memiliki akses membatalkan dokumen ini.");
+    });
+
+    it("Security (H-03): menolak hapus versi bertanda tangan atau rollback dokumen yang sudah completed", async () => {
+      mockContext.versionRepository.findMetadataById.mockResolvedValueOnce({
+        id: "ver-signed",
+        documentId: "doc-100",
+        url: "https://storage.example.com/signed.pdf",
+        signedFileHash: "abc123signedhash",
+      });
+
+      await expect(
+        useCases.deleteVersion("doc-100", "ver-signed", "user-123")
+      ).rejects.toThrow("Versi dokumen yang sudah bertanda tangan kriptografis tidak dapat dihapus.");
+
+      mockContext.getDocumentById.mockResolvedValueOnce({
+        id: "doc-100",
+        userId: "user-123",
+        currentVersionId: "ver-v2",
+        status: "completed",
+      });
+
+      await expect(
+        useCases.useOldVersion("doc-100", "ver-v1", "user-123")
+      ).rejects.toThrow("Dokumen yang sudah final atau sedang difinalisasi tidak dapat di-rollback.");
+    });
   });
 });

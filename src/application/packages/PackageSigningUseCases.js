@@ -76,6 +76,9 @@ export class PackageSigningUseCases {
       return this.signingJobUseCases.buildAlreadyCompletedPackageResponse(packageId, pkg);
     }
 
+    // Audit-PackageSignature K-01: Validasi ulang kepemilikan & scope setiap dokumen dalam paket
+    this._assertPackageDocumentsSignableByUser(pkg, userId);
+
     // ── Phase 4 dual-path: idempotent shortcut FIRST ─────────────────
     const wantsJob = extras.signingMode
       ? extras.signingMode === "job"
@@ -134,6 +137,33 @@ export class PackageSigningUseCases {
       req,
       signStartMemory,
     });
+  }
+
+  /**
+   * Audit-PackageSignature K-01: Pastikan seluruh dokumen di dalam paket
+   * masih dimiliki oleh penanda tangan, bukan dokumen grup, dan belum di-soft-delete.
+   */
+  _assertPackageDocumentsSignableByUser(pkg, userId) {
+    for (const packageDoc of pkg.documents || []) {
+      const doc = packageDoc.docVersion?.document;
+      if (!doc) continue;
+
+      if (doc.deletedAt) {
+        throw CommonError.BadRequest(
+          `Dokumen '${doc.title || doc.id}' telah dihapus dan tidak dapat ditandatangani.`
+        );
+      }
+      if (doc.groupId !== null && doc.groupId !== undefined) {
+        throw CommonError.Forbidden(
+          `Dokumen grup '${doc.title || doc.id}' tidak dapat ditandatangani melalui paket.`
+        );
+      }
+      if (doc.userId !== undefined && String(doc.userId) !== String(userId)) {
+        throw CommonError.Forbidden(
+          `Anda tidak memiliki kepemilikan atas dokumen '${doc.title || doc.id}' di dalam paket.`
+        );
+      }
+    }
   }
 
   /**

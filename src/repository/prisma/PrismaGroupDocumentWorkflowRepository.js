@@ -2,7 +2,8 @@ import GroupDocumentWorkflowRepository from "../interface/GroupDocumentWorkflowR
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import { DocumentScope, scopeToWhere } from "../../domain/DocumentScope.js";
-import { DocumentStatus } from "../../config/documentConstants.js";   // ← GANTI
+import { DocumentStatus, GroupRole } from "../../config/documentConstants.js";
+import { DOCUMENT_TYPES } from "../../config/constants.js";
 import { isSameId } from "../../utils/idUtils.js";                    // ← TAMBAH
 import { assertUuid } from "../../utils/validationUtils.js";
 
@@ -43,7 +44,10 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this._lockGroup(tx, groupId);
-        await this._assertMember(tx, groupId, userId, "Anda bukan anggota grup ini.");
+        const creatorMember = await this._assertMember(tx, groupId, userId, "Anda bukan anggota grup ini.");
+        if (creatorMember.role === GroupRole.VIEWER) {
+          throw CommonError.Forbidden("Anggota dengan peran viewer tidak dapat mengunggah dokumen grup.");
+        }
         await this._assertGroupCapacity(tx, groupId, maxFiles);
         await this._assertGroupHashAvailable(tx, groupId, hash);
         await this._assertGroupTitleAvailable(tx, groupId, title);
@@ -105,21 +109,42 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           where: { id: documentId },
           include: { currentVersion: true },
         });
-        if (!document) throw DocumentError.NotFound(documentId);
+        if (!document || document.deletedAt) throw DocumentError.NotFound(documentId);
         if (!isSameId(document.userId, userId)) {
           throw DocumentError.Forbidden("Hanya pemilik dokumen yang dapat memindahkan dokumen ke grup.");
+        }
+        if (document.groupId !== null && document.groupId !== undefined) {
+          throw CommonError.BadRequest("Dokumen sudah tergabung dalam grup lain.");
+        }
+        if (document.type === DOCUMENT_TYPES.PACKAGE_ITEM) {
+          throw CommonError.BadRequest("Dokumen bagian dari paket tidak dapat dipindahkan ke grup.");
         }
         if (document.status !== DocumentStatus.DRAFT) {
           throw CommonError.BadRequest("Hanya dokumen draft yang bisa dipindahkan.");
         }
 
-        await this._assertMember(tx, groupId, userId, "Anda bukan anggota grup ini.");
+        const member = await this._assertMember(tx, groupId, userId, "Anda bukan anggota grup ini.");
+        if (member.role === GroupRole.VIEWER) {
+          throw CommonError.Forbidden("Anggota dengan peran viewer tidak dapat memindahkan dokumen ke grup.");
+        }
         await this._assertGroupCapacity(tx, groupId, maxFiles, { excludeDocumentId: documentId });
         await this._assertGroupTitleAvailable(tx, groupId, document.title, { excludeDocumentId: documentId });
         if (document.currentVersion?.hash) {
           await this._assertGroupHashAvailable(tx, groupId, document.currentVersion.hash, { excludeDocumentId: documentId });
         }
         await this._assertAllMembers(tx, groupId, signerUserIds);
+
+        // Audit-GroupDocument K-02: Bersihkan signer/draft signature lama sebelum dipindah
+        if (typeof tx.groupDocumentSigner?.deleteMany === "function") {
+          await tx.groupDocumentSigner.deleteMany({ where: { documentId } });
+        }
+        if (typeof tx.signatureGroup?.deleteMany === "function") {
+          await tx.signatureGroup.deleteMany({
+            where: {
+              documentVersion: { documentId },
+            },
+          });
+        }
 
         const newStatus = signerUserIds.length > 0 ? DocumentStatus.PENDING : DocumentStatus.DRAFT;
         const updatedDoc = await tx.document.update({

@@ -53,6 +53,18 @@ describe("GroupDocumentPolicy Unit Tests", () => {
         policy.assertCanUploadGroupDocument(mockGroupId, "stranger")
       ).rejects.toThrow("Anda bukan anggota grup ini, sehingga tidak dapat mengunggah dokumen grup.");
     });
+
+    it("Security (H-01): melempar Forbidden jika user berperan viewer", async () => {
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue({
+        groupId: mockGroupId,
+        userId: mockUserId,
+        role: "viewer",
+      });
+
+      await expect(
+        policy.assertCanUploadGroupDocument(mockGroupId, mockUserId)
+      ).rejects.toThrow("Anggota dengan peran viewer tidak dapat mengunggah dokumen grup.");
+    });
   });
 
   describe("assertCanAssignDocumentToGroup", () => {
@@ -93,19 +105,64 @@ describe("GroupDocumentPolicy Unit Tests", () => {
         policy.assertCanAssignDocumentToGroup(document, mockGroupId, mockUserId)
       ).rejects.toThrow("Anda bukan anggota grup ini, sehingga tidak dapat memindahkan dokumen ke grup.");
     });
+
+    it("Security (H-01): melempar Forbidden jika pemilik dokumen berperan viewer di grup tujuan", async () => {
+      const document = { id: "doc-1", userId: mockUserId };
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue({
+        groupId: mockGroupId,
+        userId: mockUserId,
+        role: "viewer",
+      });
+
+      await expect(
+        policy.assertCanAssignDocumentToGroup(document, mockGroupId, mockUserId)
+      ).rejects.toThrow("Anggota dengan peran viewer tidak dapat memindahkan dokumen ke grup.");
+    });
+
+    it("Security (K-02): menolak pemindahan dokumen yang masih terikat grup lain atau PackageItem", async () => {
+      await expect(
+        policy.assertCanAssignDocumentToGroup(
+          { id: "doc-1", userId: mockUserId, groupId: 99 },
+          mockGroupId,
+          mockUserId
+        )
+      ).rejects.toThrow("Dokumen sudah tergabung dalam grup.");
+
+      await expect(
+        policy.assertCanAssignDocumentToGroup(
+          { id: "doc-2", userId: mockUserId, type: "PackageItem" },
+          mockGroupId,
+          mockUserId
+        )
+      ).rejects.toThrow("Dokumen bagian dari paket tidak dapat dipindahkan ke grup.");
+    });
   });
 
   describe("assertCanUnassignDocument", () => {
-    it("Happy Path: berhasil jika user adalah pengunggah dokumen", async () => {
+    it("Happy Path: berhasil jika user adalah pengunggah dokumen yang masih anggota aktif grup", async () => {
       // Arrange
       const document = { id: "doc-1", groupId: mockGroupId, userId: mockUserId };
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue({
+        groupId: mockGroupId,
+        userId: mockUserId,
+        role: "member",
+      });
 
       // Act & Assert
       await expect(
         policy.assertCanUnassignDocument(document, mockUserId)
       ).resolves.not.toThrow();
 
-      expect(groupMemberRepository.findByGroupAndUser).not.toHaveBeenCalled();
+      expect(groupMemberRepository.findByGroupAndUser).toHaveBeenCalledWith(mockGroupId, mockUserId);
+    });
+
+    it("Security (K-01): melempar Forbidden jika pengunggah sudah dikeluarkan dari grup", async () => {
+      const document = { id: "doc-1", groupId: mockGroupId, userId: mockUserId };
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue(null);
+
+      await expect(
+        policy.assertCanUnassignDocument(document, mockUserId)
+      ).rejects.toThrow("Hanya pengunggah atau admin grup yang dapat membatalkan penugasan grup.");
     });
 
     it("Happy Path: berhasil jika user adalah admin grup meskipun bukan pengunggah", async () => {
@@ -177,6 +234,14 @@ describe("GroupDocumentPolicy Unit Tests", () => {
   });
 
   describe("assertCanUpdateSigners", () => {
+    beforeEach(() => {
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue({
+        groupId: mockGroupId,
+        userId: mockUserId,
+        role: "member",
+      });
+    });
+
     it("Happy Path: berhasil jika uploader mengubah penanda tangan pada dokumen status draft/pending", async () => {
       // Arrange
       const document = { id: "doc-1", groupId: mockGroupId, userId: mockUserId, status: DOCUMENT_STATUS.PENDING };
@@ -209,6 +274,14 @@ describe("GroupDocumentPolicy Unit Tests", () => {
   });
 
   describe("assertCanFinalize", () => {
+    beforeEach(() => {
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue({
+        groupId: mockGroupId,
+        userId: mockUserId,
+        role: "member",
+      });
+    });
+
     it("Happy Path: berhasil jika admin grup memfinalisasi dokumen", async () => {
       // Arrange
       const document = { id: "doc-1", groupId: mockGroupId, userId: mockUserId, status: DOCUMENT_STATUS.PENDING };
@@ -246,6 +319,14 @@ describe("GroupDocumentPolicy Unit Tests", () => {
   });
 
   describe("assertCanDeleteDocument", () => {
+    beforeEach(() => {
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue({
+        groupId: mockGroupId,
+        userId: mockUserId,
+        role: "member",
+      });
+    });
+
     it("Happy Path: berhasil jika pengunggah menghapus dokumen berstatus draft", async () => {
       // Arrange
       const document = { id: "doc-1", groupId: mockGroupId, userId: mockUserId, status: DOCUMENT_STATUS.DRAFT };
@@ -298,6 +379,14 @@ describe("GroupDocumentPolicy Unit Tests", () => {
   });
 
   describe("assertCanRestoreDocument", () => {
+    beforeEach(() => {
+      groupMemberRepository.findByGroupAndUser.mockResolvedValue({
+        groupId: mockGroupId,
+        userId: mockUserId,
+        role: "member",
+      });
+    });
+
     it("Happy Path: berhasil jika pengunggah me-restore dokumen", async () => {
       // Arrange
       const document = { id: "doc-1", groupId: mockGroupId, userId: mockUserId };

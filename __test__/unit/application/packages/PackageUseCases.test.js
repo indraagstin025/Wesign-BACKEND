@@ -151,6 +151,35 @@ describe("PackageUseCases Unit Tests", () => {
         useCases.createPackage(mockUserId, "Title", ["doc-completed"])
       ).rejects.toThrow("Dokumen 'Sudah Ditandatangani' sudah selesai.");
     });
+
+    it("Security (K-01): menolak pembuatan paket dari dokumen milik user lain, dokumen grup, atau ID duplikat", async () => {
+      documentRepository.findById.mockResolvedValueOnce({
+        id: "doc-other",
+        userId: "victim-999",
+        title: "Milik Orang Lain",
+        currentVersionId: "v-1",
+        status: "draft",
+      });
+      await expect(
+        useCases.createPackage(mockUserId, "Title", ["doc-other"])
+      ).rejects.toThrow("Hanya pemilik dokumen yang dapat memasukkan 'Milik Orang Lain' ke dalam paket.");
+
+      documentRepository.findById.mockResolvedValueOnce({
+        id: "doc-group",
+        userId: mockUserId,
+        groupId: 10,
+        title: "Dokumen Grup",
+        currentVersionId: "v-1",
+        status: "draft",
+      });
+      await expect(
+        useCases.createPackage(mockUserId, "Title", ["doc-group"])
+      ).rejects.toThrow("Dokumen grup 'Dokumen Grup' tidak dapat dimasukkan ke dalam paket personal.");
+
+      await expect(
+        useCases.createPackage(mockUserId, "Title", ["doc-1", "doc-1"])
+      ).rejects.toThrow("Daftar dokumen paket mengandung ID duplikat atau tidak valid.");
+    });
   });
 
   describe("Delegation & Update Package", () => {

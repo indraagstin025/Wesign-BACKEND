@@ -159,6 +159,27 @@ describe("PackageTrashUseCases Unit Tests", () => {
       expect(packageRepository.deletePackage).toHaveBeenCalledWith(mockPackageId);
       expect(result).toBe(true);
     });
+
+    it("Security (K-02): tidak menghapus dokumen milik user lain atau dokumen non-PackageItem saat deletePackage", async () => {
+      const mockPkg = {
+        id: mockPackageId,
+        userId: mockUserId,
+        documents: [
+          { docVersion: { document: { id: "doc-other-user", userId: mockOtherUserId, type: "PackageItem" } } },
+          { docVersion: { document: { id: "doc-standalone", userId: mockUserId, type: "General" } } },
+          { docVersion: { document: { id: "doc-group", userId: mockUserId, groupId: 5, type: "PackageItem" } } },
+          { docVersion: { document: { id: "doc-own-pkg", userId: mockUserId, type: "PackageItem", groupId: null } } },
+        ],
+      };
+      getPackageDetails.mockResolvedValue(mockPkg);
+      documentRepository.deleteById.mockResolvedValue(true);
+      packageRepository.deletePackage.mockResolvedValue(true);
+
+      await useCases.deletePackage(mockPackageId, mockUserId);
+
+      expect(documentRepository.deleteById).toHaveBeenCalledTimes(1);
+      expect(documentRepository.deleteById).toHaveBeenCalledWith("doc-own-pkg");
+    });
   });
 
   describe("getMyDeletedPackages", () => {

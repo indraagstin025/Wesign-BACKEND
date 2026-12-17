@@ -277,7 +277,18 @@ export class PrismaPackageRepository extends PackageRepository {
               },
               docVersion: {
                 include: {
-                  document: { select: { id: true, title: true, status: true, signedFileUrl: true } },
+                  document: {
+                    select: {
+                      id: true,
+                      title: true,
+                      status: true,
+                      signedFileUrl: true,
+                      userId: true,
+                      groupId: true,
+                      type: true,
+                      deletedAt: true,
+                    },
+                  },
                 },
               },
             },

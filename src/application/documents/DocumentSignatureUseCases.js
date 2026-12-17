@@ -1,6 +1,6 @@
 import SignatureError from "../../errors/SignatureError.js";
 import CommonError from "../../errors/CommonError.js";
-import { DOCUMENT_LIMITS } from "../../config/constants.js";
+import { DOCUMENT_LIMITS, DOCUMENT_TYPES } from "../../config/constants.js";
 import {
   DocumentStatus,
   AuditAction,
@@ -192,9 +192,36 @@ export class DocumentSignatureUseCases {
     }
 
     const document = documentVersion.document;
+    if (!document || document.deletedAt) {
+      throw SignatureError.NotFound("Dokumen tidak ditemukan.");
+    }
+
     // D-06: isSameId untuk konsistensi perbandingan ID
-    if (!document || !isSameId(document.userId, userId)) {
+    if (!isSameId(document.userId, userId)) {
       throw SignatureError.Unauthorized("Anda tidak memiliki izin untuk menandatangani dokumen ini.");
+    }
+
+    // Audit-Signature K-01: Endpoint personal tidak boleh mem-bypass workflow grup/paket
+    if (document.groupId !== null && document.groupId !== undefined) {
+      throw CommonError.BadRequest(
+        "Dokumen grup hanya dapat ditandatangani melalui alur tanda tangan grup."
+      );
+    }
+    if (document.type === DOCUMENT_TYPES.PACKAGE_ITEM) {
+      throw CommonError.BadRequest(
+        "Dokumen paket hanya dapat ditandatangani melalui alur tanda tangan paket."
+      );
+    }
+
+    // Audit-Signature H-01: Cegah penandatanganan pada versi lama yang bukan versi aktif
+    if (
+      document.status !== DocumentStatus.COMPLETED &&
+      document.currentVersionId &&
+      !isSameId(document.currentVersionId, documentVersion.id)
+    ) {
+      throw CommonError.Conflict(
+        "Versi dokumen ini bukan versi aktif. Muat ulang dokumen sebelum menandatangani."
+      );
     }
 
     return { user, documentVersion, document };

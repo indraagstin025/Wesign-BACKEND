@@ -139,14 +139,32 @@ export class PackageUseCases {
       throw CommonError.BadRequest(`Maksimal ${limit} dokumen per paket.`);
     }
 
+    const uniqueDocumentIds = [...new Set(documentIds.filter(Boolean))];
+    if (uniqueDocumentIds.length !== documentIds.length) {
+      throw CommonError.BadRequest("Daftar dokumen paket mengandung ID duplikat atau tidak valid.");
+    }
+
     const docVersionIds = [];
     const docs = await Promise.all(
-      documentIds.map((docId) => this.documentRepository.findById(docId, userId))
+      uniqueDocumentIds.map((docId) => this.documentRepository.findById(docId, userId))
     );
 
     for (let i = 0; i < docs.length; i++) {
       const doc = docs[i];
-      if (!doc) throw DocumentError.NotFound(`Dokumen dengan ID '${documentIds[i]}' tidak ditemukan.`);
+      if (!doc || doc.deletedAt) {
+        throw DocumentError.NotFound(`Dokumen dengan ID '${uniqueDocumentIds[i]}' tidak ditemukan.`);
+      }
+      // Audit-PackageDocument K-01: Wajib pemilik dokumen personal (bukan sekadar akses baca/signer/dokumen grup)
+      if (doc.userId !== undefined && String(doc.userId) !== String(userId)) {
+        throw DocumentError.Forbidden(
+          `Hanya pemilik dokumen yang dapat memasukkan '${doc.title}' ke dalam paket.`
+        );
+      }
+      if (doc.groupId !== null && doc.groupId !== undefined) {
+        throw CommonError.BadRequest(
+          `Dokumen grup '${doc.title}' tidak dapat dimasukkan ke dalam paket personal.`
+        );
+      }
       await this._verifyAccess(doc, userId, `Anda tidak memiliki izin atas dokumen '${doc.title}'.`);
       if (!doc.currentVersionId) throw DocumentError.InvalidVersion("Dokumen tidak memiliki versi aktif.", doc.id);
       if (doc.status === "completed") throw CommonError.BadRequest(`Dokumen '${doc.title}' sudah selesai.`);
