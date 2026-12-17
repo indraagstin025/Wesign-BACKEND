@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import AdminRepository from "../interface/AdminRepository.js";
 import bcrypt from "bcrypt";
 import CommonError from "../../errors/CommonError.js";
@@ -144,6 +145,7 @@ export class PrismaAdminRepository extends AdminRepository {
     try {
       return await this.prisma.user.create({
         data: {
+          id: crypto.randomUUID(),
           email: normalizeEmail(email),
           password: hashedPassword,
           name,

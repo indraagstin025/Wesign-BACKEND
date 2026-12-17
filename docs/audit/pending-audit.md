@@ -426,10 +426,10 @@ Alternatif jika ingin lebih cepat: gabungkan PA-02 sampai PA-05 dalam satu lapor
 - [x] 9 laporan audit selesai
 - [x] Matriks 12 route file disusun
 - [x] 5 modul pending diidentifikasi
-- [ ] PA-01 Admin dan Moderasi
-- [ ] PA-02 Signing Jobs
-- [ ] PA-03 Signature Assets
-- [ ] PA-04 Dashboard
-- [ ] PA-05 History
+- [x] PA-01 Admin dan Moderasi (`Audit-RemainingModules.md` & `531c391`)
+- [x] PA-02 Signing Jobs (`Audit-RemainingModules.md` & `531c391`)
+- [x] PA-03 Signature Assets (`Audit-RemainingModules.md` & `531c391`)
+- [x] PA-04 Dashboard (`Audit-RemainingModules.md` & `531c391`)
+- [x] PA-05 History (`Audit-RemainingModules.md` & `531c391`)
 - [ ] PA-06 Cross-cutting dan Platform (opsional)
 - [ ] Indeks audit `docs/audit/README.md`

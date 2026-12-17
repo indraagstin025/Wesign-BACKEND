@@ -7,8 +7,9 @@ jest.mock("../../../../src/lib/cache.js", () => ({
 import { cacheAside as mockCacheAside } from "../../../../src/lib/cache.js";
 import GetUserSigningHistory from "../../../../src/application/history/queries/GetUserSigningHistory.js";
 import { PrismaHistoryRepository } from "../../../../src/repository/prisma/PrismaHistoryRepository.js";
+import { createHistoryController } from "../../../../src/controllers/historyController.js";
 
-describe("GetUserSigningHistory & PrismaHistoryRepository (PERF-05)", () => {
+describe("GetUserSigningHistory & PrismaHistoryRepository (PERF-05 & PA-05)", () => {
   const validUuid = "11111111-1111-4111-8111-111111111111";
 
   beforeEach(() => {
@@ -95,6 +96,29 @@ describe("GetUserSigningHistory & PrismaHistoryRepository (PERF-05)", () => {
     expect(mockRepo.findAllSigningHistoryPaginated).toHaveBeenCalledWith(validUuid, {
       page: 1,
       limit: 200,
+    });
+  });
+
+  it("historyController mengembalikan bentuk array pada mode legacy dan { data, meta } saat terpaginasi", async () => {
+    const controller = createHistoryController({
+      getUserSigningHistory: jest.fn()
+        .mockResolvedValueOnce([{ id: "s1" }])
+        .mockResolvedValueOnce({ data: [{ id: "s1" }], meta: { total: 1, page: 1, limit: 10, totalPages: 1 } }),
+    });
+
+    const json = jest.fn();
+    const res = { status: jest.fn(() => ({ json })) };
+    const next = jest.fn();
+
+    await controller.getMyHistory({ user: { id: validUuid }, query: {} }, res, next);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith({ status: "success", data: [{ id: "s1" }] });
+
+    await controller.getMyHistory({ user: { id: validUuid }, query: { page: "1", limit: "10" } }, res, next);
+    expect(json).toHaveBeenLastCalledWith({
+      status: "success",
+      data: [{ id: "s1" }],
+      meta: { total: 1, page: 1, limit: 10, totalPages: 1 },
     });
   });
 });
