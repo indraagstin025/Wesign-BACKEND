@@ -2,14 +2,14 @@
  * @swagger
  * tags:
  *   - name: User
- *     description: Endpoint untuk manajemen profil dan quota user
+ *     description: Endpoint untuk manajemen profil, foto, kuota, tour, dan laporan user
  *
  * /api/users/me:
  *   get:
  *     tags:
  *       - User
  *     summary: Ambil profil user saat ini
- *     description: Mendapatkan data profil user yang sedang login beserta avatar yang sudah di-format
+ *     description: Mendapatkan data profil user yang sedang login beserta avatar yang sudah diformat.
  *     security:
  *       - cookieAuth: []
  *     responses:
@@ -28,17 +28,40 @@
  *                   properties:
  *                     id:
  *                       type: string
+ *                       format: uuid
  *                     email:
  *                       type: string
- *                     fullName:
+ *                       format: email
+ *                     name:
  *                       type: string
+ *                       example: "John Doe"
  *                     phoneNumber:
  *                       type: string
+ *                       nullable: true
+ *                     title:
+ *                       type: string
+ *                       nullable: true
+ *                     company:
+ *                       type: string
+ *                       nullable: true
+ *                     address:
+ *                       type: string
+ *                       nullable: true
  *                     profilePictureUrl:
  *                       type: string
- *                       format: uri
- *                       description: Formatted avatar URL (dengan signed URL jika dari storage)
+ *                       nullable: true
+ *                       description: URL avatar yang sudah diformat
+ *                     userStatus:
+ *                       type: string
+ *                       example: "ACTIVE"
+ *                     tourProgress:
+ *                       type: object
+ *                       additionalProperties:
+ *                         type: boolean
  *                     createdAt:
+ *                       type: string
+ *                       format: date-time
+ *                     updatedAt:
  *                       type: string
  *                       format: date-time
  *       401:
@@ -51,8 +74,13 @@
  *       - User
  *     summary: Perbarui profil user
  *     description: |
- *       Update data profil user (fullName, phoneNumber) dan/atau upload foto profil baru.
- *       Support 3 skenario: upload foto baru, gunakan foto lama dari history, atau update teks saja.
+ *       Update field teks profil (name, phoneNumber, title, company, address)
+ *       dan/atau foto profil. Tiga skenario didukung: upload foto baru,
+ *       memakai foto lama dari history, atau update teks saja.
+ *
+ *       Field di luar allowlist ditolak. Field sensitif seperti email,
+ *       password, userStatus, isSuperAdmin, dan isVerified tidak dapat
+ *       diubah melalui endpoint ini.
  *     security:
  *       - cookieAuth: []
  *     requestBody:
@@ -62,21 +90,37 @@
  *           schema:
  *             type: object
  *             properties:
- *               fullName:
+ *               name:
  *                 type: string
- *                 example: "John Doe Updated"
+ *                 maxLength: 100
  *                 description: Nama lengkap (optional)
  *               phoneNumber:
  *                 type: string
  *                 example: "+6281234567890"
- *                 description: Nomor telepon (optional)
+ *                 description: Nomor telepon Indonesia (optional)
+ *               title:
+ *                 type: string
+ *                 maxLength: 100
+ *                 description: Jabatan (optional)
+ *               company:
+ *                 type: string
+ *                 maxLength: 150
+ *                 description: Perusahaan (optional)
+ *               address:
+ *                 type: string
+ *                 maxLength: 500
+ *                 description: Alamat (optional)
  *               profilePicture:
  *                 type: string
  *                 format: binary
- *                 description: File gambar profil baru (jpg/png, max 5MB, optional)
+ *                 description: |
+ *                   File gambar profil baru. Format JPG, PNG, atau WEBP,
+ *                   maksimal 2 MB. File selalu di-re-encode ke WEBP 512 piksel
+ *                   dan metadata EXIF/GPS dibuang.
  *               profilePictureId:
  *                 type: string
- *                 description: ID foto lama dari history untuk digunakan kembali (optional, mutually exclusive dengan profilePicture)
+ *                 format: uuid
+ *                 description: ID foto lama dari history (mutually exclusive dengan profilePicture)
  *     responses:
  *       200:
  *         description: Profil user berhasil diperbarui
@@ -96,14 +140,31 @@
  *                   properties:
  *                     user:
  *                       type: object
- *                       description: Data user yang diupdate
+ *                       description: Data user terbaru
  *                     profilePictures:
  *                       type: array
- *                       description: History foto profil dengan formatted URL
+ *                       description: Halaman pertama history foto profil
+ *                       items:
+ *                         type: object
+ *                         properties:
+ *                           id:
+ *                             type: string
+ *                             format: uuid
+ *                           url:
+ *                             type: string
+ *                           isActive:
+ *                             type: boolean
+ *                           createdAt:
+ *                             type: string
+ *                             format: date-time
  *       400:
- *         description: Validasi gagal
+ *         description: Validasi gagal, file terlalu besar, atau field tidak diizinkan
  *       401:
  *         description: User tidak authenticated
+ *       409:
+ *         description: Foto duplikat atau kuota history foto penuh
+ *       429:
+ *         description: Batas upload avatar tercapai (5 upload/jam)
  *       500:
  *         description: Server error
  *
@@ -112,9 +173,28 @@
  *     tags:
  *       - User
  *     summary: Ambil history foto profil
- *     description: Mendapatkan semua foto profil yang pernah diupload dengan URL yang sudah di-format
+ *     description: |
+ *       Mendapatkan history foto profil dengan pagination. Response tetap
+ *       berupa array agar kompatibel dengan frontend; jumlah item per halaman
+ *       dibatasi maksimal 50.
  *     security:
  *       - cookieAuth: []
+ *     parameters:
+ *       - name: page
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           default: 1
+ *       - name: limit
+ *         in: query
+ *         required: false
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 50
+ *           default: 20
  *     responses:
  *       200:
  *         description: History foto berhasil diambil
@@ -136,10 +216,11 @@
  *                     properties:
  *                       id:
  *                         type: string
+ *                         format: uuid
  *                       url:
  *                         type: string
- *                         format: uri
- *                         description: Formatted avatar URL
+ *                       isActive:
+ *                         type: boolean
  *                       createdAt:
  *                         type: string
  *                         format: date-time
@@ -153,7 +234,7 @@
  *     tags:
  *       - User
  *     summary: Hapus foto profil dari history
- *     description: Menghapus salah satu foto dari history foto profil dan update profil utama jika perlu
+ *     description: Menghapus foto non-aktif dari history. Foto yang sedang aktif tidak dapat dihapus.
  *     security:
  *       - cookieAuth: []
  *     parameters:
@@ -162,7 +243,7 @@
  *         required: true
  *         schema:
  *           type: string
- *           example: "picture_id_123"
+ *           format: uuid
  *         description: ID foto profil di history
  *     responses:
  *       200:
@@ -185,10 +266,12 @@
  *                       type: object
  *                     profilePictures:
  *                       type: array
- *       404:
- *         description: Foto tidak ditemukan
+ *       400:
+ *         description: ID foto tidak valid atau foto sedang aktif
  *       401:
  *         description: User tidak authenticated
+ *       404:
+ *         description: Foto tidak ditemukan
  *       500:
  *         description: Server error
  *
@@ -197,7 +280,10 @@
  *     tags:
  *       - User
  *     summary: Ambil informasi quota/limit user
- *     description: Mendapatkan informasi batas penggunaan fitur user (dokumen, tanda tangan, storage, dll)
+ *     description: |
+ *       Mendapatkan batas dan pemakaian fitur user. Dokumen package tidak
+ *       dihitung sebagai dokumen personal. Cache kuota diinvalidasi segera
+ *       setelah upload, hapus, restore, atau perubahan grup.
  *     security:
  *       - cookieAuth: []
  *     responses:
@@ -214,24 +300,55 @@
  *                 data:
  *                   type: object
  *                   properties:
- *                     maxDocuments:
- *                       type: integer
- *                       description: Batas maksimal dokumen
- *                     usedDocuments:
- *                       type: integer
- *                       description: Dokumen yang sudah digunakan
- *                     maxSignatures:
- *                       type: integer
- *                       description: Batas maksimal tanda tangan
- *                     usedSignatures:
- *                       type: integer
- *                       description: Tanda tangan yang sudah digunakan
- *                     storageQuota:
- *                       type: integer
- *                       description: Total storage dalam bytes
- *                     usedStorage:
- *                       type: integer
- *                       description: Storage yang sudah digunakan dalam bytes
+ *                     userStatus:
+ *                       type: string
+ *                       example: "ACTIVE"
+ *                     limits:
+ *                       type: object
+ *                       properties:
+ *                         maxFileSize:
+ *                           type: integer
+ *                         maxFileSizeLabel:
+ *                           type: string
+ *                         maxPersonalFileSize:
+ *                           type: integer
+ *                         maxPersonalFileSizeLabel:
+ *                           type: string
+ *                         maxGroupFileSize:
+ *                           type: integer
+ *                         maxGroupFileSizeLabel:
+ *                           type: string
+ *                         maxPackageFileSize:
+ *                           type: integer
+ *                         maxPackageFileSizeLabel:
+ *                           type: string
+ *                         maxVersionsPerDocument:
+ *                           type: integer
+ *                         maxOwnedGroups:
+ *                           type: integer
+ *                         maxMembersPerGroup:
+ *                           type: integer
+ *                         maxDocsPerGroup:
+ *                           type: integer
+ *                         maxDocsPerPackage:
+ *                           type: integer
+ *                         maxPersonalDocs:
+ *                           type: integer
+ *                     usage:
+ *                       type: object
+ *                       properties:
+ *                         ownedGroups:
+ *                           type: integer
+ *                         totalPersonalDocuments:
+ *                           type: integer
+ *                           description: Dokumen personal aktif; PackageItem dikecualikan
+ *                     quotaPercentages:
+ *                       type: object
+ *                       properties:
+ *                         ownedGroups:
+ *                           type: integer
+ *                         personalDocuments:
+ *                           type: integer
  *       401:
  *         description: User tidak authenticated
  *       500:
@@ -242,7 +359,10 @@
  *     tags:
  *       - User
  *     summary: Perbarui status panduan/tour user
- *     description: Menyimpan progres tour/tutorial pengguna untuk tracking onboarding
+ *     description: |
+ *       Menyimpan satu key tour selesai. Key digabung secara atomik dengan
+ *       progress yang sudah ada. Maksimal 30 key per user; key yang sudah
+ *       ada dapat diperbarui tanpa menambah kuota.
  *     security:
  *       - cookieAuth: []
  *     requestBody:
@@ -256,8 +376,9 @@
  *             properties:
  *               tourKey:
  *                 type: string
+ *                 pattern: "^[a-z0-9_]{1,64}$"
  *                 example: "document_creation_tour"
- *                 description: Identifier unik untuk tour/panduan yang diselesaikan
+ *                 description: Identifier unik tour (huruf kecil, angka, garis bawah; maksimal 64 karakter)
  *     responses:
  *       200:
  *         description: Status panduan berhasil diperbarui
@@ -274,10 +395,75 @@
  *                   example: "Tour 'document_creation_tour' berhasil disimpan."
  *                 data:
  *                   type: object
+ *                   additionalProperties:
+ *                     type: boolean
  *       400:
- *         description: Validasi gagal (tourKey tidak diisi)
+ *         description: Validasi gagal (tourKey tidak valid atau field tidak diizinkan)
  *       401:
  *         description: User tidak authenticated
+ *       409:
+ *         description: Batas 30 key tour progress tercapai
+ *       429:
+ *         description: Terlalu banyak pembaruan tour (30/menit)
+ *       500:
+ *         description: Server error
+ *
+ * /api/users/reports:
+ *   post:
+ *     tags:
+ *       - User
+ *     summary: Kirim laporan user
+ *     description: Membuat laporan/feedback baru. Dibatasi 5 laporan per jam dan 20 per hari.
+ *     security:
+ *       - cookieAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - title
+ *               - description
+ *             properties:
+ *               title:
+ *                 type: string
+ *                 minLength: 1
+ *                 maxLength: 200
+ *               description:
+ *                 type: string
+ *                 minLength: 1
+ *                 maxLength: 5000
+ *     responses:
+ *       201:
+ *         description: Laporan berhasil dibuat
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 status:
+ *                   type: string
+ *                   example: "success"
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     id:
+ *                       type: string
+ *                       format: uuid
+ *                     title:
+ *                       type: string
+ *                     description:
+ *                       type: string
+ *                     status:
+ *                       type: string
+ *                       example: "PENDING"
+ *       400:
+ *         description: Validasi gagal atau field tidak diizinkan
+ *       401:
+ *         description: User tidak authenticated
+ *       429:
+ *         description: Batas pengiriman laporan tercapai
  *       500:
  *         description: Server error
  */

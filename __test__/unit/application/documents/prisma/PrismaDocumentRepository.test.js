@@ -14,8 +14,10 @@ describe("PrismaDocumentRepository", () => {
 
   beforeEach(() => {
     mockTx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: mockUserId }]),
       document: {
         findFirst: jest.fn(),
+        count: jest.fn().mockResolvedValue(0),
         create: jest.fn(),
         update: jest.fn(),
         delete: jest.fn(),

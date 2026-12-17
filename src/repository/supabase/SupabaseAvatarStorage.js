@@ -1,7 +1,13 @@
-import path from "path";
+import crypto from "node:crypto";
 // Pastikan path ini benar mengarah ke file config Anda
 import supabaseAdmin, { supabaseBucket } from "../../config/supabaseAdmin.js";
 import CommonError from '../../errors/CommonError.js';
+
+const EXTENSION_BY_MIME = Object.freeze({
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+});
 
 /**
  * @description Abstraksi untuk operasi penyimpanan file PROFIL PENGGUNA.
@@ -50,11 +56,18 @@ class SupabaseAvatarStorage {
    * Upload foto profil ke bucket Supabase dari env.
    */
   async uploadProfilePicture(file, userId) {
-    if (!file) throw CommonError.BadRequest("File untuk diunggah tidak ditemukan.");
+    if (!file || !Buffer.isBuffer(file.buffer)) {
+      throw CommonError.BadRequest("File untuk diunggah tidak ditemukan.");
+    }
 
-    const ext = path.extname(file.originalname);
-    const fileName = `${Date.now()}${ext}`;
+    const ext = file.extension || EXTENSION_BY_MIME[file.mimetype];
+    if (!ext || !Object.values(EXTENSION_BY_MIME).includes(ext)) {
+      throw CommonError.BadRequest("Format file avatar tidak didukung.");
+    }
 
+    // Object key deterministik dan aman: tidak memakai nama file client,
+    // tidak memakai Date.now() saja, dan tidak pernah menimpa objek lain.
+    const fileName = `${crypto.randomUUID()}.${ext}`;
     const filePath = `${userId}/${fileName}`;
 
     // Upload file
@@ -62,7 +75,7 @@ class SupabaseAvatarStorage {
         .from(this.bucketName)
         .upload(filePath, file.buffer, {
           contentType: file.mimetype,
-          upsert: true,
+          upsert: false,
         });
 
     if (error) {

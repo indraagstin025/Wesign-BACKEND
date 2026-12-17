@@ -1,5 +1,5 @@
 import UserError from "../../errors/UserError.js";
-import { DOCUMENT_LIMITS, USER_QUOTAS } from "../../config/constants.js";
+import { AVATAR_LIMITS, DOCUMENT_LIMITS, USER_QUOTAS } from "../../config/constants.js";
 import { cacheAside } from "../../lib/cache.js";
 import { 
   PROFILE_CACHE_TTL_SECONDS, 
@@ -52,12 +52,26 @@ export class UserQueryUseCases {
 
   /**
    * Mengambil history foto profil dengan URL Public.
+   * Jumlah item per response dibatasi agar history tidak membengkak.
+   *
+   * @param {string} userId
+   * @param {number} page
+   * @param {number} limit
    */
-  async getUserProfilePictures(userId) {
+  async getUserProfilePictures(userId, page = 1, limit = AVATAR_LIMITS.HISTORY_DEFAULT_LIMIT) {
+    const safePage = Number.isInteger(page) && page > 0 ? page : 1;
+    const safeLimit = Number.isInteger(limit) && limit > 0
+      ? Math.min(limit, AVATAR_LIMITS.HISTORY_MAX_LIMIT)
+      : AVATAR_LIMITS.HISTORY_DEFAULT_LIMIT;
+
     return cacheAside(
-      userPicturesCacheKey(userId),
+      userPicturesCacheKey(userId, safePage, safeLimit),
       async () => {
-        const picturesFromDb = await this.context.userRepository.findAllProfilePictures(userId);
+        const picturesFromDb = await this.context.userRepository.findAllProfilePictures(
+          userId,
+          safePage,
+          safeLimit,
+        );
 
         if (!picturesFromDb || picturesFromDb.length === 0) {
           return [];

@@ -97,6 +97,19 @@ class DocumentError extends BaseError {
    * @param {string} hash
    * @returns {DocumentError}
    */
+  /**
+   * @description Dilempar saat kuota dokumen personal user sudah penuh.
+   * @param {number} limit
+   * @returns {DocumentError}
+   */
+  static PersonalDocumentQuotaExceeded(limit) {
+    return new DocumentError(
+      "PERSONAL_DOCUMENT_QUOTA_EXCEEDED",
+      409,
+      `Batas dokumen personal tercapai (maksimal ${limit} dokumen). Hapus dokumen lama terlebih dahulu.`,
+    );
+  }
+
   static DuplicateVersion(documentId, hash) {
     const err = new DocumentError(
       "DOCUMENT_VERSION_ALREADY_EXISTS",

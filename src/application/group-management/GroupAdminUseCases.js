@@ -3,6 +3,7 @@ import CommonError from "../../errors/CommonError.js";
 import { USER_QUOTAS } from "../../config/constants.js";
 import { isSameId } from "../../utils/idUtils.js";
 import { invalidateGroupCache, invalidateGroupsUserListCache } from "./GroupCacheHelper.js";
+import { invalidateUserQuotaCache } from "../users/UserCacheHelper.js";
 
 const GROUP_ROLE = Object.freeze({
   ADMIN: "admin_group",
@@ -25,7 +26,10 @@ export class GroupAdminUseCases {
 
     const group = await this.context.groupRepository.createWithAdmin(adminId, name);
 
-    await invalidateGroupsUserListCache();
+    await Promise.all([
+      invalidateGroupsUserListCache(),
+      invalidateUserQuotaCache(adminId),
+    ]);
 
     return group;
   }
@@ -66,6 +70,7 @@ export class GroupAdminUseCases {
     await Promise.all([
       invalidateGroupCache(groupId),
       invalidateGroupsUserListCache(),
+      invalidateUserQuotaCache(group.ownerId ?? group.adminId),
     ]);
   }
 }

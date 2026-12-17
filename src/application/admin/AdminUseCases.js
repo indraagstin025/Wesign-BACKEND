@@ -17,7 +17,7 @@ import PermanentDeleteDocument from "./commands/PermanentDeleteDocument.js";
  * UseCases untuk fungsionalitas Admin (Manajemen User, Dokumen, Statistik, Audit).
  */
 export class AdminUseCases {
-  constructor(adminRepository, auditService, fileStorage = null) {
+  constructor(adminRepository, auditService, fileStorage = null, avatarStorage = null) {
     this.getAllUsersUseCase = new GetAllUsers(adminRepository);
     this.getDashboardStatsUseCase = new GetDashboardStats(adminRepository);
     this.getAllDocumentsUseCase = new GetAllDocuments(adminRepository);
@@ -26,8 +26,8 @@ export class AdminUseCases {
     this.getDeletedDocumentsUseCase = new GetDeletedDocuments(adminRepository);
 
     this.createNewUserUseCase = new CreateNewUser(adminRepository, auditService);
-    this.updateUserUseCase = new UpdateUser(adminRepository);
-    this.deleteUserUseCase = new DeleteUser(adminRepository, auditService);
+    this.updateUserUseCase = new UpdateUser(adminRepository, auditService);
+    this.deleteUserUseCase = new DeleteUser(adminRepository, auditService, avatarStorage);
     this.forceDeleteDocumentUseCase = new ForceDeleteDocument(adminRepository, auditService, fileStorage);
     this.updateReportStatusUseCase = new UpdateReportStatus(adminRepository, auditService);
     this.restoreDocumentUseCase = new RestoreDocument(adminRepository);
@@ -42,8 +42,8 @@ export class AdminUseCases {
     return this.createNewUserUseCase.execute(userData, adminId, req);
   }
 
-  async updateUser(userId, updateData) {
-    return this.updateUserUseCase.execute(userId, updateData);
+  async updateUser(userId, updateData, adminId = null, req = null) {
+    return this.updateUserUseCase.execute(userId, updateData, adminId, req);
   }
 
   async deleteUser(userId, adminId, req) {
@@ -78,12 +78,12 @@ export class AdminUseCases {
     return this.getAllAuditLogsUseCase.execute(page, limit);
   }
 
-  async getAllReports() {
-    return this.getAllReportsUseCase.execute();
+  async getAllReports(page = 1, limit = 10, status = null) {
+    return this.getAllReportsUseCase.execute(page, limit, status);
   }
 
-  async updateReportStatus(reportId, status, adminId, req) {
-    return this.updateReportStatusUseCase.execute(reportId, status, adminId, req);
+  async updateReportStatus(adminId, reportId, status, req) {
+    return this.updateReportStatusUseCase.execute(adminId, reportId, status, req);
   }
 }
 

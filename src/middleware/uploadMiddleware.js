@@ -1,6 +1,6 @@
 import multer from 'multer';
 
-import { DOCUMENT_LIMITS } from '../config/constants.js';
+import { AVATAR_LIMITS, DOCUMENT_LIMITS } from '../config/constants.js';
 import { checkMagicBytes } from '../utils/fileSignature.js';
 
 
@@ -119,7 +119,7 @@ const withErrorHandling = (multerInstance, maxFileSizeBytes) => {
 const uploadPersonalDocRaw = createMulterRaw(documentFileFilter, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
 const uploadGroupDocRaw = createMulterRaw(documentFileFilter, DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE);
 const uploadPackageDocRaw = createMulterRaw(documentFileFilter, DOCUMENT_LIMITS.PACKAGE_MAX_FILE_SIZE);
-const uploadImgRaw = createMulterRaw(imageFileFilter, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
+const uploadImgRaw = createMulterRaw(imageFileFilter, AVATAR_LIMITS.MAX_FILE_SIZE);
 const uploadPdfRaw = createMulterRaw(pdfFileFilter, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
 
 export const uploadPersonalDocument = withErrorHandling(uploadPersonalDocRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
@@ -128,7 +128,7 @@ export const uploadPackageDocument = withErrorHandling(uploadPackageDocRaw, DOCU
 
 // Backward compatibility untuk import lama. Default dokumen tunggal = personal/group 10 MB.
 export const uploadDocument = uploadPersonalDocument;
-export const uploadImage = withErrorHandling(uploadImgRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
+export const uploadImage = withErrorHandling(uploadImgRaw, AVATAR_LIMITS.MAX_FILE_SIZE);
 export const uploadPdfForVerification = withErrorHandling(uploadPdfRaw, DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE);
 // ==========================================
 // [BUG-27 FIX] Limit file untuk Multer upload.
@@ -204,6 +204,14 @@ export const uploadGroupDocumentWithValidation = [
 
 export const uploadImageWithValidation = [
     uploadImage.single("file"),
+    validateSingleFileMagicBytes,
+];
+
+// Avatar memakai nama field `profilePicture` dan batas 2 MB. Magic bytes
+// diperiksa di sini, lalu use case melakukan re-encode sharp secara fail-closed.
+export const uploadAvatar = uploadImage;
+export const uploadAvatarWithValidation = [
+    uploadAvatar.single("profilePicture"),
     validateSingleFileMagicBytes,
 ];
 

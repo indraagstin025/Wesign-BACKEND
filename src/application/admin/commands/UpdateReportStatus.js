@@ -1,4 +1,12 @@
 import CommonError from "../../../errors/CommonError.js";
+import { AUDIT_TARGET_TYPE } from "../../../config/constants.js";
+
+const VALID_STATUSES = Object.freeze([
+  "PENDING",
+  "IN_PROGRESS",
+  "RESOLVED",
+  "REJECTED",
+]);
 
 export default class UpdateReportStatus {
   constructor(adminRepository, auditService) {
@@ -7,9 +15,17 @@ export default class UpdateReportStatus {
   }
 
   async execute(adminId, reportId, status, req) {
-    const validStatuses = ["PENDING", "IN_PROGRESS", "RESOLVED", "REJECTED"];
-    if (!validStatuses.includes(status)) {
+    if (!VALID_STATUSES.includes(status)) {
       throw CommonError.BadRequest("Status laporan tidak valid.");
+    }
+
+    const previousReport =
+      typeof this.adminRepository.findReportById === "function"
+        ? await this.adminRepository.findReportById(reportId)
+        : null;
+
+    if (!previousReport) {
+      throw CommonError.NotFound(`Laporan dengan ID ${reportId} tidak ditemukan.`);
     }
 
     const updatedReport = await this.adminRepository.updateReportStatus(reportId, status);
@@ -18,9 +34,20 @@ export default class UpdateReportStatus {
       await this.auditService.log(
         "RESOLVE_USER_REPORT",
         adminId,
-        reportId,
-        `Admin mengubah status laporan menjadi ${status}`,
-        req
+        previousReport.userId,
+        `Admin mengubah status laporan dari ${previousReport.status} menjadi ${status}.`,
+        req,
+        {
+          targetType: AUDIT_TARGET_TYPE.USER,
+          previousData: {
+            reportId,
+            status: previousReport.status,
+          },
+          newData: {
+            reportId,
+            status,
+          },
+        },
       );
     }
 

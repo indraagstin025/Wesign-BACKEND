@@ -41,8 +41,18 @@ export default (adminController) => {
   );
 
   // --- [BARU] User Reports (Feedback/Bug) ---
-  router.get("/reports", adminController.getAllReports);
-  router.patch("/reports/:reportId", adminController.updateReportStatus);
+  router.get(
+    "/reports",
+    ...adminValidation.getAllReports,
+    validate,
+    adminController.getAllReports,
+  );
+  router.patch(
+    "/reports/:reportId",
+    ...adminValidation.updateReportStatus,
+    validate,
+    adminController.updateReportStatus,
+  );
 
   // --- Trash Management (Soft Delete) ---
   router.get("/trash", adminController.getTrash);

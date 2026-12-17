@@ -1,7 +1,8 @@
 import asyncHandler from "../utils/asyncHandler.js";
 import { formatAvatarUrl } from "../utils/urlHelper.js";
 import { sendSuccess } from "../utils/responseHelper.js";
-import CommonError from "../errors/CommonError.js";
+import { toProfileUpdateDTO } from "../application/users/UserProfileDTO.js";
+import { AVATAR_LIMITS } from "../config/constants.js";
 
 /**
  * Membuat instance UserController dengan Dependency Injection.
@@ -36,7 +37,8 @@ export const createUserController = (userService) => {
     updateMyProfile: asyncHandler(async (req, res) => {
       const userId = req.user.id;
       const file = req.file;
-      const { profilePictureId, ...updateData } = req.body;
+      const { profilePictureId } = req.body;
+      const updateData = toProfileUpdateDTO(req.body);
 
       let updatedData;
 
@@ -46,11 +48,11 @@ export const createUserController = (userService) => {
       } 
       // Skenario 2, 3, 4: Update dengan Foto Baru / Lama / Teks saja
       else if (file) {
-        updatedData = await userService.updateUserProfileWithNewPicture(userId, updateData, file);
+        updatedData = await userService.updateUserProfileWithNewPicture(userId, updateData, file, req);
       } else if (profilePictureId) {
-        updatedData = await userService.updateUserProfileWithOldPicture(userId, updateData, profilePictureId);
+        updatedData = await userService.updateUserProfileWithOldPicture(userId, updateData, profilePictureId, req);
       } else {
-        const user = await userService.updateUserProfile(userId, updateData);
+        const user = await userService.updateUserProfile(userId, updateData, req);
         const pictures = await userService.getUserProfilePictures(userId);
         updatedData = { user, profilePictures: pictures };
       }
@@ -79,7 +81,9 @@ export const createUserController = (userService) => {
      */
     getProfilePictures: asyncHandler(async (req, res) => {
       const userId = req.user.id;
-      const pictures = await userService.getUserProfilePictures(userId);
+      const page = Number.parseInt(req.query.page, 10) || 1;
+      const limit = Number.parseInt(req.query.limit, 10) || AVATAR_LIMITS.HISTORY_DEFAULT_LIMIT;
+      const pictures = await userService.getUserProfilePictures(userId, page, limit);
 
       const formattedPictures = pictures.map((pic) => ({
         ...pic,
@@ -97,7 +101,7 @@ export const createUserController = (userService) => {
       const userId = req.user.id;
       const { pictureId } = req.params;
 
-      const result = await userService.deleteUserProfilePicture(userId, pictureId);
+      const result = await userService.deleteUserProfilePicture(userId, pictureId, req);
 
       if (result.user) {
         result.user.profilePictureUrl = formatAvatarUrl(result.user.profilePictureUrl);
@@ -130,11 +134,7 @@ export const createUserController = (userService) => {
       const userId = req.user.id;
       const { tourKey } = req.body;
 
-      if (!tourKey) {
-        throw CommonError.BadRequest("tourKey wajib diisi.");
-      }
-
-      const updatedProgress = await userService.updateTourProgress(userId, tourKey);
+      const updatedProgress = await userService.updateTourProgress(userId, tourKey, req);
       return sendSuccess(res, `Tour '${tourKey}' berhasil disimpan.`, updatedProgress);
     }),
 
@@ -146,7 +146,7 @@ export const createUserController = (userService) => {
       const userId = req.user.id;
       const { title, description } = req.body;
 
-      const report = await userService.createReport(userId, { title, description });
+      const report = await userService.createReport(userId, { title, description }, req);
       return sendSuccess(res, "Laporan berhasil dikirim, terima kasih atas masukan Anda.", report, 201);
     }),
   };

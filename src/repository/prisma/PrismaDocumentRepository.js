@@ -4,7 +4,7 @@ import DocumentRepository from "../interface/DocumentRepository.js";
  */
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
-import { DOCUMENT_TYPES } from "../../config/constants.js";
+import { DOCUMENT_TYPES, USER_QUOTAS } from "../../config/constants.js";
 import {
   DocumentScope,
   scopeToWhere,
@@ -51,6 +51,31 @@ export class PrismaDocumentRepository extends DocumentRepository {
       return await this.prisma.$transaction(async (tx) => {
         if (!DocumentScope.isPackageItemType(type)) {
           const personalScopeWhere = scopeToWhere(DocumentScope.personal(userId));
+
+          // Kuota personal ditegakkan di transaksi yang sama dengan create.
+          // Row user dikunci agar dua upload paralel tidak sama-sama lolos
+          // saat count berada tepat di bawah batas.
+          if (typeof tx.$queryRaw === "function") {
+            await tx.$queryRaw`
+              SELECT "id"
+              FROM "users"
+              WHERE "id" = ${userId}::uuid
+              FOR UPDATE
+            `;
+          }
+
+          const personalDocsCount = await tx.document.count({
+            where: {
+              ...personalScopeWhere,
+              deletedAt: null,
+            },
+          });
+          if (personalDocsCount >= USER_QUOTAS.MAX_PERSONAL_DOCS) {
+            throw DocumentError.PersonalDocumentQuotaExceeded(
+              USER_QUOTAS.MAX_PERSONAL_DOCS,
+            );
+          }
+
           const dupHash = await tx.documentVersion.findFirst({
             where: {
               hash,

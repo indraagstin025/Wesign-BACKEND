@@ -43,6 +43,32 @@ class UserError extends BaseError {
   static DuplicateProfilePicture(message = "Foto ini sudah pernah diunggah sebelumnya.") {
     return new UserError("DUPLICATE_PROFILE_PICTURE", 409, message); 
   }
+
+  /**
+   * @description Error saat kuota riwayat foto profil sudah penuh.
+   * @param {number} limit
+   * @returns {UserError}
+   */
+  static ProfilePictureQuotaReached(limit) {
+    return new UserError(
+      "PROFILE_PICTURE_QUOTA_REACHED",
+      409,
+      `Batas riwayat foto profil tercapai (maksimal ${limit} foto). Hapus foto lama terlebih dahulu.`,
+    );
+  }
+
+  /**
+   * @description Error saat jumlah key tour progress melewati batas.
+   * @param {number} limit
+   * @returns {UserError}
+   */
+  static TourProgressLimitReached(limit) {
+    return new UserError(
+      "TOUR_PROGRESS_LIMIT_REACHED",
+      409,
+      `Batas key tour progress tercapai (maksimal ${limit} key).`,
+    );
+  }
 }
 
 export default UserError;

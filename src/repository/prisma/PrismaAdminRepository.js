@@ -9,6 +9,73 @@ export class PrismaAdminRepository extends AdminRepository {
     this.prisma = prisma;
   }
 
+  /**
+   * Mengambil satu user dengan field yang aman untuk audit diff.
+   * Password dan hash tidak pernah dipilih.
+   */
+  async findUserById(userId) {
+    return this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        phoneNumber: true,
+        title: true,
+        company: true,
+        address: true,
+        profilePictureUrl: true,
+        isSuperAdmin: true,
+        userStatus: true,
+        isVerified: true,
+        googleId: true,
+        authProvider: true,
+        deletedAt: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+  }
+
+  /**
+   * Mengambil seluruh path avatar user sebelum baris foto dihapus.
+   */
+  async findUserAvatarPaths(userId) {
+    const [user, pictures] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { profilePictureUrl: true },
+      }),
+      this.prisma.userProfilePicture.findMany({
+        where: { userId },
+        select: { url: true },
+      }),
+    ]);
+
+    const paths = new Set();
+    if (user?.profilePictureUrl) paths.add(user.profilePictureUrl);
+    for (const picture of pictures) {
+      if (picture.url) paths.add(picture.url);
+    }
+
+    return [...paths];
+  }
+
+  /**
+   * Menghapus baris riwayat foto dan melepaskan URL avatar user.
+   * Dipanggil setelah soft delete user.
+   */
+  async purgeUserProfilePictures(userId) {
+    return this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.userProfilePicture.deleteMany({ where: { userId } });
+      await tx.user.update({
+        where: { id: userId },
+        data: { profilePictureUrl: null },
+      });
+      return deleted.count;
+    });
+  }
+
   async findAllUsers() {
     return this.prisma.user.findMany({
       select: {
@@ -33,7 +100,7 @@ export class PrismaAdminRepository extends AdminRepository {
     // Hash password
     let hashedPassword = null;
     if (password) {
-        hashedPassword = await bcrypt.hash(password, 10);
+        hashedPassword = await bcrypt.hash(password, 12);
     }
 
     try {
@@ -65,8 +132,7 @@ export class PrismaAdminRepository extends AdminRepository {
     }
   }
 
-  async updateUserById(userId, dataToUpdate) {
-    const prismaUpdateData = { ...dataToUpdate };
+  async updateUserById(userId, dataToUpdate) {    const prismaUpdateData = { ...dataToUpdate };
     
     if (Object.prototype.hasOwnProperty.call(prismaUpdateData, "email") && prismaUpdateData.email !== undefined) {
       prismaUpdateData.email = normalizeEmail(prismaUpdateData.email);
@@ -74,7 +140,7 @@ export class PrismaAdminRepository extends AdminRepository {
 
     // Hash password if updating
     if (prismaUpdateData.password) {
-        prismaUpdateData.password = await bcrypt.hash(prismaUpdateData.password, 10);
+        prismaUpdateData.password = await bcrypt.hash(prismaUpdateData.password, 12);
     }
 
     try {
@@ -88,6 +154,20 @@ export class PrismaAdminRepository extends AdminRepository {
       }
       throw CommonError.DatabaseError(`Gagal update profil user: ${dbError.message}`);
     }
+  }
+
+  /**
+   * Mencabut seluruh refresh token user. Dipakai saat admin mengubah
+   * password atau menonaktifkan akun.
+   *
+   * @param {string} userId
+   */
+  async revokeAllUserSessions(userId) {
+    if (!userId) return { count: 0 };
+    return this.prisma.refreshToken.updateMany({
+      where: { userId, isRevoked: false },
+      data: { isRevoked: true, revokedAt: new Date() },
+    });
   }
 
   /**
@@ -302,16 +382,46 @@ export class PrismaAdminRepository extends AdminRepository {
     }
   }
   /**
-   * Mengambil semua laporan user dengan pagination (optional)
+   * Mengambil laporan user dengan pagination dan filter status.
    */
-  async findAllReports() {
-    return this.prisma.userReport.findMany({
-      orderBy: { createdAt: "desc" },
-      include: {
-        user: {
-          select: { name: true, email: true, profilePictureUrl: true },
+  async findAllReports(page = 1, limit = 10, status = null) {
+    const safePage = Number.isInteger(page) && page > 0 ? page : 1;
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 10;
+    const where = status ? { status } : {};
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.userReport.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+        include: {
+          user: {
+            select: { name: true, email: true, profilePictureUrl: true },
+          },
         },
+      }),
+      this.prisma.userReport.count({ where }),
+    ]);
+
+    return {
+      data,
+      meta: {
+        total,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
       },
+    };
+  }
+
+  /**
+   * Mengambil satu laporan untuk audit status lama/baru.
+   */
+  async findReportById(reportId) {
+    return this.prisma.userReport.findUnique({
+      where: { id: reportId },
+      select: { id: true, status: true, userId: true, title: true },
     });
   }
 

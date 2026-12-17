@@ -41,7 +41,8 @@ export const createAdminController = (adminService) => {
      */
     updateUser: asyncHandler(async (req, res) => {
       const { userId } = req.params;
-      const updatedUser = await adminService.updateUser(userId, req.body);
+      const adminId = req.user.id;
+      const updatedUser = await adminService.updateUser(userId, req.body, adminId, req);
 
       return sendSuccess(res, "User berhasil diperbaharui.", updatedUser);
     }),
@@ -125,8 +126,12 @@ export const createAdminController = (adminService) => {
      * @access Admin only
      */
     getAllReports: asyncHandler(async (req, res) => {
-      const reports = await adminService.getAllReports();
-      return sendSuccess(res, "Daftar laporan berhasil diambil.", reports);
+      const page = Number.parseInt(req.query.page, 10) || 1;
+      const limit = Number.parseInt(req.query.limit, 10) || 10;
+      const status = typeof req.query.status === "string" ? req.query.status : null;
+
+      const result = await adminService.getAllReports(page, limit, status);
+      return sendSuccess(res, "Daftar laporan berhasil diambil.", result);
     }),
 
     /**

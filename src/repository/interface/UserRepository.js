@@ -43,6 +43,47 @@ class UserRepository {
   }
 
   /**
+     * @description Menggabungkan satu key tour progress secara atomik dengan row lock.
+     * Melempar UserError.TourProgressLimitReached bila jumlah key melebihi batas.
+     * @param {string} userId
+     * @param {string} tourKey
+     * @param {number} maxKeys
+     * @returns {Promise<object|null>} Progress terbaru atau null bila user tidak ada.
+     */
+  async mergeTourProgress(userId, tourKey, maxKeys) {
+    throw new Error("Metode mergeTourProgress belum diimplementasikan.");
+  }
+
+  /**
+     * @description Membuat foto profil baru sekaligus mengaktifkannya dalam satu transaksi.
+     * @param {string} userId
+     * @param {object} pictureData - { url, hash }
+     * @param {object} profileUpdates - Field profil yang ikut diperbarui.
+     */
+  async createProfilePictureAndActivate(userId, pictureData, profileUpdates = {}) {
+    throw new Error("Metode createProfilePictureAndActivate belum diimplementasikan.");
+  }
+
+  /**
+     * @description Mengaktifkan foto lama milik user dan memperbarui profil dalam satu transaksi.
+     * @param {string} userId
+     * @param {string} pictureId
+     * @param {object} profileUpdates
+     */
+  async selectProfilePictureForUser(userId, pictureId, profileUpdates = {}) {
+    throw new Error("Metode selectProfilePictureForUser belum diimplementasikan.");
+  }
+
+  /**
+     * @description Menghapus foto profil milik user secara transaksional.
+     * @param {string} userId
+     * @param {string} pictureId
+     */
+  async deleteProfilePictureForUser(userId, pictureId) {
+    throw new Error("Metode deleteProfilePictureForUser belum diimplementasikan.");
+  }
+
+  /**
      * @description Menyimpan data foto profil baru ke database.
      */
   async createProfilePicture(userId, pictureData) {

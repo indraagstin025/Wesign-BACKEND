@@ -6,8 +6,8 @@ export default class AuditService {
   }
 
   async log(action, actorId, targetId, description, req = null, options = {}) {
-    const ipAddress = req ? getRealIpAddress(req) : null;
-    const userAgent = req ? req.headers?.["user-agent"] || null : null;
+    const ipAddress = options.ipAddress || (req ? getRealIpAddress(req) : null);
+    const userAgent = options.userAgent || (req ? req.headers?.["user-agent"] || null : null);
 
     return this.auditRepository.createLog({
       action,

@@ -42,6 +42,21 @@ export const USER_QUOTAS = {
   MAX_PERSONAL_DOCS: 200,
 };
 
+/**
+ * Batas avatar profil. Nilai ini sengaja dipisahkan dari limit dokumen:
+ * avatar adalah gambar kecil, bukan berkas 10 MB.
+ */
+export const AVATAR_LIMITS = Object.freeze({
+  MAX_FILE_SIZE: 2 * MB,
+  MAX_INPUT_DIMENSION: 8192,
+  OUTPUT_DIMENSION: 512,
+  OUTPUT_QUALITY: 85,
+  MAX_PICTURES: 10,
+  MAX_TOUR_KEYS: 30,
+  HISTORY_DEFAULT_LIMIT: 20,
+  HISTORY_MAX_LIMIT: 50,
+});
+
 export const DOCUMENT_STATUS = {
   PENDING: "pending",
   FINALIZING: "finalizing",

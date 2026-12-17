@@ -3,7 +3,13 @@ import authMiddleware from "../middleware/authMiddleware.js";
 import { checkAdminRole } from "../middleware/roleMiddleware.js";
 import { userValidation } from "../validators/userValidator.js";
 import { validate } from "../middleware/validate.js";
-import { uploadImage } from "../middleware/uploadMiddleware.js";
+import { uploadAvatarWithValidation } from "../middleware/uploadMiddleware.js";
+import {
+  conditionalAvatarUploadRateLimiter,
+  tourProgressRateLimiter,
+  userReportDailyRateLimiter,
+  userReportHourlyRateLimiter,
+} from "../middleware/rateLimitMiddleware.js";
 
 export default (userController, adminController) => {
   const router = express.Router();
@@ -18,7 +24,15 @@ export default (userController, adminController) => {
    * @route   PUT /api/users/me
    * @desc    Perbarui profil user yang sedang login (data, upload baru, atau pakai foto lama)
    */
-  router.put("/me", authMiddleware, uploadImage.single("profilePicture"), userValidation.updateProfile, validate, userController.updateMyProfile);
+  router.put(
+    "/me",
+    authMiddleware,
+    uploadAvatarWithValidation,
+    conditionalAvatarUploadRateLimiter,
+    userValidation.updateProfile,
+    validate,
+    userController.updateMyProfile,
+  );
 
   /**
    * @route   GET /api/users/me/quota
@@ -51,6 +65,9 @@ export default (userController, adminController) => {
   router.patch(
     "/me/tour-progress",
     authMiddleware,
+    tourProgressRateLimiter,
+    userValidation.tourProgress,
+    validate,
     userController.updateTourProgress
   );
 
@@ -58,7 +75,15 @@ export default (userController, adminController) => {
    * @route   POST /api/users/reports
    * @desc    Kirim laporan bug/feedback
    */
-  router.post("/reports", authMiddleware, userController.createReport);
+  router.post(
+    "/reports",
+    authMiddleware,
+    userReportHourlyRateLimiter,
+    userReportDailyRateLimiter,
+    userValidation.createReport,
+    validate,
+    userController.createReport,
+  );
 
   return router;
 };

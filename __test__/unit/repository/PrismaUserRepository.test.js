@@ -2,7 +2,7 @@ import { jest } from "@jest/globals";
 import PrismaUserRepository from "../../../src/repository/prisma/PrismaUserRepository.js";
 import CommonError from "../../../src/errors/CommonError.js";
 
-describe("PrismaUserRepository — Email Handling & Validation", () => {
+describe("PrismaUserRepository - Email Handling & Profile Allowlist", () => {
   let mockPrisma;
   let userRepository;
 
@@ -59,57 +59,83 @@ describe("PrismaUserRepository — Email Handling & Validation", () => {
     });
   });
 
-  describe("update", () => {
-    it("menormalisasi email saat ada properti email dengan casing campuran", async () => {
-      mockPrisma.user.update.mockImplementation(({ data }) => Promise.resolve({ id: "u-1", ...data }));
-
-      const result = await userRepository.update("u-1", {
-        email: "   Updated.Email@EXAMPLE.COM   ",
-      });
-
-      expect(mockPrisma.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: "u-1" },
-          data: expect.objectContaining({
-            email: "updated.email@example.com",
-          }),
-        })
-      );
-      expect(result.email).toBe("updated.email@example.com");
-    });
-
-    it("menolak pembaruan jika properti email dikirimkan sebagai string kosong", async () => {
+  describe("update allowlist", () => {
+    it("menolak perubahan email melalui repository profil user", async () => {
       await expect(
-        userRepository.update("u-1", {
-          email: "",
-        })
-      ).rejects.toThrow(CommonError);
-
-      await expect(
-        userRepository.update("u-1", {
-          email: "   ",
-        })
+        userRepository.update("u-1", { email: "attacker@example.com" })
       ).rejects.toThrow(CommonError);
 
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
     });
 
-    it("membiarkan update berjalan normal jika properti email tidak disertakan", async () => {
+    it("menolak field sensitif seperti userStatus dan isSuperAdmin", async () => {
+      await expect(
+        userRepository.update("u-1", { userStatus: "SUSPENDED" })
+      ).rejects.toThrow(CommonError);
+
+      await expect(
+        userRepository.update("u-1", { isSuperAdmin: true })
+      ).rejects.toThrow(CommonError);
+
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it("mengizinkan field profil dan company", async () => {
       mockPrisma.user.update.mockImplementation(({ data }) => Promise.resolve({ id: "u-1", ...data }));
 
       const result = await userRepository.update("u-1", {
-        name: "Nama Baru Saja",
+        name: "Nama Baru",
+        company: "PT Contoh",
+        address: "Jl. Contoh 1",
       });
 
       expect(mockPrisma.user.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: "u-1" },
           data: expect.objectContaining({
-            name: "Nama Baru Saja",
+            name: "Nama Baru",
+            company: "PT Contoh",
+            address: "Jl. Contoh 1",
           }),
         })
       );
-      expect(result.email).toBeUndefined();
+      expect(result.company).toBe("PT Contoh");
+    });
+
+    it("mengizinkan profilePictureUrl dan tourProgress untuk jalur internal", async () => {
+      mockPrisma.user.update.mockImplementation(({ data }) => Promise.resolve({ id: "u-1", ...data }));
+
+      await userRepository.update("u-1", {
+        profilePictureUrl: "u-1/avatar.webp",
+        tourProgress: { dashboard_intro: true },
+      });
+
+      expect(mockPrisma.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            profilePictureUrl: "u-1/avatar.webp",
+            tourProgress: { dashboard_intro: true },
+          }),
+        })
+      );
+    });
+  });
+
+  describe("findById projection", () => {
+    it("memilih company dan tourProgress agar kontrak profil konsisten", async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ id: "u-1" });
+
+      await userRepository.findById("u-1");
+
+      expect(mockPrisma.user.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "u-1" },
+          select: expect.objectContaining({
+            company: true,
+            tourProgress: true,
+          }),
+        })
+      );
     });
   });
 });

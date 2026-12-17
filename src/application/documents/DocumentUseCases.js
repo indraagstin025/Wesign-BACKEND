@@ -6,6 +6,7 @@ import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
 import { invalidatePattern } from "../../lib/cache.js";
 import { docsListInvalidationPattern } from "../../utils/cacheKeys.js";
+import { invalidateUserQuotaCache } from "../users/UserCacheHelper.js";
 import logger from "../../utils/logger.js";
 
 import { DocumentUploadUseCases } from "./DocumentUploadUseCases.js";
@@ -128,7 +129,10 @@ export class DocumentUseCases {
   async _invalidateDocsListCache(userId) {
     if (!userId) return;
     try {
-      await invalidatePattern(docsListInvalidationPattern(userId));
+      await Promise.all([
+        invalidatePattern(docsListInvalidationPattern(userId)),
+        invalidateUserQuotaCache(userId),
+      ]);
     } catch (err) {
       logger.warn(`[DocumentUseCases] Gagal invalidasi cache docs list untuk user ${userId}: ${err.message}`);
     }
