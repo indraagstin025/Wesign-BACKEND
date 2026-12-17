@@ -2,6 +2,7 @@ import rateLimit, { MemoryStore } from "express-rate-limit";
 import { RedisStore } from "rate-limit-redis";
 import { getClient, isReady } from "../lib/cache.js";
 import { getRealIpAddress } from "../utils/requestHelper.js";
+import logger from "../utils/logger.js";
 
 /**
  * Dynamic Redis Store adapter untuk express-rate-limit.
@@ -35,7 +36,7 @@ class DynamicRedisStore {
             this.redisStore.init(this.options);
           }
         } catch (err) {
-          console.warn(`[RateLimit] Gagal inisialisasi RedisStore (${this.prefix}):`, err.message);
+          logger.warn(`[RateLimit] Gagal inisialisasi RedisStore (${this.prefix}): ${err.message}`);
           this.redisStore = null;
         }
       }
@@ -48,7 +49,7 @@ class DynamicRedisStore {
     try {
       return await this._getStore().increment(key);
     } catch (err) {
-      console.warn(`[RateLimit] Error pada store increment (${this.prefix}):`, err.message);
+      logger.warn(`[RateLimit] Error pada store increment (${this.prefix}): ${err.message}`);
       return await this.memoryStore.increment(key);
     }
   }

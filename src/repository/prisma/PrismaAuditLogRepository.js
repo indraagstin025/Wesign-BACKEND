@@ -1,5 +1,6 @@
 import AuditLogRepository from "../interface/AuditLogRepository.js";
 import CommonError from "../../errors/CommonError.js";
+import logger from "../../utils/logger.js";
 
 export class PrismaAuditLogRepository extends AuditLogRepository {
   constructor(prisma) {
@@ -27,7 +28,7 @@ export class PrismaAuditLogRepository extends AuditLogRepository {
         },
       });
     } catch (error) {
-      console.error("[AuditLog] Gagal menyimpan log ke DB:", error.message);
+      logger.error(`[AuditLog] Gagal menyimpan log ke DB: ${error.message}`);
       return null;
     }
   }

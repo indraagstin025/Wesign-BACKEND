@@ -1,3 +1,5 @@
+import logger from "../../utils/logger.js";
+
 /**
  * RealtimeEmitter
  *
@@ -25,7 +27,7 @@ export class RealtimeEmitter {
     } catch (err) {
       // Best-effort — log saja, jangan propagate ke caller karena emit
       // bukan bagian dari kontrak data integrity.
-      console.warn(
+      logger.warn(
         `[RealtimeEmitter] emit gagal group=${groupId} event=${event}: ${err?.message || err}`
       );
     }

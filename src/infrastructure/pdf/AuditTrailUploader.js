@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import logger from "../../utils/logger.js";
 
 /**
  * @file AuditTrailUploader.js
@@ -51,7 +52,7 @@ export class AuditTrailUploader {
       await this.fileStorage.uploadFile(auditPath, buffer, "application/pdf");
       return auditPath;
     } catch (err) {
-      console.warn(`[AuditTrailUploader] Gagal upload audit trail: ${err.message}`);
+      logger.warn(`[AuditTrailUploader] Gagal upload audit trail: ${err.message}`);
       return null;
     }
   }

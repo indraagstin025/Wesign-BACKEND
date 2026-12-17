@@ -1,3 +1,5 @@
+import logger from "../utils/logger.js";
+
 const parseOrigins = (value) =>
   String(value || "")
     .split(",")
@@ -25,7 +27,7 @@ export const allowedOrigins = [
 ];
 
 if (process.env.NODE_ENV === "production" && allowedOrigins.length === 0) {
-  console.warn(
+  logger.warn(
     "[CORS] Tidak ada origin yang dikonfigurasi. Set CORS_ALLOWED_ORIGINS atau FRONTEND_URL di production.",
   );
 }

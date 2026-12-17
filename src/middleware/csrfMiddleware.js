@@ -10,6 +10,7 @@ import { ACCESS_COOKIE_NAME } from "../utils/authCookieHelper.js";
 import { set, getJSON, invalidate as cacheInvalidate, isReady } from "../lib/cache.js";
 import { jwtVerifyOptions } from "../config/authJwt.js";
 import { isAllowedOrigin } from "../config/corsOrigins.js";
+import logger from "../utils/logger.js";
 
 const CSRF_TOKEN_TTL_SECONDS = 24 * 60 * 60;
 const CSRF_TOKEN_TTL_MS = CSRF_TOKEN_TTL_SECONDS * 1000;
@@ -122,7 +123,7 @@ const invalidateRedisUserTokens = async (safeUserId) => {
     const deleted = await client.del(keysToDelete);
     return deleted;
   } catch (err) {
-    console.warn("[csrf] invalidateUserTokens fail:", err.message);
+    logger.warn(`[csrf] invalidateUserTokens fail: ${err.message}`);
     return 0;
   }
 };
@@ -190,7 +191,7 @@ export const generateCsrfToken = async (userId) => {
       ]);
       return token;
     } catch (err) {
-      console.warn("[csrf] Redis write gagal, memakai memory fallback:", err.message);
+      logger.warn(`[csrf] Redis write gagal, memakai memory fallback: ${err.message}`);
     }
   }
 
@@ -238,7 +239,7 @@ export const csrfValidation = async (req, res, next) => {
       return next(AuthError.InvalidToken("CSRF token tidak terkait dengan user saat ini."));
     }
   } catch (err) {
-    console.warn("[csrf] Lookup error:", err.message);
+    logger.warn(`[csrf] Lookup error: ${err.message}`);
     return next(AuthError.InvalidToken("Sistem CSRF tidak tersedia, coba lagi sebentar."));
   }
 

@@ -12,6 +12,7 @@
 
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import QRCode from "qrcode";
+import logger from "../../utils/logger.js";
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -258,7 +259,7 @@ export class AuditTrailGenerator {
 
       yPos -= qrSize + 15;
     } catch (err) {
-      console.error("[AuditTrail] Gagal render QR:", err.message);
+      logger.error(`[AuditTrail] Gagal render QR: ${err.message}`);
     }
 
     return yPos;
@@ -433,7 +434,7 @@ export class AuditTrailGenerator {
       // Skip preview gracefully — log untuk diagnostic, jangan crash
       // generator kalau 1 signer punya image bermasalah.
       if (err?.message && err.message !== "non-data-uri-skip" && err.message !== "invalid-size") {
-        console.warn(`[AuditTrail] Skip preview signature ${signer.email || "unknown"}: ${err.message}`);
+        logger.warn(`[AuditTrail] Skip preview signature ${signer.email || "unknown"}: ${err.message}`);
       }
     }
   }

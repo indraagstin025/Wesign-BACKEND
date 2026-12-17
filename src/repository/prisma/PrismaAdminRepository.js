@@ -375,7 +375,7 @@ export class PrismaAdminRepository extends AdminRepository {
         ORDER BY 1 ASC
       `;
     } catch (error) {
-      logger.error("Gagal ambil traffic stats:", error);
+      logger.error(`Gagal ambil traffic stats: ${error.message}`);
       return []; // Return array kosong jika gagal, jangan throw error agar dashboard tetap jalan
     }
   }
@@ -437,7 +437,7 @@ export class PrismaAdminRepository extends AdminRepository {
         verifications: calcPercent(sigPersonalLast + sigGroupLast, sigPersonalPrev + sigGroupPrev),
       };
     } catch (error) {
-      console.error("Gagal ambil trends stats:", error);
+      logger.error(`Gagal ambil trends stats: ${error.message}`);
       // Fallback ke 0 agar dashboard tetap jalan.
       return { users: 0, documents: 0, groups: 0, verifications: 0 };
     }

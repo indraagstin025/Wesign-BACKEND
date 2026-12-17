@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import logger from '../../utils/logger.js';
 
 /**
  * @file imageCompressor.js
@@ -104,7 +105,7 @@ export async function compressSignatureAsset(buffer, options = {}) {
   } catch (err) {
     // Best-effort: kalau gagal compress (format unsupported, buffer corrupt,
     // dll), log warning dan return original supaya upload tetap sukses.
-    console.warn(`[imageCompressor] Gagal compress, fallback ke buffer asli: ${err.message}`);
+    logger.warn(`[imageCompressor] Gagal compress, fallback ke buffer asli: ${err.message}`);
     return {
       buffer,
       mimeType: 'image/png',

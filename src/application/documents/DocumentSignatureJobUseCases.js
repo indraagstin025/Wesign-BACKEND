@@ -1,6 +1,7 @@
 import CommonError from "../../errors/CommonError.js";
 import { buildPayloadFingerprint } from "../../utils/idempotencyFingerprint.js";
 import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
+import logger from "../../utils/logger.js";
 
 export class DocumentSignatureJobUseCases {
   constructor({ signingJobService, signatureRepository } = {}) {
@@ -143,7 +144,7 @@ export class DocumentSignatureJobUseCases {
       const createdIds = createdSignatures.map((s) => s.id);
       await this.signatureRepository.deleteManyByIds(createdIds);
     } catch (cleanupErr) {
-      console.warn(
+      logger.warn(
         `[DocumentSignatureJobUseCases] cleanup signature orphan setelah race lose gagal: ${cleanupErr.message}`,
       );
     }

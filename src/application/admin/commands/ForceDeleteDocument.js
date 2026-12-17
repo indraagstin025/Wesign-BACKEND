@@ -1,3 +1,5 @@
+import logger from "../../../utils/logger.js";
+
 export default class ForceDeleteDocument {
   constructor(adminRepository, auditService, fileStorage) {
     this.adminRepository = adminRepository;
@@ -13,7 +15,7 @@ export default class ForceDeleteDocument {
         try {
           await this.fileStorage.deleteFile(url);
         } catch (err) {
-          console.warn(`[AdminService.forceDelete] Gagal hapus file ${url}: ${err.message}`);
+          logger.warn(`[AdminService.forceDelete] Gagal hapus file ${url}: ${err.message}`);
         }
       }
     }

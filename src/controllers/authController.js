@@ -3,6 +3,7 @@ import asyncHandler from "../utils/asyncHandler.js";
 import { getFingerprint } from "../utils/requestUtils.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import AuthError from "../errors/AuthError.js";
+import logger from "../utils/logger.js";
 import { generateCsrfToken, invalidateUserTokens } from "../middleware/csrfMiddleware.js";
 import {
   setSessionCookies,
@@ -25,7 +26,7 @@ export const createAuthController = (authService, auditService = null) => {
         targetType: "USER",
       });
     } catch (error) {
-      console.warn(`[AUTH AUDIT] Gagal mencatat ${action}: ${error.message}`);
+      logger.warn(`[AUTH AUDIT] Gagal mencatat ${action}: ${error.message}`);
     }
   };
 
@@ -255,7 +256,7 @@ export const createAuthController = (authService, auditService = null) => {
 
       // 1. Tangani jika pengguna membatalkan izin / Google mengembalikan error
       if (googleError) {
-        console.warn("[OAuth] Google OAuth callback error:", googleError);
+        logger.warn(`[OAuth] Google OAuth callback error: ${googleError}`);
         res.set("Cache-Control", "no-store");
         res.set("Referrer-Policy", "no-referrer");
         return res.redirect(`${frontendUrl}/login?error=access_denied`);
@@ -263,7 +264,7 @@ export const createAuthController = (authService, auditService = null) => {
 
       // 2. Proteksi Anti-CSRF: Validasi kecocokan state
       if (!state || !storedState || state !== storedState) {
-        console.warn("[OAuth] State mismatch atau cookie hilang. Kemungkinan serangan CSRF.");
+        logger.warn("[OAuth] State mismatch atau cookie hilang. Kemungkinan serangan CSRF.");
         res.set("Cache-Control", "no-store");
         res.set("Referrer-Policy", "no-referrer");
         return res.redirect(`${frontendUrl}/login?error=csrf_detected`);
@@ -285,7 +286,7 @@ export const createAuthController = (authService, auditService = null) => {
         res.set("Referrer-Policy", "no-referrer");
         return res.redirect(`${frontendUrl}/dashboard`);
       } catch (err) {
-        console.error("[OAuth] Gagal memproses callback Google:", err.message);
+        logger.error(`[OAuth] Gagal memproses callback Google: ${err.message}`);
         const errorCode = err.code || "oauth_failed";
         res.set("Cache-Control", "no-store");
         res.set("Referrer-Policy", "no-referrer");

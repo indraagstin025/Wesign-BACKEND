@@ -6,6 +6,7 @@ import { isPdfEncrypted, isPdfImageOnly } from "../../utils/pdfValidator.js";
 import { checkMagicBytes } from "../../utils/fileSignature.js";
 import { Hasher } from "../hashing/Hasher.js";
 import { get, set } from "../../lib/cache.js";
+import logger from "../../utils/logger.js";
 
 /**
  * [BE-6] PDF validation cache.
@@ -85,7 +86,7 @@ export class FileUploadPipeline {
       if (error instanceof DocumentError || error.status) throw error;
       // [P1-11] Jangan leak internal error message ke client.
       // Log asli untuk debugging server-side, return generic message.
-      console.error("[FileUploadPipeline] PDF validation error:", error);
+      logger.error(`[FileUploadPipeline] PDF validation error: ${error?.message || error}`);
       throw CommonError.BadRequest("Gagal memvalidasi konten PDF.");
     }
 

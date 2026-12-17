@@ -1,4 +1,5 @@
 import { withNetworkRetry } from "../../utils/networkRetry.js";
+import logger from "../../utils/logger.js";
 
 const RESEND_API_URL = "https://api.resend.com/emails";
 const EMAIL_TIMEOUT_MS = Number.parseInt(process.env.EMAIL_TIMEOUT_MS || "10000", 10);
@@ -24,7 +25,7 @@ export class EmailService {
     this.fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
 
     if (!this.apiKey) {
-      console.warn("[EmailService] RESEND_API_KEY tidak ditemukan. Email tidak akan terkirim.");
+      logger.warn("[EmailService] RESEND_API_KEY tidak ditemukan. Email tidak akan terkirim.");
     }
   }
 
@@ -39,7 +40,7 @@ export class EmailService {
    */
   async send({ to, subject, html, text }) {
     if (!this.apiKey) {
-      console.warn(`[EmailService] Skipped (no API key): "${subject}" → ${to}`);
+      logger.warn(`[EmailService] Skipped (no API key): "${subject}" -> ${to}`);
       return null;
     }
 
@@ -82,7 +83,7 @@ export class EmailService {
 
       return { id: data.id };
     } catch (err) {
-      console.error(`[EmailService] Gagal kirim email ke ${to}:`, err.message);
+      logger.error(`[EmailService] Gagal kirim email ke ${to}: ${err.message}`);
       return null;
     }
   }

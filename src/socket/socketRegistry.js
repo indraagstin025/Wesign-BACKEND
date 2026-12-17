@@ -1,3 +1,5 @@
+import logger from "../utils/logger.js";
+
 let ioInstance = null;
 
 export const registerSocketServer = (io) => {
@@ -27,7 +29,7 @@ export const disconnectUserSockets = async (userId, options = {}) => {
     }
     return sockets.length;
   } catch (error) {
-    console.warn(`[socket] Gagal memutus socket user ${userId}: ${error.message}`);
+    logger.warn(`[socket] Gagal memutus socket user ${userId}: ${error.message}`);
     return 0;
   }
 };

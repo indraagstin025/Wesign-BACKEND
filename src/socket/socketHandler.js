@@ -66,7 +66,7 @@ const formatAvatarUrl = (path) => {
 
     // 3. Validasi Env & Config
     if (!SUPABASE_URL || !SUPABASE_BUCKET) {
-        console.warn("⚠️ SUPABASE_URL atau supabaseBucket belum terkonfigurasi dengan benar.");
+        logger.warn("SUPABASE_URL atau supabaseBucket belum terkonfigurasi dengan benar.");
         // Fallback: kembalikan path aslinya daripada error
         return path;
     }
@@ -150,7 +150,7 @@ export const initSocket = (io) => {
                         Number(decoded.session_started_at) || Number(decoded.iat) || null;
                 }
             } catch (err) {
-                console.error("❌ [Socket Auth] JWT Verification failed:", err.message);
+                logger.error(`[Socket Auth] JWT Verification failed: ${err.message}`);
                 socket.emit("session_expired", {
                     message: "Sesi Anda telah berakhir. Silakan login kembali.",
                     reason: err.message
@@ -225,7 +225,7 @@ export const initSocket = (io) => {
             next();
 
         } catch (err) {
-            console.error("[Socket Auth] Internal Error:", err.message);
+            logger.error(`[Socket Auth] Internal Error: ${err.message}`);
             return next(new Error("Authentication error: Internal Server Error."));
         }
     });
@@ -344,7 +344,7 @@ export const initSocket = (io) => {
                 socket.emit("current_room_users", uniqueUsers);
 
             } catch (error) {
-                console.error("Gagal fetch sockets:", error);
+                logger.error(`[Socket] Gagal fetch sockets: ${error.message}`);
             }
         });
 
@@ -417,7 +417,7 @@ export const initSocket = (io) => {
                     socket.join(`group_${gId}`);
                 }
             } catch (error) {
-                console.error("Error joining group room:", error);
+                logger.error(`[Socket] Error joining group room: ${error.message}`);
             }
         });
 

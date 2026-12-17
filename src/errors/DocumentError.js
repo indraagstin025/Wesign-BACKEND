@@ -15,15 +15,6 @@ class DocumentError extends BaseError {
   }
 
   /**
-   * @description Dilempar saat pengguna mencoba mengakses dokumen yang bukan miliknya.
-   * @returns {DocumentError}
-   */
-  // TODO: Fitur belum diimplementasikan. Kode ini belum digunakan.
-  static UnauthorizedAccess() {
-    return new DocumentError("UNAUTHORIZED_DOCUMENT_ACCESS", 403, "Anda tidak memiliki izin untuk mengakses dokumen ini.");
-  }
-
-  /**
    * @description Dilempar saat pengguna mengunggah dokumen yang kontennya sudah ada.
    * @returns {DocumentError}
    */

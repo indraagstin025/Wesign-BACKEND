@@ -3,6 +3,7 @@ import CommonError from "../../errors/CommonError.js";
 import { normalizeSignatureStatus } from "../../config/constants.js";
 // [BUG-32b FIX] Import whitelist method dari single source of truth.
 import { SIGNATURE_VALID_METHODS_LIST } from "../../config/documentConstants.js";
+import logger from "../../utils/logger.js";
 
 export class PrismaSignatureRepository extends SignatureRepository {
   constructor(prisma) {
@@ -86,7 +87,7 @@ export class PrismaSignatureRepository extends SignatureRepository {
         if (data.method === 'signature') data.method = 'canvas';
 
         if (data.method && !SIGNATURE_VALID_METHODS_LIST.includes(data.method)) {
-          console.warn(`[PrismaSignatureRepository] Invalid method "${data.method}", falling back to "canvas"`);
+          logger.warn(`[PrismaSignatureRepository] Invalid method "${data.method}", falling back to "canvas"`);
           data.method = 'canvas';
         }
       }

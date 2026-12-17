@@ -9,6 +9,7 @@ import {
   SESSION_IDLE_TTL_SECONDS,
 } from "../utils/authCookieHelper.js";
 import { jwtVerifyOptions } from "../config/authJwt.js";
+import logger from "../utils/logger.js";
 
 const ACCESS_TOKEN_SECRET = process.env.ACCESS_TOKEN_SECRET;
 
@@ -180,7 +181,7 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
     if (error.name === "TokenExpiredError") {
       throw AuthError.SessionExpired("Sesi berakhir. Silakan login kembali.");
     }
-    console.error("JWT Verification Error:", error.name || "UnknownError");
+    logger.error(`JWT Verification Error: ${error.name || "UnknownError"}`);
     throw AuthError.InvalidToken("Token tidak valid atau sudah kadaluarsa.");
   }
 });

@@ -10,6 +10,7 @@ import crypto from "crypto";
 import backblazeClient, { backblazeBucket } from "../../config/backblazeClient.js";
 import CommonError from "../../errors/CommonError.js";
 import { withNetworkRetry } from "../../utils/networkRetry.js";
+import logger from "../../utils/logger.js";
 
 /**
  * @class BackblazeFileStorage
@@ -225,7 +226,7 @@ class BackblazeFileStorage {
    */
   async deleteFile(filePath) {
     if (!filePath || typeof filePath !== "string") {
-      console.warn("[Backblaze] deleteFile dipanggil dengan filePath yang tidak valid.");
+      logger.warn("[Backblaze] deleteFile dipanggil dengan filePath yang tidak valid.");
       return;
     }
 
@@ -242,7 +243,7 @@ class BackblazeFileStorage {
       // yang melempar `NoSuchKey` / 404 — kita anggap sukses (idempotent).
       const status = err?.$metadata?.httpStatusCode;
       if (err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || status === 404) {
-        console.warn(
+        logger.warn(
           `[Backblaze] deleteFile no-op (key sudah tidak ada): ${filePath}`
         );
         return;

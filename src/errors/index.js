@@ -11,7 +11,6 @@ export { default as AuthError } from "./AuthError.js";
 export { default as DocumentError } from "./DocumentError.js";
 export { default as GroupError } from "./GroupError.js";
 export { default as SignatureError } from "./SignatureError.js";
-export { default as StorageError } from "./StorageError.js";
 export { default as UserError } from "./UserError.js";
 export { default as AdminError } from "./AdminError.js";
 export { mapWorkerError } from "./workerErrorMapper.js";

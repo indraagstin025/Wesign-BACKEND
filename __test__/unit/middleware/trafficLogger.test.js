@@ -12,6 +12,7 @@ jest.mock("../../../src/config/prismaClient.js", () => ({
 }));
 
 import { trafficLogger, flushTrafficLoggerOnShutdown } from "../../../src/middleware/trafficLogger.js";
+import logger from "../../../src/utils/logger.js";
 
 function emitRequest({ method = "GET", originalUrl = "/api/documents?token=secret123", ip = "203.0.113.5", forwardedFor = "1.2.3.4", userId = null } = {}) {
   const res = new EventEmitter();
@@ -69,7 +70,7 @@ describe("trafficLogger hardening (PERF-07)", () => {
       }),
     );
 
-    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => {});
     try {
       // Kirim 1200 request: 100 pertama langsung di-splice oleh flush pertama,
       // sisanya maksimal 1000 masuk buffer, 100 berikutnya di-drop oleh cap!

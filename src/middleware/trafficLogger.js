@@ -21,6 +21,7 @@
  * langsung).
  */
 import { getPrisma } from "../config/prismaClient.js";
+import logger from "../utils/logger.js";
 
 const FLUSH_INTERVAL_MS = 1000; // flush tiap 1 detik
 const MAX_BATCH_SIZE = 100;     // flush langsung kalau batch penuh
@@ -73,7 +74,7 @@ async function runSingleFlush() {
         // Sanitize multi-line Prisma error agar log tetap satu baris dan
         // informatif (max 300 chars supaya tidak banjirin log aggregator).
         const msg = (error?.message || String(error)).replace(/\s+/g, " ").slice(0, 300);
-        console.error(`[TrafficLogger] Gagal flush batch: ${msg}`);
+        logger.error(`[TrafficLogger] Gagal flush batch: ${msg}`);
     }
 }
 
@@ -119,7 +120,7 @@ export const trafficLogger = (req, res, next) => {
             const now = Date.now();
             if (now - lastDropWarnAt >= 10_000) {
                 lastDropWarnAt = now;
-                console.warn(`[TrafficLogger] Buffer penuh (${MAX_BUFFER_SIZE}), entri traffic baru di-drop.`);
+                logger.warn(`[TrafficLogger] Buffer penuh (${MAX_BUFFER_SIZE}), entri traffic baru di-drop.`);
             }
             return;
         }

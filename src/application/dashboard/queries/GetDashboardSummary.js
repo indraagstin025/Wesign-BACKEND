@@ -33,7 +33,7 @@ export default class GetDashboardSummary {
     results.forEach((res, index) => {
       if (res.status === "rejected") {
         failedCount += 1;
-        logger.error(`[GetDashboardSummary] Query index ${index} failed:`, res.reason);
+        logger.error(`[GetDashboardSummary] Query index ${index} failed: ${res.reason?.message || res.reason}`);
       }
     });
 

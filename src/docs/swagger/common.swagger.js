@@ -257,7 +257,6 @@
  *         - File PDF invalid/corrupt
  *         - Signature position invalid (out of bounds)
  *         - Quota limit tercapai
- *         - Payment transaction failed
  *       content:
  *         application/json:
  *           schema:
@@ -301,7 +300,7 @@
  *         Penyebab umum:
  *         - Database connection error
  *         - Storage service error
- *         - Third-party API (Midtrans, etc) failure
+ *         - Third-party API (Storage, Email, WhatsApp) failure
  *         - Unhandled exception
  *       content:
  *         application/json:

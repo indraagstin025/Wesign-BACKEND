@@ -13,6 +13,7 @@
  */
 
 const RETENTION_DAYS = 30;
+import logger from "../utils/logger.js";
 
 /**
  * Hitung batas retensi: record dengan deletedAt sebelum tanggal ini dianggap expired.
@@ -40,7 +41,7 @@ async function deleteDocumentVersionFiles(expiredDocs, fileStorage) {
           await fileStorage.deleteFile(filePath);
           filesDeleted++;
         } catch (err) {
-          console.warn(`[Cleanup] Gagal hapus file ${filePath}:`, err.message);
+          logger.warn(`[Cleanup] Gagal hapus file ${filePath}: ${err.message}`);
         }
       }
     }
@@ -68,7 +69,7 @@ async function cleanupExpiredDocuments(prisma, fileStorage, cutoffDate) {
     });
 
     if (expiredDocs.length === 0) {
-      console.log("[Cleanup] Tidak ada dokumen expired di trash.");
+      logger.info("[Cleanup] Tidak ada dokumen expired di trash.");
       return { documents: 0, files: 0 };
     }
 
@@ -80,12 +81,12 @@ async function cleanupExpiredDocuments(prisma, fileStorage, cutoffDate) {
       DELETE FROM "public"."documents"
       WHERE "id" = ANY(${docIds}::uuid[])
     `;
-    console.log(
+    logger.info(
       `[Cleanup] Hard deleted ${expiredDocs.length} dokumen (${files} files) yang expired > ${RETENTION_DAYS} hari.`
     );
     return { documents: expiredDocs.length, files };
   } catch (err) {
-    console.error("[Cleanup] Error saat cleanup dokumen:", err.message);
+    logger.error(`[Cleanup] Error saat cleanup dokumen: ${err.message}`);
     return { documents: 0, files: 0 };
   }
 }
@@ -106,7 +107,7 @@ async function cleanupExpiredPackages(prisma, cutoffDate) {
     `;
 
     if (expiredPackages.length === 0) {
-      console.log("[Cleanup] Tidak ada paket expired di trash.");
+      logger.info("[Cleanup] Tidak ada paket expired di trash.");
       return 0;
     }
 
@@ -115,12 +116,12 @@ async function cleanupExpiredPackages(prisma, cutoffDate) {
       DELETE FROM "public"."signing_packages"
       WHERE "id" = ANY(${pkgIds}::uuid[])
     `;
-    console.log(
+    logger.info(
       `[Cleanup] Hard deleted ${expiredPackages.length} paket yang expired > ${RETENTION_DAYS} hari.`
     );
     return expiredPackages.length;
   } catch (err) {
-    console.error("[Cleanup] Error saat cleanup paket:", err.message);
+    logger.error(`[Cleanup] Error saat cleanup paket: ${err.message}`);
     return 0;
   }
 }

@@ -141,36 +141,6 @@
  *         - **completed**: Semua dokumen dalam package sudah signed
  *       example: "in_progress"
  *
- *     TransactionStatus:
- *       type: string
- *       enum:
- *         - PENDING
- *         - COMPLETED
- *         - CANCELLED
- *         - EXPIRED
- *       description: |
- *         Status transaksi pembayaran (dari Midtrans):
- *
- *         - **PENDING**: User sedang dalam proses pembayaran (belum selesai)
- *         - **COMPLETED**: Pembayaran berhasil (settlement dari Midtrans)
- *         - **CANCELLED**: User membatalkan atau payment gateway reject
- *         - **EXPIRED**: Request pembayaran kadaluarsa
- *       example: "COMPLETED"
- *
- *     PlanType:
- *       type: string
- *       enum:
- *         - starter
- *         - professional
- *         - enterprise
- *       description: |
- *         Tipe subscription plan:
- *
- *         - **starter**: Plan entry-level untuk individual/startup
- *         - **professional**: Plan mid-tier untuk SME/team
- *         - **enterprise**: Plan premium untuk enterprise dengan SLA
- *       example: "professional"
- *
  *     AuditAction:
  *       type: string
  *       enum:

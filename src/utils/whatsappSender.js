@@ -1,5 +1,6 @@
 import axios from "axios";
 import { withNetworkRetry, isTransientNetworkError } from "./networkRetry.js";
+import logger from "./logger.js";
 
 /**
  * [BE-25] Timeout per request agar tidak hang bila Fonnte API tidak responsive.
@@ -25,7 +26,7 @@ const FONNTE_TIMEOUT_MS = 10000;
  */
 export const sendWhatsappNotification = async (target, message) => {
     if (!process.env.FONNTE_TOKEN) {
-        console.warn("[WhatsApp] FONNTE_TOKEN belum di set di .env. Notifikasi tidak dikirim.");
+        logger.warn("[WhatsApp] FONNTE_TOKEN belum di set di .env. Notifikasi tidak dikirim.");
         return null;
     }
 
@@ -58,18 +59,17 @@ export const sendWhatsappNotification = async (target, message) => {
         );
 
         if (response.data.status === false) {
-            console.error(
-                `[WhatsApp] Gagal mengirim ke ${target}:`,
-                response.data.reason || response.data.detail,
+            logger.error(
+                `[WhatsApp] Gagal mengirim ke ${target}: ${response.data.reason || response.data.detail || "unknown"}`,
             );
         } else {
-            console.log(`[WhatsApp] Sukses kirim ke ${target}`);
+            logger.info(`[WhatsApp] Sukses kirim ke ${target}`);
         }
 
         return response.data;
     } catch (error) {
         // Final fail setelah retry exhaustion atau non-retryable error
-        console.error(`[WhatsApp] Final fail ke ${target}:`, error.message);
+        logger.error(`[WhatsApp] Final fail ke ${target}: ${error.message}`);
         return null;
     }
 };

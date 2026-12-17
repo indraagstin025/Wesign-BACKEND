@@ -1,3 +1,5 @@
+import logger from "./logger.js";
+
 /**
  * @file networkRetry.js
  * @description [BE-27] Helper retry untuk operasi network yang transient-failure.
@@ -85,7 +87,7 @@ export async function withNetworkRetry(fn, options = {}) {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       if (attempt > 1) {
-        console.log(`⚠️ [${label}] Retry attempt ${attempt}/${maxRetries}...`);
+        logger.warn(`[${label}] Retry attempt ${attempt}/${maxRetries}...`);
       }
       return await fn();
     } catch (err) {

@@ -1,3 +1,5 @@
+import logger from "../utils/logger.js";
+
 /**
  * @module cleanupExpiredLocks
  * @description [L-5] Cron job untuk membersihkan PIN verification lock yang
@@ -81,12 +83,12 @@ export async function cleanupExpiredLocks(prisma) {
 
     const total = summary.personal + summary.group + summary.package;
     if (total > 0) {
-      console.log(
+      logger.info(
         `[Cleanup-Locks] Reset ${total} expired locks (personal=${summary.personal}, group=${summary.group}, package=${summary.package}).`
       );
     }
   } catch (err) {
-    console.error("[Cleanup-Locks] Error saat cleanup:", err.message);
+    logger.error(`[Cleanup-Locks] Error saat cleanup: ${err.message}`);
   }
 
   return summary;

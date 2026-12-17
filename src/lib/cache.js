@@ -54,6 +54,7 @@
  */
 
 import { createClient } from "redis";
+import logger from "../utils/logger.js";
 
 let client = null;
 let initPromise = null;
@@ -72,7 +73,7 @@ export async function initCache() {
   const source = process.env.REDIS_URL_UPSTASH ? "REDIS_URL_UPSTASH" : "REDIS_URL";
 
   if (!url) {
-    console.warn("[cache] REDIS_URL_UPSTASH/REDIS_URL not set, cache disabled (fallback in-memory mode)");
+    logger.warn("[cache] REDIS_URL_UPSTASH/REDIS_URL not set, cache disabled (fallback in-memory mode)");
     return null;
   }
 
@@ -94,27 +95,27 @@ export async function initCache() {
 
       newClient.on("error", (err) => {
         // Tidak throw — biarkan reconnect strategy handle
-        console.warn("[cache] Redis client error:", err.message);
+        logger.warn(`[cache] Redis client error: ${err.message}`);
       });
 
       newClient.on("connect", () => {
-        console.log(`[cache] Redis connecting via ${source}...`);
+        logger.info(`[cache] Redis connecting via ${source}...`);
       });
 
       newClient.on("ready", () => {
-        console.log("✅ [cache] Redis ready");
+        logger.info("[cache] Redis ready");
       });
 
       newClient.on("end", () => {
-        console.warn("[cache] Redis connection ended");
+        logger.warn("[cache] Redis connection ended");
       });
 
       await newClient.connect();
       client = newClient;
       return client;
     } catch (err) {
-      console.error("[cache] Failed to connect Redis:", err.message);
-      console.warn("[cache] Falling back to no-cache mode");
+      logger.error(`[cache] Failed to connect Redis: ${err.message}`);
+      logger.warn("[cache] Falling back to no-cache mode");
       try {
         await newClient?.destroy?.();
       } catch {
@@ -148,7 +149,7 @@ export async function closeCache() {
   try {
     await client.quit();
   } catch (err) {
-    console.warn("[cache] Error closing Redis:", err.message);
+    logger.warn(`[cache] Error closing Redis: ${err.message}`);
   } finally {
     client = null;
   }
@@ -171,7 +172,7 @@ let _fallbackWarned = false;
 export async function cacheAside(key, fn, ttlSeconds = 300) {
   if (!client) {
     if (!_fallbackWarned) {
-      console.warn("[cache] Redis not available — cacheAside falling back to direct DB for all keys. Set REDIS_URL_UPSTASH/REDIS_URL to enable caching.");
+      logger.warn("[cache] Redis not available — cacheAside falling back to direct DB for all keys. Set REDIS_URL_UPSTASH/REDIS_URL to enable caching.");
       _fallbackWarned = true;
     }
     return fn();
@@ -183,7 +184,7 @@ export async function cacheAside(key, fn, ttlSeconds = 300) {
       return JSON.parse(cached);
     }
   } catch (err) {
-    console.warn(`[cache] read fail for ${key}:`, err.message);
+    logger.warn(`[cache] read fail for ${key}: ${err.message}`);
     // Fall through ke fn() di bawah
   }
 
@@ -197,7 +198,7 @@ export async function cacheAside(key, fn, ttlSeconds = 300) {
   try {
     await client.setEx(key, ttlSeconds, JSON.stringify(value));
   } catch (err) {
-    console.warn(`[cache] write fail for ${key}:`, err.message);
+    logger.warn(`[cache] write fail for ${key}: ${err.message}`);
   }
 
   return value;
@@ -214,7 +215,7 @@ export async function invalidate(key) {
   try {
     await client.del(key);
   } catch (err) {
-    console.warn(`[cache] invalidate fail for ${key}:`, err.message);
+    logger.warn(`[cache] invalidate fail for ${key}: ${err.message}`);
   }
 }
 
@@ -241,7 +242,7 @@ export async function invalidatePattern(pattern) {
       }
     }
   } catch (err) {
-    console.warn(`[cache] invalidatePattern fail for ${pattern}:`, err.message);
+    logger.warn(`[cache] invalidatePattern fail for ${pattern}: ${err.message}`);
   }
   return deleted;
 }
@@ -268,7 +269,7 @@ export async function set(key, value, ttlSeconds) {
     }
     return true;
   } catch (err) {
-    console.warn(`[cache] set fail for ${key}:`, err.message);
+    logger.warn(`[cache] set fail for ${key}: ${err.message}`);
     return false;
   }
 }
@@ -284,7 +285,7 @@ export async function get(key) {
   try {
     return await client.get(key);
   } catch (err) {
-    console.warn(`[cache] get fail for ${key}:`, err.message);
+    logger.warn(`[cache] get fail for ${key}: ${err.message}`);
     return null;
   }
 }
@@ -302,7 +303,7 @@ export async function getJSON(key) {
   try {
     return JSON.parse(raw);
   } catch (err) {
-    console.warn(`[cache] JSON parse fail for ${key}:`, err.message);
+    logger.warn(`[cache] JSON parse fail for ${key}: ${err.message}`);
     return null;
   }
 }

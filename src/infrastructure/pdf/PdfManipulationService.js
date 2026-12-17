@@ -1,4 +1,5 @@
 import { PDFDocument, PDFName, PDFNumber } from "pdf-lib";
+import logger from "../../utils/logger.js";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../../utils/urlValidator.js";
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
@@ -50,18 +51,18 @@ export class PdfManipulationService {
       try {
         await assertSafeOutboundUrl(url);
       } catch (err) {
-        console.warn(`${logPrefix} URL ditolak SSRF guard: ${err.message}. Skipped.`);
+        logger.warn(`${logPrefix} URL ditolak SSRF guard: ${err.message}. Skipped.`);
         return null;
       }
       try {
         return await safeFetchBuffer(url, { timeoutMs: 5000, maxBytes: MAX_SIGNATURE_IMAGE_BYTES });
       } catch (err) {
-        console.warn(`${logPrefix} Gagal fetch image: ${err.message}. Skipped.`);
+        logger.warn(`${logPrefix} Gagal fetch image: ${err.message}. Skipped.`);
         return null;
       }
     }
 
-    console.warn(`${logPrefix} Format signatureImageUrl tidak dikenali (harus data URI atau https://). Skipped.`);
+    logger.warn(`${logPrefix} Format signatureImageUrl tidak dikenali (harus data URI atau https://). Skipped.`);
     return null;
   }
 
@@ -87,7 +88,7 @@ export class PdfManipulationService {
     if (!imageBytes) return null;
 
     if (imageBytes.length > MAX_SIGNATURE_IMAGE_BYTES) {
-      console.warn(
+      logger.warn(
         `${logPrefix} Signature image terlalu besar (${(imageBytes.length / 1024).toFixed(0)}KB > 512KB). Skipped.`,
       );
       return null;
@@ -100,7 +101,7 @@ export class PdfManipulationService {
       signatureImageCache.set(url, resolvedImage);
       return resolvedImage;
     } catch (err) {
-      console.warn(`${logPrefix} Gagal embed signature image: ${err.message}. Skipped.`);
+      logger.warn(`${logPrefix} Gagal embed signature image: ${err.message}. Skipped.`);
       return null;
     }
   }

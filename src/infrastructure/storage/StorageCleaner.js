@@ -1,4 +1,5 @@
 import path from "node:path";
+import logger from "../../utils/logger.js";
 
 // [P1-07 FIX] Path traversal prevention: hanya izinkan delete di dalam allowed prefixes.
 const ALLOWED_PREFIXES = [
@@ -30,7 +31,7 @@ export class StorageCleaner {
 
     // [P1-07 FIX] Validasi path sebelum delete untuk mencegah path traversal
     if (!isPathSafe(filePath)) {
-      console.warn(`[Security] Blocked unsafe delete path: ${filePath}`);
+      logger.warn(`[Security] Blocked unsafe delete path: ${filePath}`);
       return false;
     }
 
@@ -38,7 +39,7 @@ export class StorageCleaner {
       await this.fileStorage.deleteFile(filePath);
       return true; // [P1-08 FIX] Return boolean agar caller tahu status delete
     } catch (e) {
-      console.warn(`[Warning] Gagal cleanup file storage ${filePath}:`, e.message);
+      logger.warn(`[Warning] Gagal cleanup file storage ${filePath}: ${e.message}`);
       return false;
     }
   }

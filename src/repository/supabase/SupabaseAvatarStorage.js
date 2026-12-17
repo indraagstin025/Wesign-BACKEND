@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 // Pastikan path ini benar mengarah ke file config Anda
 import supabaseAdmin, { supabaseBucket } from "../../config/supabaseAdmin.js";
 import CommonError from '../../errors/CommonError.js';
+import logger from "../../utils/logger.js";
 
 const EXTENSION_BY_MIME = Object.freeze({
   "image/jpeg": "jpg",
@@ -33,7 +34,7 @@ class SupabaseAvatarStorage {
         .createSignedUrl(filePath, expiresIn);
 
     if (error) {
-      console.error("Gagal generate signed URL:", error.message);
+      logger.error(`Gagal generate signed URL: ${error.message}`);
       throw CommonError.SupabaseError(`Gagal generate signed URL: ${error.message}`);
     }
     return data.signedUrl;
@@ -79,7 +80,7 @@ class SupabaseAvatarStorage {
         });
 
     if (error) {
-      console.error("Supabase Storage Error:", error);
+      logger.error(`Supabase Storage Error: ${error.message || JSON.stringify(error)}`);
       throw CommonError.SupabaseError(`Gagal upload foto profil ke Supabase: ${error.message}`);
     }
 

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import logger from "../../utils/logger.js";
 import UserError from "../../errors/UserError.js";
 import CommonError from "../../errors/CommonError.js";
 import { invalidateAuthUserCache } from "../../middleware/authMiddleware.js";
@@ -139,7 +140,7 @@ export class UserProfileUseCases {
     } catch (err) {
       // DB transaction sudah rollback; objek storage harus dibersihkan.
       await this.context.fileStorage.deleteFile(filePath).catch((cleanupErr) => {
-        console.warn(`[UserService] Gagal cleanup orphan profile picture ${filePath}: ${cleanupErr.message}`);
+        logger.warn(`[UserService] Gagal cleanup orphan profile picture ${filePath}: ${cleanupErr.message}`);
       });
       throw err;
     }
@@ -192,7 +193,7 @@ export class UserProfileUseCases {
     // Best-effort setelah commit. Objek orphan dapat dibersihkan job retensi;
     // baris database tidak boleh menunjuk file yang sudah dihapus.
     await this.context.fileStorage.deleteFile(picture.url).catch((cleanupErr) => {
-      console.warn(`[UserService] Gagal cleanup profile picture ${picture.url}: ${cleanupErr.message}`);
+      logger.warn(`[UserService] Gagal cleanup profile picture ${picture.url}: ${cleanupErr.message}`);
     });
 
     await Promise.all([

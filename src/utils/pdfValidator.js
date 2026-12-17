@@ -1,5 +1,6 @@
 import { PDFDocument } from "pdf-lib";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import logger from "./logger.js";
 
 /**
  * Memeriksa apakah buffer dari sebuah file PDF terenkripsi (terproteksi password).
@@ -55,7 +56,7 @@ export const isPdfImageOnly = async (pdfBuffer) => {
     // Jika setelah dicek (beberapa halaman awal) tidak ada teks sama sekali
     return totalTextLength === 0;
   } catch (error) {
-    console.error("❌ [pdfValidator] Gagal deteksi text content:", error.message);
+    logger.error(`[pdfValidator] Gagal deteksi text content: ${error.message}`);
     return false; // Fallback ke false jika gagal parse
   }
 };

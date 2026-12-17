@@ -49,7 +49,7 @@ export default class DeleteUser {
         purgedRows = await this.adminRepository.purgeUserProfilePictures(targetUserId);
       } catch (err) {
         avatarCleanupFailed = true;
-        console.warn(`[DeleteUser] Gagal menghapus baris foto user ${targetUserId}: ${err.message}`);
+        logger.warn(`[DeleteUser] Gagal menghapus baris foto user ${targetUserId}: ${err.message}`);
       }
     }
 
@@ -61,7 +61,7 @@ export default class DeleteUser {
           deletedObjects += 1;
         } catch (err) {
           avatarCleanupFailed = true;
-          console.warn(`[DeleteUser] Gagal menghapus objek avatar ${filePath}: ${err.message}`);
+          logger.warn(`[DeleteUser] Gagal menghapus objek avatar ${filePath}: ${err.message}`);
         }
       }
     }

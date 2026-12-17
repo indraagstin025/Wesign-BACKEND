@@ -1,4 +1,5 @@
 import { sendWhatsappNotification } from "../../utils/whatsappSender.js";
+import logger from "../../utils/logger.js";
 
 export default class WhatsAppNotificationService {
   constructor(userRepository) {
@@ -40,7 +41,7 @@ Terima kasih.`;
 
       await Promise.allSettled(notificationPromises);
     } catch (error) {
-      console.error("[WhatsAppNotificationService] Gagal mengirim notifikasi batch:", error.message);
+      logger.error(`[WhatsAppNotificationService] Gagal mengirim notifikasi batch: ${error.message}`);
     }
   }
 
@@ -67,7 +68,7 @@ Terima kasih.`;
 
       await sendWhatsappNotification(admin.phoneNumber, message);
     } catch (error) {
-      console.error("[WhatsAppNotificationService] Gagal mengirim notifikasi ke Admin:", error.message);
+      logger.error(`[WhatsAppNotificationService] Gagal mengirim notifikasi ke Admin: ${error.message}`);
     }
   }
 
@@ -96,7 +97,7 @@ Terima kasih.`;
 
       await sendWhatsappNotification(admin.phoneNumber, message);
     } catch (error) {
-      console.error("[WhatsAppNotificationService] Gagal mengirim notifikasi rejection ke Admin:", error.message);
+      logger.error(`[WhatsAppNotificationService] Gagal mengirim notifikasi rejection ke Admin: ${error.message}`);
     }
   }
 }

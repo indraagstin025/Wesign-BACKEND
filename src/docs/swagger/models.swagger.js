@@ -589,55 +589,7 @@
  *           type: string
  *           format: date-time
  *
- *     # ========== PAYMENTS & AUDIT ==========
- *
- *     Transaction:
- *       type: object
- *       description: Transaksi pembayaran subscription (Midtrans integration)
- *       properties:
- *         id:
- *           type: string
- *           format: uuid
- *           description: UUID identifier unik transaksi
- *         orderId:
- *           type: string
- *           example: "ORDER-20250109-001"
- *           description: Order ID (unique di Midtrans)
- *         userId:
- *           type: string
- *           format: uuid
- *           description: Foreign key ke User
- *         amount:
- *           type: number
- *           example: 99000
- *           description: Nominal pembayaran dalam Rupiah
- *         planType:
- *           type: string
- *           enum: [starter, professional, enterprise]
- *           example: "professional"
- *           description: Paket/plan yang dibeli
- *         status:
- *           type: string
- *           enum: [PENDING, COMPLETED, CANCELLED, EXPIRED]
- *           example: "COMPLETED"
- *           description: Status transaksi (dari Midtrans webhook)
- *         snapToken:
- *           type: string
- *           nullable: true
- *           description: Snap token dari Midtrans untuk payment gateway
- *         snapUrl:
- *           type: string
- *           format: uri
- *           nullable: true
- *           description: URL redirect ke Midtrans payment page
- *         createdAt:
- *           type: string
- *           format: date-time
- *           description: Timestamp pembuatan transaksi
- *         updatedAt:
- *           type: string
- *           format: date-time
- *           description: Timestamp update status terakhir
+ *     # ========== AUDIT ==========
  *
  *     AuditLog:
  *       type: object
