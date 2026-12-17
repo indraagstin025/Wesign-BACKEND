@@ -1,211 +1,155 @@
-# WeSign - Backend API ✍️
+# WeSign (Backend-DigiSign) — API Server ✍️
 
-Selamat datang di repositori Backend **WeSign**!
-Platform modern untuk mengelola dan menandatangani dokumen secara digital dengan **aman, cepat, dan efisien**. Proyek ini menghilangkan kebutuhan cetak–tanda tangan–scan, dan menggantinya dengan alur kerja digital yang terverifikasi secara kriptografis.
+Backend resmi untuk platform tanda tangan digital **WeSign**, dibangun dengan **Node.js (ESM)**, **Express 5**, dan **Prisma ORM (PostgreSQL)**. Mendukung penandatanganan dokumen tunggal (*personal*), kolaborasi grup (*multisign*), dan penandatanganan massal (*package/envelope*) dengan sertifikat kriptografi **X.509 / PKCS#12 (`.p12`)** serta jejak audit (*audit trail*) sesuai standar **UU ITE & PP 71/2019**.
 
 ---
 
 ## ✨ Fitur Utama
 
-- **Autentikasi Pengguna**: Login & registrasi aman menggunakan **Supabase Auth** berbasis *HTTP-only Cookie* dipadukan dengan Custom JWT.
-- **Manajemen Dokumen & Versi**: Unggah dokumen PDF, dukung versi (Versioning), dan riwayat perubahan yang komprehensif.
-- **Storage Berperforma Tinggi**: Penyimpanan file dokumen menggunakan **Backblaze B2** (terintegrasi melalui antarmuka S3 API atau kompatibilitas Supabase Storage).
-- **Tanda Tangan Digital Kriptografis**: Memanfaatkan *Public Key Infrastructure (PKI)* dan manipulasi PDF (via `pdf-lib` & `@signpdf`) dengan antrean (*Queue Worker*) yang mencegah *memory leak*.
-- **Manajemen Grup & Multisign**: Kolaborasi dengan tim dan tanda tangan massal terstruktur.
-- **Notifikasi Multi-Channel**: Terintegrasi dengan **Resend** (Email) dan **Fonnte** (WhatsApp) untuk pemberitahuan *real-time*.
-- **Caching Berkecepatan Tinggi**: Terintegrasi penuh dengan **Upstash Redis** untuk performa yang optimal pada *endpoints* yang sering diakses.
-- **Verifikasi Integritas**: Cek otomatis *hash* (SHA-256) untuk memastikan dokumen belum dimodifikasi sejak ditandatangani.
+- **Autentikasi & Keamanan Sesi**:
+  - Registrasi lokal dengan verifikasi email, reset password, serta login via **Google OAuth 2.0**.
+  - **Custom JWT (`Access` + `Refresh Token`)** disimpan pada *HttpOnly Cookie* dengan rotasi refresh token, *reuse detection*, *idle/absolute session timeout*, dan proteksi **CSRF** terikat user di Redis.
+- **Manajemen Dokumen & Versi**:
+  - Unggah langsung (*multipart*) maupun *direct cloud upload* via **Presigned PUT URL** ke **Backblaze B2**.
+  - Deduplikasi berbasis hash **SHA-256**, kontrol kuota per pengguna, versioning, rollback ke versi awal, serta *soft-delete trash* & *hard-delete*.
+- **Tanda Tangan Digital Kriptografis (PKI)**:
+  - Penyematan tanda tangan visual (gambar/canvas/typed/initial/stamp/QR) dan tanda tangan kriptografis PDF (`pdf-lib` + `@signpdf`) menggunakan sertifikat `.p12`.
+  - Pemrosesan penandatanganan asinkron melalui tabel antrean **`SigningJob`** dan worker terpisah berbasis **Node.js Worker Threads** (`src/workers/signingJobRunner.js`) untuk mencegah pemblokiran *event loop* dan *memory leak*.
+- **Kolaborasi Grup & Signing Package**:
+  - Manajemen grup (`admin_group`, `member`, `signer`, `viewer`), undangan berbasis token, penentuan urutan/daftar penanda tangan, penolakan dokumen, dan finalisasi grup.
+  - Penandatanganan paket multi-dokumen (*envelope*) secara bersamaan.
+- **Verifikasi Publik & Audit Trail**:
+  - Endpoint verifikasi integritas PDF (`SHA-256` & `accessCode` dengan proteksi *lockout*) serta pembuatan file *Audit Trail PDF*.
+- **Real-time & Notifikasi**:
+  - Pembaruan status proses tanda tangan dan kolaborasi grup secara real-time melalui **Socket.IO** (mendukung Redis Adapter).
+  - Notifikasi multi-channel via **Resend** (Email) dan **Fonnte** (WhatsApp).
+- **Caching & Rate Limiting**:
+  - **Redis** (kompatibel Upstash `rediss://` maupun Redis lokal) untuk *cache-aside*, CSRF store, dan *distributed rate limiting*.
 
 ---
 
 ## 🏗️ Arsitektur Sistem
 
-Backend WeSign baru saja direfaktor secara komprehensif menuju **Clean Architecture & CQRS Pattern**:
-1. **API / Controller Layer:** Menerima HTTP Request, meneruskan beban ke *Use Cases*.
-2. **Application / Use Cases:** Berisi logika bisnis utama (dipisah antara *Command* dan *Query*).
-3. **Infrastructure / Services:** Layanan eksternal (Supabase, Backblaze, Resend, Fonnte, PDF Manipulation).
-4. **Data / Repositories:** Abstraksi akses ke Prisma (Database) & Redis (Cache).
+Proyek ini mengadopsi **Clean Architecture** dan pola pemisahan **Command / Query (CQRS)**:
 
-Kami juga menerapkan **Worker Thread** yang berjalan secara terpisah untuk memproses job berat (menandatangani PDF) guna menjaga *Event Loop Node.js* tetap responsif.
+1. **Routes & Middlewares (`src/routes/`, `src/middleware/`)**: Routing Express 5, validasi input (`express-validator`), autentikasi JWT, CSRF, rate limiter, *idempotency key*, dan *traffic logger*.
+2. **Controllers (`src/controllers/`)**: Layer HTTP tipis yang memvalidasi payload request dan meneruskan eksekusi ke Use Cases.
+3. **Application Layer (`src/application/`)**: Logika bisnis utama yang terorganisir per domain (`auth`, `users`, `admin`, `documents`, `group-management`, `group-documents`, `packages`, `signature-assets`, `signing-jobs`, `dashboard`, `history`, `verification`).
+4. **Domain Layer (`src/domain/`)**: Aturan dan guard domain murni (seperti `DocumentAccessGuard`, `GroupDocumentPolicy`, `SignatureValidator`).
+5. **Infrastructure (`src/infrastructure/`)**: Integrasi layanan eksternal & teknis (PDF signing/manipulation, Sharp image processor, AuditService, EmailService, WhatsAppNotificationService, GoogleOAuthService, soft-delete extension).
+6. **Repositories (`src/repository/`)**: Abstraksi interface dan implementasi **Prisma (PostgreSQL)**, **Backblaze B2 (S3)**, serta **Supabase Storage** (avatar profil).
+7. **Background Workers (`src/workers/`) & Cron (`src/cron/`)**: Worker polling `SigningJob` dengan `PdfSigningThreadPool`, serta cron pembersihan trash, lock kedaluwarsa, dan token auth kedaluwarsa.
+
+📌 Frontend repository: [Proyek-3_Digital-Signature-Frontend](https://github.com/indraagstin025/Proyek-3_Digital-Signature-Frontend)
 
 ---
 
 ## 🛠️ Stack Teknologi
 
-- **[Node.js](https://nodejs.org/) & [Express.js](https://expressjs.com/)** – Core backend & routing.
-- **[Prisma ORM](https://www.prisma.io/)** – Object-Relational Mapping.
-- **[PostgreSQL](https://www.postgresql.org/)** – Database relasional utama.
-- **[Backblaze B2](https://www.backblaze.com/)** – Cloud Storage untuk penyimpanan dokumen PDF.
-- **[Upstash Redis](https://upstash.com/)** – Distributed Caching.
-- **[Supabase](https://supabase.com/)** – Layanan Autentikasi.
-- **[Midtrans](https://midtrans.com/)** – Payment Gateway API.
-- **[Fonnte](https://fonnte.com/)** – WhatsApp Notification API.
-- **[Resend](https://resend.com/)** – Email Delivery API.
-- **[BullMQ](https://docs.bullmq.io/)** – Message Queue untuk asinkronus *signing*.
-- **[pdf-lib](https://pdf-lib.js.org/) & [@signpdf](https://github.com/vbuch/node-signpdf)** – PDF manipulation & cryptographic signing.
-
-📌 Frontend repo: [WeSign Frontend](https://github.com/indraagstin025/Proyek-3_Digital-Signature-Frontend)
+- **Runtime & HTTP**: Node.js (ESM), Express `5.3`, Socket.IO `4.8`
+- **Database & ORM**: PostgreSQL 15+, Prisma ORM `6.15`
+- **Caching & Rate Limit**: Redis (`redis` `5.x`, `rate-limit-redis`, `@socket.io/redis-adapter`)
+- **Cloud Storage**: Backblaze B2 (`@aws-sdk/client-s3`), Supabase Storage (`@supabase/supabase-js`)
+- **PDF & Kriptografi**: `pdf-lib`, `pdfjs-dist`, `@signpdf/signpdf`, `@signpdf/signer-p12`, `node-forge`, `qrcode`, `sharp`
+- **Notifikasi**: Resend API (Email), Fonnte API (WhatsApp)
+- **Pengujian & Kualitas Kode**: Jest `30`, Supertest, ESLint `10`, Stryker Mutator
 
 ---
 
 ## 📂 Struktur Direktori Utama
 
 ```text
-Wesign-BACKEND/
-├── __test__/       # Unit & Integration Tests (Jest)
-├── docs/           # Dokumentasi Teknis
-├── prisma/         # Skema Database & Migrasi Prisma
-├── scripts/        # Skrip utilitas (seperti generate p12)
-├── src/            # Kode Sumber Utama Backend
-│   ├── application/        # Logika Bisnis Utama (CQRS Use Cases)
-│   │   ├── admin/          # Use Cases: Fitur Admin
-│   │   ├── auth/           # Use Cases: Autentikasi
-│   │   ├── dashboard/      # Use Cases: Statistik Dashboard
-│   │   ├── documents/      # Use Cases: Dokumen & Personal Signing
-│   │   ├── group-documents/# Use Cases: Multisign & Group Signing
-│   │   ├── group-management/# Use Cases: Manajemen Grup & Member
-│   │   ├── history/        # Use Cases: Riwayat Aktivitas
-│   │   ├── packages/       # Use Cases: Bundling Dokumen Massal
-│   │   ├── signature-assets/# Use Cases: Manajemen Gambar Tanda Tangan
-│   │   ├── signing-jobs/   # Use Cases: Antrean Worker Penandatanganan
-│   │   ├── users/          # Use Cases: Profil Pengguna
-│   │   └── verification/   # Use Cases: Verifikasi Kriptografis PDF
-│   ├── config/             # Konfigurasi sistem & Environment
-│   ├── controllers/        # Express Controllers / HTTP layer
-│   ├── cron/               # Background Cron Jobs
-│   ├── domain/             # Entitas dan Aturan Domain Murni
-│   ├── errors/             # Custom Error Classes & Error Mapper
-│   ├── infrastructure/     # Integrasi Layanan Eksternal
-│   │   ├── audit/          # Layanan Pembuat Log Audit
-│   │   ├── email/          # Integrasi Resend (Email)
-│   │   ├── hashing/        # Kriptografi & Hashing SHA-256
-│   │   ├── image/          # Pemrosesan Gambar TTD (Sharp)
-│   │   ├── notifications/  # Integrasi WhatsApp (Fonnte)
-│   │   ├── pdf/            # Manipulasi PDF (pdf-lib, @signpdf)
-│   │   ├── realtime/       # Logika Event WebSockets
-│   │   ├── storage/        # Cloud Storage Adapter
-│   │   └── upload/         # Penanganan Multer / Form-Data
-│   ├── lib/                # Konfigurasi Pustaka (BullMQ, Redis)
-│   ├── middleware/         # Express Middlewares (Auth, Error, Validator)
-│   ├── repository/         # Data Access Layer
-│   │   ├── backblaze/      # Implementasi Backblaze B2
-│   │   ├── prisma/         # Implementasi PostgreSQL
-│   │   └── supabase/       # Implementasi Supabase Storage
-│   ├── routes/             # Definisi Express API Routes
-│   ├── services/           # Facade Services (Controller -> Use Cases)
-│   ├── socket/             # Konfigurasi Server Real-time Socket.IO
-│   ├── utils/              # Fungsi Bantuan / Helpers Umum
-│   ├── validators/         # Skema Validasi Input Request API
-│   └── workers/            # BullMQ Worker Processors & Outcome Handlers
-└── .env.example    # Contoh konfigurasi environment
+Backend-DigiSign/
+├── __test__/              # Unit & integration tests (Jest)
+├── docs/                  # Dokumentasi desain, laporan audit keamanan & arsip
+├── prisma/                # Schema Prisma, DBML, dan 52 SQL migrations
+├── scripts/               # Utilitas pemeliharaan, smoke test, dan skrip diagnosa
+├── src/
+│   ├── app.js             # Express app factory (middleware, routes, error handler)
+│   ├── server.js          # HTTP server, Socket.IO, cron jobs & graceful shutdown
+│   ├── container.js       # Composition root (Dependency Injection)
+│   ├── application/       # CQRS Use Cases per modul bisnis
+│   ├── config/            # Config DB, Redis, Backblaze, Supabase, Swagger, constants
+│   ├── controllers/       # Express HTTP controllers
+│   ├── cron/              # Scheduled cleanup jobs
+│   ├── docs/swagger/      # Definisi OpenAPI / Swagger
+│   ├── domain/            # Domain guards & policies
+│   ├── errors/            # Custom error classes
+│   ├── infrastructure/    # PDF signer, audit trail, email, OAuth, Sharp, storage cleaner
+│   ├── lib/               # Redis cache helper, idempotency, reliability metrics
+│   ├── middleware/        # Auth, CSRF, rate limit, upload, security headers, trafficLogger
+│   ├── repository/        # Repository interfaces & implementasi Prisma/B2/Supabase
+│   ├── routes/            # 12 Express route modules
+│   ├── socket/            # Konfigurasi & registry Socket.IO
+│   ├── utils/             # Helpers (JWT cookies, refresh token, URL validator, logger)
+│   ├── validators/        # Validator express-validator
+│   └── workers/           # SigningJob runner, processor, outcome handlers, thread pool
+├── .env.example           # Template konfigurasi environment
+├── docker-compose.yml     # PostgreSQL 15, Redis & pgAdmin lokal
+└── package.json
 ```
 
 ---
 
 ## 🚀 Panduan Menjalankan Proyek
 
-### 1. Clone & Install
+### 1. Install Dependensi
 ```bash
-git clone https://github.com/indraagstin025/Wesign-BACKEND.git
-cd Wesign-BACKEND
 npm install
 ```
 
 ### 2. Konfigurasi Environment (`.env`)
-Salin `.env.example` ke `.env` dan isi semua variabel berikut agar sistem dapat berjalan sempurna:
+Salin `.env.example` menjadi `.env` lalu sesuaikan seluruh variabel wajib:
+- **Database**: `DATABASE_URL` & `DIRECT_URL` (PostgreSQL).
+- **JWT & Security**: `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET`, `VERIFICATION_TOKEN_PEPPER`, `CORS_ALLOWED_ORIGINS`.
+- **Storage**: `B2_ENDPOINT`, `B2_REGION`, `B2_BUCKET_NAME`, `B2_KEY_ID`, `B2_APPLICATION_KEY`, serta `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_BUCKET_NAME`.
+- **Sertifikat PDF**: `CERT_FILE_PATH` atau `CERT_BASE64`, dan `CERT_PASSWORD`.
+- **Opsional**: `REDIS_URL` / `REDIS_URL_UPSTASH`, `RESEND_API_KEY`, `FONNTE_TOKEN`, `GOOGLE_CLIENT_ID`/`SECRET`/`CALLBACK_URL`, `SIGNING_JOB_ENABLED=true`.
 
-```env
-# Lingkungan & Port
-NODE_ENV=development
-PORT=8080
-SITE_URL=http://localhost:5173
+> **Catatan Keamanan:** Jangan pernah meng-commit `.env`, file `.p12`, atau private key ke Git.
 
-# ================= DATABASE (Prisma) =================
-# Connection pooling (direkomendasikan untuk aplikasi berjalan)
-DATABASE_URL="postgresql://postgres:[PASSWORD]@[HOST]:6543/postgres?pgbouncer=true"
-# Direct connection (khusus untuk Prisma Migrate)
-DIRECT_URL="postgresql://postgres:[PASSWORD]@[HOST]:5432/postgres"
-
-# ================= REDIS (Cache & Worker) =================
-REDIS_URL_UPSTASH="rediss://default:[PASSWORD]@[HOST]:6379"
-
-# ================= AUTENTIKASI SUPABASE =================
-SUPABASE_URL="https://[PROJECT-ID].supabase.co"
-SUPABASE_ANON_KEY="eyJhb..."
-SUPABASE_SERVICE_KEY="eyJhb..."
-
-# ================= STORAGE (Backblaze / Supabase) =================
-SUPABASE_BUCKET="WESIGN"
-SUPABASE_BUCKET_NAME="WESIGN"
-MAX_FILE_SIZE="20MB"
-
-# ================= JWT SECRETS =================
-ACCESS_TOKEN_SECRET="your-access-token-secret-min-32-chars"
-REFRESH_TOKEN_SECRET="your-refresh-token-secret-min-32-chars"
-RESET_TOKEN_SECRET="your-reset-token-secret"
-
-# ================= PAYMENT (Midtrans) =================
-MIDTRANS_IS_PRODUCTION=false
-MIDTRANS_MERCHANT_ID="G985..."
-MIDTRANS_SERVER_KEY="Mid-server-..."
-
-# ================= NOTIFIKASI =================
-FONNTE_TOKEN="[YOUR_FONNTE_TOKEN]"
-RESEND_API_KEY="re_..."
-RESEND_FROM_EMAIL="onboarding@resend.dev"
-
-# ================= SERTIFIKAT PDF =================
-CERT_BASE64="MIIRzwIBAzCCEYUGCSqGSIb3DQEHAaCCEXYEghFyMIIRbjCCC9o..."
-CERT_PASSWORD="rahasia123"
-
-# ================= SIGNING WORKER & QUEUE =================
-SIGNING_JOB_ENABLED=true
-PDF_SIGNING_CONCURRENCY=1
-SIGNING_JOB_POLL_INTERVAL_MS=1000
-SIGNING_JOB_MAX_ATTEMPTS=3
-PDF_SIGNING_THREAD_POOL_SIZE=1
-
-# ================= AI SERVICE (Opsional) =================
-AI_SERVICE_URL=https://ai.moodvis.my.id
-GOOGLE_API_KEY="AIza..."
-```
-
-> **Penjelasan Penting `.env`:**
-> - **Database:** Gunakan `DATABASE_URL` (dengan pgbouncer) untuk operasional API, dan `DIRECT_URL` untuk migrasi skema.
-> - **Storage:** WeSign mengutamakan Backblaze (atau bucket kompatibel) untuk menampung PDF; pastikan kredensial & limit ukuran `MAX_FILE_SIZE` disesuaikan.
-> - **Worker:** Pastikan `SIGNING_JOB_ENABLED=true` jika Anda menjalankan instance worker secara terpisah (sangat disarankan).
-> - **JWT:** Tiga secret utama (`ACCESS`, `REFRESH`, `RESET`) mutlak diperlukan untuk sistem *session cookie* kustom.
-
-### 3. Setup Database
-Jalankan perintah ini untuk melakukan sinkronisasi skema ke database Anda:
+### 3. Setup Database & Prisma
 ```bash
+# Opsional: jalankan PostgreSQL & Redis lokal via Docker
+docker compose up -d db redis
+
+# Generate Prisma Client dan jalankan migrasi
 npx prisma generate
-npx prisma migrate dev
+npx prisma migrate deploy   # atau `npx prisma migrate dev` saat development
 ```
 
-### 4. Menjalankan Server & Worker
-Karena WeSign menggunakan *Queue Architecture*, Anda **wajib** menjalankan dua *process* secara bersamaan (di tab terminal berbeda) untuk bisa memproses penandatanganan:
+### 4. Menjalankan API Server & Signing Worker
+Jalankan dua proses secara bersamaan di terminal terpisah jika fitur signing asinkron (`SIGNING_JOB_ENABLED=true`) aktif:
 
-**Terminal 1 (Main API Server):**
-Menerima HTTP Request, autentikasi, dan operasi CRUD.
 ```bash
-npm run dev
-```
+# Terminal 1: Main API Server + Socket.IO + Cron
+npm run dev       # atau `npm start` untuk production
 
-**Terminal 2 (PDF Signing Worker):**
-Berjalan di *background* untuk menangkap antrean dan melakukan operasi berat (memasukkan sertifikat kriptografi ke PDF).
-```bash
+# Terminal 2: Background PDF Signing Worker
 npm run worker:signing
 ```
 
 ---
 
-## 📚 API Documentation
+## 🧪 Pengujian & Linting
 
-Akses dokumentasi API lengkap secara interaktif (Swagger UI) setelah server menyala:
+```bash
+# Jalankan ESLint pada seluruh proyek
+npm run lint
+
+# Jalankan seluruh unit tests (Jest)
+npm test
+```
+
+---
+
+## 📚 Dokumentasi API (Swagger)
+
+Secara default tersedia di lingkungan non-production (atau di production bila `ENABLE_SWAGGER=true`):
+
 ```text
-http://localhost:8080/api-docs
+http://localhost:3000/api-docs
 ```
 
 ## 📄 Lisensi
-Proyek ini dilisensikan di bawah Lisensi MIT.
+Proyek ini menggunakan lisensi ISC (`package.json`).
