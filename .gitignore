@@ -6,8 +6,6 @@ node_modules
 
 .idea
 
-.env.example
-
 # logs folder
 logs/
 logs/*.log
@@ -19,11 +17,9 @@ config/certs
 config/certificates
 
 prisma/dbml/
-prisma/migrations/
 signer_cert.p12.base64.txt
 temp/
-
-docs/
+scratch/
 
 .idea/
 
