@@ -128,7 +128,7 @@ describe("DocumentUseCases (Facade)", () => {
       const result = await facade.deleteDocument(mockDocId, mockUserId);
 
       // Assert
-      expect(spy).toHaveBeenCalledWith(mockDocId, mockUserId);
+      expect(spy).toHaveBeenCalledWith(mockDocId, mockUserId, null);
       expect(result).toEqual({ count: 1 });
     });
 

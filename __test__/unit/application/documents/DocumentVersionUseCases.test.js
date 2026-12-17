@@ -21,7 +21,7 @@ describe("DocumentVersionUseCases (Versioning & Rollback)", () => {
       }),
       _verifyAccess: jest.fn().mockResolvedValue(true),
       _safeDeleteUploadedFile: jest.fn().mockResolvedValue(true),
-      _cleanupUploadedFilesInBackground: jest.fn(),
+      _cleanupUploadedFiles: jest.fn().mockResolvedValue({ queued: false, deleted: 1, failed: 0 }),
       _invalidateDocsListCache: jest.fn().mockResolvedValue(true),
       _emitToGroup: jest.fn(),
       versionRepository: {
@@ -75,8 +75,11 @@ describe("DocumentVersionUseCases (Versioning & Rollback)", () => {
 
       // Assert
       expect(result).toEqual({ message: "Versi dokumen berhasil dihapus." });
-      expect(mockContext._safeDeleteUploadedFile).toHaveBeenCalledWith("https://storage.example.com/old-doc.pdf");
       expect(mockContext.versionRepository.deleteById).toHaveBeenCalledWith("ver-old");
+      expect(mockContext._cleanupUploadedFiles).toHaveBeenCalledWith(
+        ["https://storage.example.com/old-doc.pdf"],
+        "deleteVersion:ver-old"
+      );
       expect(mockContext.auditService.log).toHaveBeenCalledWith(
         "DELETE_VERSION",
         userId,
@@ -105,7 +108,7 @@ describe("DocumentVersionUseCases (Versioning & Rollback)", () => {
           removedVersionIds: ["ver-v2", "ver-v3"],
         }
       );
-      expect(mockContext._cleanupUploadedFilesInBackground).toHaveBeenCalledWith(
+      expect(mockContext._cleanupUploadedFiles).toHaveBeenCalledWith(
         ["https://storage.example.com/v2.pdf", "https://storage.example.com/v3.pdf"],
         `useOldVersion:${documentId}`
       );

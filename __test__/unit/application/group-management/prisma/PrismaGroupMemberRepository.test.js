@@ -274,10 +274,20 @@ describe("PrismaGroupMemberRepository", () => {
       const result = await repository.deleteById(5);
 
       // Assert
-      expect(result).toEqual({ id: 5 });
+      expect(result).toEqual({ count: 1 });
       expect(mockPrisma.groupMember.delete).toHaveBeenCalledWith({
         where: { id: 5 },
       });
+    });
+
+    it("Boundary Case: mengembalikan { count: 0 } saat record sudah terhapus (P2025)", async () => {
+      const p2025 = new Error("Not found");
+      p2025.code = "P2025";
+      mockPrisma.groupMember.delete.mockRejectedValue(p2025);
+
+      const result = await repository.deleteById(999);
+
+      expect(result).toEqual({ count: 0 });
     });
   });
 

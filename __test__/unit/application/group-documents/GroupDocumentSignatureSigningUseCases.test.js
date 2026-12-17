@@ -87,7 +87,8 @@ describe("GroupDocumentSignatureSigningUseCases", () => {
           userId: mockUserId,
           payload: expect.objectContaining({
             status: "SIGNED",
-            consentText: "Saya menyetujui dokumen ini secara elektronik dan mengikat secara hukum.",
+            consentText:
+              "Saya menyetujui dokumen ini secara elektronik dan mengikat secara hukum, serta menyatakan bahwa tanda tangan saya sah untuk dokumen grup ini.",
             ipAddress: "192.168.1.1",
             userAgent: "Mozilla/5.0",
           }),

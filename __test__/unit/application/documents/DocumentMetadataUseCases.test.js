@@ -13,7 +13,9 @@ describe("DocumentMetadataUseCases", () => {
   beforeEach(() => {
     mockContext = {
       getDocumentById: jest.fn(),
-      _verifyOwnership: jest.fn(),
+      accessGuard: {
+        verifyOwnership: jest.fn(),
+      },
       _invalidateDocsListCache: jest.fn().mockResolvedValue(),
       documentRepository: {
         findPersonalByTitle: jest.fn(),
@@ -39,7 +41,7 @@ describe("DocumentMetadataUseCases", () => {
 
       // Assert
       expect(mockContext.getDocumentById).toHaveBeenCalledWith(mockDocId, mockUserId);
-      expect(mockContext._verifyOwnership).toHaveBeenCalledWith(
+      expect(mockContext.accessGuard.verifyOwnership).toHaveBeenCalledWith(
         existingDoc,
         mockUserId,
         "Hanya pemilik dokumen yang dapat melakukan aksi ini."
@@ -81,7 +83,7 @@ describe("DocumentMetadataUseCases", () => {
       // Arrange
       const existingDoc = { id: mockDocId, userId: "other-user", title: "Doc Title" };
       mockContext.getDocumentById.mockResolvedValue(existingDoc);
-      mockContext._verifyOwnership.mockImplementation(() => {
+      mockContext.accessGuard.verifyOwnership.mockImplementation(() => {
         throw DocumentError.Forbidden("Hanya pemilik dokumen yang dapat melakukan aksi ini.");
       });
 
@@ -136,16 +138,15 @@ describe("DocumentMetadataUseCases", () => {
       expect(result).toBe(existingDoc);
     });
 
-    it("Boundary Case: fallback verifikasi kepemilikan via userId jika _verifyOwnership tidak tersedia di context", async () => {
+    it("Boundary Case: fail-loud jika accessGuard.verifyOwnership tidak tersedia di context", async () => {
       // Arrange
-      const existingDoc = { id: mockDocId, userId: "different-user-999" };
-      delete mockContext._verifyOwnership;
-      mockContext.getDocumentById.mockResolvedValue(existingDoc);
+      const invalidContext = { ...mockContext };
+      delete invalidContext.accessGuard;
 
       // Act & Assert
-      await expect(
-        useCases.updateDocument(mockDocId, mockUserId, { title: "Title" })
-      ).rejects.toThrow("Hanya pemilik dokumen yang dapat melakukan aksi ini.");
+      expect(() => new DocumentMetadataUseCases(invalidContext)).toThrow(
+        "accessGuard.verifyOwnership wajib tersedia di context"
+      );
     });
   });
 });

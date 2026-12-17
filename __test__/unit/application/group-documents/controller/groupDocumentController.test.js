@@ -11,6 +11,7 @@ describe("groupDocumentController", () => {
 
   const validGroupId = 10;
   const validDocumentId = "11111111-1111-4111-8111-111111111111";
+  const validSha256 = "a".repeat(64);
   const mockUserId = "user-uploader-1";
 
   beforeEach(() => {
@@ -210,7 +211,7 @@ describe("groupDocumentController", () => {
         filePath: "groups/10/file.pdf",
         title: "Perjanjian Kerjasama",
         signerUserIds: ["signer-1"],
-        hash: "sha256-hash",
+        hash: validSha256,
       };
       const createdDoc = { id: validDocumentId, title: "Perjanjian Kerjasama" };
       mockGroupDocumentService.confirmGroupDocumentDirectUpload.mockResolvedValue(createdDoc);
@@ -234,14 +235,26 @@ describe("groupDocumentController", () => {
           filePath: "groups/10/file.pdf",
           title: "Perjanjian Kerjasama",
           signerUserIds: ["signer-1"],
-          hash: "sha256-hash",
+          hash: validSha256,
         }
+      );
+    });
+
+    it("Negative Path: melempar error jika hash bukan SHA-256 hex 64 karakter", async () => {
+      mockReq.body = {
+        filePath: "groups/10/file.pdf",
+        title: "Judul Valid",
+        hash: "short-hash",
+      };
+
+      await expect(controller.confirmDirectUpload(mockReq, mockRes)).rejects.toThrow(
+        "Field 'hash' wajib diisi (SHA-256 checksum, 64 karakter hex)."
       );
     });
 
     it("Negative Path: melempar error jika judul kosong saat konfirmasi", async () => {
       // Arrange
-      mockReq.body = { title: "", filePath: "groups/10/file.pdf" };
+      mockReq.body = { title: "", filePath: "groups/10/file.pdf", hash: validSha256 };
 
       // Act & Assert
       await expect(controller.confirmDirectUpload(mockReq, mockRes)).rejects.toThrow(
@@ -251,7 +264,7 @@ describe("groupDocumentController", () => {
 
     it("Negative Path: melempar error jika judul melebihi 200 karakter", async () => {
       // Arrange
-      mockReq.body = { title: "X".repeat(201), filePath: "groups/10/file.pdf" };
+      mockReq.body = { title: "X".repeat(201), filePath: "groups/10/file.pdf", hash: validSha256 };
 
       // Act & Assert
       await expect(controller.confirmDirectUpload(mockReq, mockRes)).rejects.toThrow(
@@ -434,7 +447,9 @@ describe("groupDocumentController", () => {
       // Arrange
       mockReq.params.documentId = validDocumentId;
       mockReq.body = { auditTrailMode: "separate" };
-      mockReq.idempotencyKey = "idem-key-123";
+      mockReq.get = jest.fn((header) =>
+        header === "Idempotency-Key" ? "idem-key-123" : null
+      );
 
       const jobResult = {
         mode: "job",

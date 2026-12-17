@@ -232,35 +232,47 @@ describe("PrismaPackageRepository Unit Tests", () => {
   });
 
   describe("createPackageSignatures", () => {
-    it("Happy Path (Prisma 5.14+): menggunakan createManyAndReturn untuk menyimpan signatures", async () => {
+    it("Happy Path (BUG-01 Fix): memakai $transaction create berurutan agar urutan signature identik input", async () => {
       const signaturesInput = [
         { packageDocumentId: "pdoc-1", signerId: mockUserId, method: "signature" },
+        { packageDocumentId: "pdoc-2", signerId: mockUserId, method: "typed", status: "SIGNED" },
       ];
-      const createdSignatures = [{ id: "sig-1", method: "canvas", status: "DRAFT" }];
-      mockPrisma.packageSignature.createManyAndReturn.mockResolvedValue(createdSignatures);
+      mockPrisma.packageSignature.create
+        .mockResolvedValueOnce({ id: "sig-1", method: "canvas", status: "DRAFT" })
+        .mockResolvedValueOnce({ id: "sig-2", method: "typed", status: "SIGNED" });
 
       const result = await repository.createPackageSignatures(signaturesInput);
 
-      expect(mockPrisma.packageSignature.createManyAndReturn).toHaveBeenCalledWith({
-        data: [
-          expect.objectContaining({
-            method: "canvas",
-            status: "DRAFT",
-          }),
-        ],
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.packageSignature.create).toHaveBeenNthCalledWith(1, {
+        data: expect.objectContaining({
+          packageDocumentId: "pdoc-1",
+          method: "canvas",
+          status: "DRAFT",
+          signedAt: null,
+        }),
       });
-      expect(result).toEqual(createdSignatures);
+      expect(mockPrisma.packageSignature.create).toHaveBeenNthCalledWith(2, {
+        data: expect.objectContaining({
+          packageDocumentId: "pdoc-2",
+          method: "typed",
+          status: "SIGNED",
+          signedAt: expect.any(Date),
+        }),
+      });
+      expect(result).toEqual([
+        { id: "sig-1", method: "canvas", status: "DRAFT" },
+        { id: "sig-2", method: "typed", status: "SIGNED" },
+      ]);
     });
 
-    it("Fallback Path: menggunakan transaksi individual jika createManyAndReturn tidak didukung", async () => {
-      mockPrisma.packageSignature.createManyAndReturn = undefined; // simulasi older Prisma
-      mockPrisma.packageSignature.create.mockResolvedValue({ id: "sig-fallback-1" });
+    it("Negative Path: menolak method tanda tangan yang tidak dikenal", async () => {
+      const signaturesInput = [{ packageDocumentId: "pdoc-1", signerId: mockUserId, method: "hack_method" }];
 
-      const signaturesInput = [{ packageDocumentId: "pdoc-1", signerId: mockUserId }];
-      const result = await repository.createPackageSignatures(signaturesInput);
-
-      expect(mockPrisma.packageSignature.create).toHaveBeenCalled();
-      expect(result).toEqual([{ id: "sig-fallback-1" }]);
+      await expect(repository.createPackageSignatures(signaturesInput)).rejects.toThrow(
+        "Method tanda tangan tidak valid: 'hack_method'."
+      );
+      expect(mockPrisma.packageSignature.create).not.toHaveBeenCalled();
     });
   });
 

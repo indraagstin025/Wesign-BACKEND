@@ -49,6 +49,7 @@ describe("DocumentSignatureUseCases (Personal Signing)", () => {
 
     mockDocumentRepo = {
       update: jest.fn().mockResolvedValue({ id: "doc-001", status: "completed" }),
+      withTransaction: jest.fn(async (callback) => callback("mock-tx")),
     };
 
     mockVersionRepo = {
@@ -158,12 +159,17 @@ describe("DocumentSignatureUseCases (Personal Signing)", () => {
       expect(insertedRows[0].consentTimestamp).toBeInstanceOf(Date);
       expect(insertedRows[0].ipAddress).toBe(sampleAuditData.ipAddress);
 
-      // Assert: Status dokumen berubah menjadi completed
-      expect(mockDocumentRepo.update).toHaveBeenCalledWith("doc-001", {
-        currentVersionId: "ver-002",
-        status: "completed",
-        signedFileUrl: "https://storage.example.com/signed-doc.pdf",
-      });
+      // Assert: Status dokumen berubah menjadi completed dalam transaksi
+      expect(mockDocumentRepo.withTransaction).toHaveBeenCalledTimes(1);
+      expect(mockDocumentRepo.update).toHaveBeenCalledWith(
+        "doc-001",
+        {
+          currentVersionId: "ver-002",
+          status: "completed",
+          signedFileUrl: "https://storage.example.com/signed-doc.pdf",
+        },
+        { transaction: "mock-tx" }
+      );
 
       // Assert: Audit log tercatat
       expect(mockAuditService.log).toHaveBeenCalledWith(

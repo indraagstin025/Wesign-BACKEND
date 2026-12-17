@@ -15,7 +15,7 @@ describe("DocumentTrashUseCases (Soft Delete, Restore, and Hard Delete)", () => 
     mockContext = {
       _invalidateDocsListCache: jest.fn().mockResolvedValue(true),
       _emitToGroup: jest.fn(),
-      _cleanupUploadedFilesInBackground: jest.fn(),
+      _cleanupUploadedFiles: jest.fn().mockResolvedValue({ queued: false, deleted: 3, failed: 0 }),
       documentRepository: {
         findByIdSimple: jest.fn().mockResolvedValue({
           id: "doc-personal-01",
@@ -107,7 +107,7 @@ describe("DocumentTrashUseCases (Soft Delete, Restore, and Hard Delete)", () => 
       // Assert
       expect(result).toEqual({ message: "Dokumen berhasil dihapus secara permanen." });
       expect(mockContext.versionRepository.findAllByDocumentId).toHaveBeenCalledWith(documentId);
-      expect(mockContext._cleanupUploadedFilesInBackground).toHaveBeenCalledWith(
+      expect(mockContext._cleanupUploadedFiles).toHaveBeenCalledWith(
         ["https://storage/v1.pdf", "https://storage/a1.pdf", "https://storage/v2.pdf"],
         `hardDeleteDocument:${documentId}`
       );

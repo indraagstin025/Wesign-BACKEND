@@ -64,7 +64,7 @@ describe("GroupDocumentSignatureUseCases (Facade)", () => {
     const result = await facade.signDocument("u1", "d1", {}, {});
 
     // Assert
-    expect(spy).toHaveBeenCalledWith("u1", "d1", {}, {});
+    expect(spy).toHaveBeenCalledWith("u1", "d1", {}, {}, null);
     expect(result).toEqual({ status: "SIGNED" });
   });
 

@@ -7,6 +7,7 @@ import { DOCUMENT_LIMITS, DOCUMENT_TYPES } from "../../../../src/config/constant
 describe("DocumentUploadUseCases (Direct Cloud Upload)", () => {
   let useCases;
   let mockContext;
+  const VALID_SHA256 = "a".repeat(64);
 
   beforeEach(() => {
     // -------------------------------------------------------------
@@ -72,7 +73,7 @@ describe("DocumentUploadUseCases (Direct Cloud Upload)", () => {
       const payload = {
         filePath: "documents/user-123/1700000000-abcd-kontrak.pdf",
         title: "Surat Kontrak Vendor",
-        hash: "hash-sha256-original",
+        hash: VALID_SHA256,
       };
 
       // Act
@@ -126,6 +127,16 @@ describe("DocumentUploadUseCases (Direct Cloud Upload)", () => {
       expect(mockContext.fileStorage.checkFileExists).not.toHaveBeenCalled();
     });
 
+    it("melempar CommonError.BadRequest jika hash kosong atau bukan SHA-256 hex 64 karakter", async () => {
+      await expect(
+        useCases.confirmDirectUpload("user-123", {
+          filePath: "documents/user-123/file.pdf",
+          title: "Tanpa Hash",
+          hash: "short-hash",
+        })
+      ).rejects.toThrow(/hex SHA-256/);
+    });
+
     it("melempar CommonError.BadRequest jika file fisik belum terunggah ke Backblaze B2", async () => {
       // Arrange
       mockContext.fileStorage.checkFileExists.mockResolvedValue({ exists: false });
@@ -135,6 +146,7 @@ describe("DocumentUploadUseCases (Direct Cloud Upload)", () => {
         useCases.confirmDirectUpload("user-123", {
           filePath: "documents/user-123/file.pdf",
           title: "Dokumen Belum Upload",
+          hash: VALID_SHA256,
         })
       ).rejects.toThrow("File dokumen belum terunggah ke penyimpanan cloud.");
     });
@@ -151,6 +163,7 @@ describe("DocumentUploadUseCases (Direct Cloud Upload)", () => {
         useCases.confirmDirectUpload("user-123", {
           filePath: "documents/user-123/bigfile.pdf",
           title: "File Raksasa",
+          hash: VALID_SHA256,
         })
       ).rejects.toThrow(/Ukuran file melebihi batas maksimal/);
 
@@ -170,7 +183,7 @@ describe("DocumentUploadUseCases (Direct Cloud Upload)", () => {
         useCases.confirmDirectUpload("user-123", {
           filePath: "documents/user-123/duplicate.pdf",
           title: "File Kembar",
-          hash: "existing-hash-123",
+          hash: VALID_SHA256,
         })
       ).rejects.toThrow(DocumentError);
 
@@ -188,6 +201,7 @@ describe("DocumentUploadUseCases (Direct Cloud Upload)", () => {
         useCases.confirmDirectUpload("user-123", {
           filePath: "documents/user-123/newfile.pdf",
           title: "Judul Yang Sama",
+          hash: VALID_SHA256,
         })
       ).rejects.toThrow(DocumentError);
 

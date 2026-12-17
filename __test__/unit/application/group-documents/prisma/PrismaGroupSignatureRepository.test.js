@@ -10,7 +10,7 @@ describe("PrismaGroupSignatureRepository", () => {
   const mockVersionId = "ver-100";
   const mockUserId = "user-signer-1";
   const mockSignatureId = "sig-100";
-  const mockDocId = "doc-100";
+  const mockDocId = "11111111-1111-4111-8111-111111111111";
 
   beforeEach(() => {
     mockTx = {
@@ -471,6 +471,17 @@ describe("PrismaGroupSignatureRepository", () => {
           payload: { documentVersionId: mockVersionId, pageNumber: 1 },
         })
       ).rejects.toThrow("Anda sudah menandatangani atau bukan signer aktif untuk dokumen ini.");
+    });
+
+    it("Negative Path: melempar BadRequest jika documentId bukan UUID valid", async () => {
+      await expect(
+        repository.signWithTransaction({
+          documentId: "invalid-doc-id",
+          userId: mockUserId,
+          existingSignatureId: null,
+          payload: { documentVersionId: mockVersionId, pageNumber: 1 },
+        })
+      ).rejects.toThrow("Format 'documentId' tidak valid.");
     });
   });
 });

@@ -192,7 +192,7 @@ describe("PackageTrashUseCases Unit Tests", () => {
       const result = await useCases.restoreMyPackage(mockPackageId, mockUserId);
 
       // Assert
-      expect(packageRepository.findDeletedPackageById).toHaveBeenCalledWith(mockPackageId);
+      expect(packageRepository.findDeletedPackageById).toHaveBeenCalledWith(mockPackageId, mockUserId);
       expect(packageRepository.restorePackage).toHaveBeenCalledWith(mockPackageId);
       expect(invalidatePkgsListCache).toHaveBeenCalledWith(mockUserId);
       expect(invalidateDocsListCacheForUser).toHaveBeenCalledWith(mockUserId);
@@ -211,16 +211,16 @@ describe("PackageTrashUseCases Unit Tests", () => {
       expect(packageRepository.restorePackage).not.toHaveBeenCalled();
     });
 
-    it("Security / BOLA: melempar Forbidden jika me-restore paket milik user lain", async () => {
-      // Arrange
-      const mockDeletedPkg = { id: mockPackageId, userId: mockOtherUserId };
-      packageRepository.findDeletedPackageById.mockResolvedValue(mockDeletedPkg);
+    it("Security / BOLA: melempar NotFound jika paket di trash bukan milik user (repository filter by userId)", async () => {
+      // Arrange: findDeletedPackageById melakukan scoping userId dan mengembalikan null
+      packageRepository.findDeletedPackageById.mockResolvedValue(null);
 
       // Act & Assert
       await expect(useCases.restoreMyPackage(mockPackageId, mockUserId)).rejects.toThrow(
-        "Anda hanya bisa me-restore paket milik sendiri."
+        "Paket tidak ditemukan di trash."
       );
 
+      expect(packageRepository.findDeletedPackageById).toHaveBeenCalledWith(mockPackageId, mockUserId);
       expect(packageRepository.restorePackage).not.toHaveBeenCalled();
     });
   });
@@ -287,16 +287,16 @@ describe("PackageTrashUseCases Unit Tests", () => {
       expect(packageRepository.hardDeletePackage).not.toHaveBeenCalled();
     });
 
-    it("Security / BOLA: melempar Forbidden jika mencoba hard delete paket milik user lain", async () => {
-      // Arrange
-      const mockDeletedPkg = { id: mockPackageId, userId: mockOtherUserId };
-      packageRepository.findDeletedPackageById.mockResolvedValue(mockDeletedPkg);
+    it("Security / BOLA: melempar NotFound jika mencoba hard delete paket bukan milik user (repository filter by userId)", async () => {
+      // Arrange: findDeletedPackageById melakukan scoping userId dan mengembalikan null
+      packageRepository.findDeletedPackageById.mockResolvedValue(null);
 
       // Act & Assert
       await expect(useCases.hardDeletePackage(mockPackageId, mockUserId)).rejects.toThrow(
-        "Anda hanya bisa menghapus permanen paket milik sendiri."
+        "Paket tidak ditemukan di trash."
       );
 
+      expect(packageRepository.findDeletedPackageById).toHaveBeenCalledWith(mockPackageId, mockUserId);
       expect(packageRepository.hardDeletePackage).not.toHaveBeenCalled();
     });
   });

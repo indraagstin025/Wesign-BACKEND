@@ -42,7 +42,7 @@ describe("GroupDocumentUseCases (Root Facade)", () => {
     it("mendelegasikan createGroupDocument ke lifecycleUseCases", async () => {
       const spy = jest.spyOn(facade.lifecycleUseCases, "createGroupDocument").mockResolvedValue({ id: "doc-1" });
       const result = await facade.createGroupDocument("u1", 10, {}, "Title");
-      expect(spy).toHaveBeenCalledWith("u1", 10, {}, "Title");
+      expect(spy).toHaveBeenCalledWith("u1", 10, {}, "Title", []);
       expect(result).toEqual({ id: "doc-1" });
     });
 
@@ -63,7 +63,7 @@ describe("GroupDocumentUseCases (Root Facade)", () => {
     it("mendelegasikan signDocument ke signatureUseCases", async () => {
       const spy = jest.spyOn(facade.signatureUseCases, "signDocument").mockResolvedValue({ status: "SIGNED" });
       const result = await facade.signDocument("u1", "doc-1", {}, {});
-      expect(spy).toHaveBeenCalledWith("u1", "doc-1", {}, {});
+      expect(spy).toHaveBeenCalledWith("u1", "doc-1", {}, {}, null);
       expect(result).toEqual({ status: "SIGNED" });
     });
   });
