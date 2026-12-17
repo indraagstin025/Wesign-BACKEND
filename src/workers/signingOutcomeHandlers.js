@@ -148,8 +148,23 @@ export class SigningOutcomeHandlers {
       auditTrailUrl: workerResult.auditTrailUrl || null,
     });
 
-    // 5. Pasang accessCode ke signature pertama (bila ada).
-    await this._updatePersonalAccessCode(firstSignatureId, workerResult.accessCode);
+    // 5. Rebind signature personal ke versi final & pasang accessCode ke seluruh batch.
+    const personalSignatureIds = Array.isArray(payload.signatures)
+      ? payload.signatures.map((s) => s.id).filter(Boolean)
+      : [];
+    if (firstSignatureId && !personalSignatureIds.includes(firstSignatureId)) {
+      personalSignatureIds.unshift(firstSignatureId);
+    }
+    if (
+      personalSignatureIds.length > 0 &&
+      typeof this.signatureRepository?.rebindToSignedVersion === "function"
+    ) {
+      await this.signatureRepository.rebindToSignedVersion(personalSignatureIds, newVersion.id, {
+        accessCode: workerResult.accessCode || null,
+      });
+    } else {
+      await this._updatePersonalAccessCode(firstSignatureId, workerResult.accessCode);
+    }
 
     // 6. Update Document.
     await this.documentRepository.update(sourceVersion.documentId, {
@@ -376,8 +391,14 @@ export class SigningOutcomeHandlers {
       auditTrailUrl: workerResult.auditTrailUrl || null,
     });
 
-    // 5. Pasang accessCode ke first group signature (bila ada).
-    await this._updateGroupFinalizeAccessCode(firstSignatureId, workerResult.accessCode);
+    // 5. Rebind signature grup ke versi final & pasang accessCode ke seluruh signer.
+    if (typeof this.groupSignatureRepository?.rebindVersionSignatures === "function") {
+      await this.groupSignatureRepository.rebindVersionSignatures(documentVersionId, newVersion.id, {
+        accessCode: workerResult.accessCode || null,
+      });
+    } else {
+      await this._updateGroupFinalizeAccessCode(firstSignatureId, workerResult.accessCode);
+    }
 
     // 6. Update Document → status COMPLETED.
     await this.documentRepository.update(job.documentId, {
@@ -651,8 +672,15 @@ export class SigningOutcomeHandlers {
     );
   }
 
-  /** @private Atomic finalize per item (DocumentVersion + PackageDocument + Document). */
+  /** @private Atomic finalize per item (DocumentVersion + PackageDocument + Document + PackageSignature). */
   async _finalizePackageItem({ packageId, item, job, itemResult }) {
+    const signatureIds = Array.isArray(item.signatures)
+      ? item.signatures.map((s) => s.id).filter(Boolean)
+      : [];
+    if (item.firstSignatureId && !signatureIds.includes(item.firstSignatureId)) {
+      signatureIds.unshift(item.firstSignatureId);
+    }
+
     await this.packageRepository.finalizePackageItemDb({
       packageId,
       documentId: item.documentId,
@@ -666,6 +694,8 @@ export class SigningOutcomeHandlers {
         auditTrailUrl: itemResult.auditTrailUrl || null,
       },
       signedFileUrl: itemResult.publicUrl,
+      accessCode: itemResult.accessCode || null,
+      signatureIds,
     });
   }
 

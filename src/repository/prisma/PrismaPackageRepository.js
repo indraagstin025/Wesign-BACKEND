@@ -83,7 +83,16 @@ export class PrismaPackageRepository extends PackageRepository {
     await tx.$queryRaw`SELECT id FROM "public"."documents" WHERE id = ${documentId}::uuid FOR UPDATE`;
   }
 
-  async finalizePackageItemDb({ packageId, documentId, oldVersionId, packageDocumentId, newVersionData, signedFileUrl }) {
+  async finalizePackageItemDb({
+    packageId,
+    documentId,
+    oldVersionId,
+    packageDocumentId,
+    newVersionData,
+    signedFileUrl,
+    accessCode = null,
+    signatureIds = null,
+  }) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         // [FASE-4] Kunci row dokumen sebelum baca versionNumber terakhir.
@@ -180,6 +189,30 @@ export class PrismaPackageRepository extends PackageRepository {
             signedFileUrl,
           },
         });
+
+        // Step 5: Tandai seluruh PackageSignature item ini sebagai SIGNED + signedAt
+        // (dan sematkan accessCode jika ada) agar konsisten untuk verifikasi,
+        // dashboard, dan riwayat penandatanganan.
+        if (typeof tx.packageSignature?.updateMany === "function") {
+          const validSigIds = Array.isArray(signatureIds) ? signatureIds.filter(Boolean) : [];
+          let sigWhere = null;
+          if (validSigIds.length > 0) {
+            sigWhere = { id: { in: validSigIds } };
+          } else if (packageDocumentId) {
+            sigWhere = { packageDocumentId };
+          } else {
+            sigWhere = { packageDocument: { packageId, docVersionId: newVersion.id } };
+          }
+
+          await tx.packageSignature.updateMany({
+            where: sigWhere,
+            data: {
+              status: SignatureStatus.SIGNED,
+              signedAt: new Date(),
+              ...(accessCode ? { accessCode } : {}),
+            },
+          });
+        }
 
         return { newVersionId: newVersion.id };
       });
@@ -386,6 +419,7 @@ export class PrismaPackageRepository extends PackageRepository {
         include: {
           signer: {
             select: {
+              id: true,
               name: true,
               email: true,
             },
@@ -393,10 +427,30 @@ export class PrismaPackageRepository extends PackageRepository {
 
           packageDocument: {
             include: {
+              package: {
+                select: {
+                  id: true,
+                  status: true,
+                  deletedAt: true,
+                },
+              },
               docVersion: {
                 include: {
                   document: {
-                    select: { title: true },
+                    select: {
+                      id: true,
+                      title: true,
+                      status: true,
+                      deletedAt: true,
+                      currentVersionId: true,
+                      currentVersion: {
+                        select: {
+                          id: true,
+                          url: true,
+                          signedFileHash: true,
+                        },
+                      },
+                    },
                   },
                 },
               },

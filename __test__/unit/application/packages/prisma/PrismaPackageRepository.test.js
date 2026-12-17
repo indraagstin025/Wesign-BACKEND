@@ -48,6 +48,7 @@ describe("PrismaPackageRepository Unit Tests", () => {
         findUnique: jest.fn(),
         deleteMany: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
 
@@ -140,6 +141,13 @@ describe("PrismaPackageRepository Unit Tests", () => {
           currentVersion: { connect: { id: "v-new-3" } },
           status: "completed",
           signedFileUrl: "https://b2.com/signed.pdf",
+        },
+      });
+      expect(mockPrisma.packageSignature.updateMany).toHaveBeenCalledWith({
+        where: { packageDocumentId: "pdoc-1" },
+        data: {
+          status: "SIGNED",
+          signedAt: expect.any(Date),
         },
       });
       expect(result).toEqual({ newVersionId: "v-new-3" });

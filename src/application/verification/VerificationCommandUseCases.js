@@ -1,13 +1,13 @@
-import CommonError from '../../errors/CommonError.js';
 import { get, set } from '../../lib/cache.js';
-import { 
+import {
     SIG_TYPE_CACHE_TTL_SECONDS,
     sigTypeCacheKey,
-    findSignatureForVerification, 
-    updateSignature, 
+    findSignatureForVerification,
     formatVerificationMetadata,
+    isSignatureVerifiable,
+    assertAccessCodeWithLockout,
     typesExcept,
-    isUnlockFailFastError
+    isUnlockFailFastError,
 } from './VerificationHelper.js';
 
 export class VerificationCommandUseCases {
@@ -17,36 +17,14 @@ export class VerificationCommandUseCases {
 
     async unlockVerification(signatureId, type, inputCode) {
         const sig = await findSignatureForVerification(this.repositories, type, signatureId);
-        if (!sig) return null;
+        if (!isSignatureVerifiable(sig, type)) return null;
 
-        if (sig.lockedUntil && new Date() < new Date(sig.lockedUntil)) {
-            const waitTime = Math.ceil((new Date(sig.lockedUntil) - new Date()) / 60000);
-            throw CommonError.Forbidden(`Dokumen terkunci sementara. Coba lagi dalam ${waitTime} menit.`);
-        }
-
-        if (!sig.accessCode || sig.accessCode !== inputCode) {
-            const newRetryCount = (sig.retryCount || 0) + 1;
-            const MAX_ATTEMPTS = 3;
-
-            if (newRetryCount >= MAX_ATTEMPTS) {
-                const lockTime = new Date(Date.now() + 30 * 60 * 1000); 
-                await updateSignature(this.repositories, type, sig.id, { retryCount: newRetryCount, lockedUntil: lockTime });
-                throw CommonError.Forbidden("Terlalu banyak percobaan salah. Dokumen dikunci selama 30 menit.");
-            } else {
-                await updateSignature(this.repositories, type, sig.id, { retryCount: newRetryCount });
-                const sisa = MAX_ATTEMPTS - newRetryCount;
-                throw CommonError.BadRequest(`PIN Salah. Sisa percobaan: ${sisa} kali.`);
-            }
-        }
-
-        if (sig.retryCount > 0 || sig.lockedUntil) {
-            await updateSignature(this.repositories, type, sig.id, { retryCount: 0, lockedUntil: null });
-        }
+        await assertAccessCodeWithLockout(this.repositories, type, sig, inputCode);
 
         return {
-            ...formatVerificationMetadata(sig, type, true), 
+            ...formatVerificationMetadata(sig, type, true),
             isLocked: false,
-            requireUpload: true
+            requireUpload: true,
         };
     }
 

@@ -154,6 +154,8 @@ export class PrismaSignatureRepository extends SignatureRepository {
         where: { id },
         select: {
           id: true,
+          status: true,
+          deletedAt: true,
           signedAt: true,
           ipAddress: true,
           accessCode: true,
@@ -169,7 +171,17 @@ export class PrismaSignatureRepository extends SignatureRepository {
               hash: true,
               signedFileHash: true,
               document: {
-                select: { id: true, title: true, userId: true },
+                select: {
+                  id: true,
+                  title: true,
+                  userId: true,
+                  status: true,
+                  deletedAt: true,
+                  currentVersionId: true,
+                  currentVersion: {
+                    select: { id: true, url: true, signedFileHash: true },
+                  },
+                },
               },
             },
           },
@@ -177,6 +189,34 @@ export class PrismaSignatureRepository extends SignatureRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil signature untuk verifikasi: ${err.message}`);
+    }
+  }
+
+  /**
+   * Memindahkan ikatan signature personal ke versi PDF final yang sudah
+   * ditandatangani dan menyematkan accessCode (PIN) ke seluruh signature
+   * dalam batch finalisasi agar tidak ada signature yang bisa diverifikasi
+   * tanpa PIN.
+   */
+  async rebindToSignedVersion(signatureIds, newVersionId, { accessCode = null, transaction = null } = {}) {
+    const ids = Array.isArray(signatureIds) ? signatureIds.filter(Boolean) : [];
+    if (ids.length === 0 || !newVersionId) return { count: 0 };
+
+    const client = transaction || this.prisma;
+    try {
+      return await client.signaturePersonal.updateMany({
+        where: {
+          id: { in: ids },
+          deletedAt: null,
+        },
+        data: {
+          documentVersionId: newVersionId,
+          status: "SIGNED",
+          ...(accessCode ? { accessCode } : {}),
+        },
+      });
+    } catch (err) {
+      throw CommonError.DatabaseError(`Gagal memindahkan signature ke versi final: ${err.message}`);
     }
   }
 

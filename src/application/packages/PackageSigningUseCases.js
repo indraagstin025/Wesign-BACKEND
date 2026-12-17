@@ -302,6 +302,7 @@ export class PackageSigningUseCases {
           packageId,
           documentId: originalDocId,
           oldVersionId: originalVersionId,
+          packageDocumentId: packageDoc.id,
           newVersionData: {
             userId,
             url: publicUrl,
@@ -310,6 +311,8 @@ export class PackageSigningUseCases {
             auditTrailUrl,
           },
           signedFileUrl: publicUrl,
+          accessCode,
+          signatureIds: createdSignatureIds,
         });
 
         const result = { publicUrl, accessCode };

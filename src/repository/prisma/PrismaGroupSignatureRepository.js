@@ -213,6 +213,8 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
             where: { id },
             select: {
                 id: true,
+                status: true,
+                deletedAt: true,
                 signedAt: true,
                 ipAddress: true,
                 accessCode: true,
@@ -231,7 +233,13 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                             select: {
                                 id: true,
                                 title: true,
+                                status: true,
+                                deletedAt: true,
                                 createdAt: true,
+                                currentVersionId: true,
+                                currentVersion: {
+                                    select: { id: true, url: true, signedFileHash: true },
+                                },
                                 owner: {
                                     select: { id: true, name: true, email: true },
                                 },
@@ -239,6 +247,27 @@ export class PrismaGroupSignatureRepository extends GroupSignatureRepository {
                         },
                     },
                 },
+            },
+        });
+    }
+
+    /**
+     * Memindahkan seluruh signature grup berstatus SIGNED dari versi sumber
+     * ke versi final bertanda tangan dan menyematkan accessCode (PIN) ke semua
+     * signature tersebut secara seragam.
+     */
+    async rebindVersionSignatures(sourceVersionId, newVersionId, { accessCode = null, transaction = null } = {}) {
+        if (!sourceVersionId || !newVersionId) return { count: 0 };
+        const client = transaction || this.prisma;
+        return client.signatureGroup.updateMany({
+            where: {
+                documentVersionId: sourceVersionId,
+                status: SignatureStatus.SIGNED,
+                deletedAt: null,
+            },
+            data: {
+                documentVersionId: newVersionId,
+                ...(accessCode ? { accessCode } : {}),
             },
         });
     }

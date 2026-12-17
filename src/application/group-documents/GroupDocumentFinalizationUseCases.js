@@ -18,7 +18,14 @@ export class GroupDocumentFinalizationUseCases {
     }
 
     const document = await ctx.documentRepository.findGroupDocumentById(documentId, groupId, {
-      include: { currentVersion: true, group: { include: { admin: true } } },
+      include: {
+        currentVersion: true,
+        group: {
+          include: {
+            admin: { select: { id: true, name: true, email: true } },
+          },
+        },
+      },
     });
 
     if (!document?.currentVersion) throw DocumentError.NotFound();

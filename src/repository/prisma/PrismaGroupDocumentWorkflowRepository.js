@@ -344,10 +344,30 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
           });
         }
 
+        // Rebind seluruh signature grup berstatus SIGNED dari versi sumber ke
+        // versi final bertanda tangan, serta sematkan accessCode (PIN) ke semua
+        // signature tersebut agar tidak ada signature yang lolos verifikasi tanpa PIN.
+        if (document.currentVersionId && document.currentVersionId !== version.id) {
+          await tx.signatureGroup.updateMany({
+            where: {
+              documentVersionId: document.currentVersionId,
+              status: "SIGNED",
+              deletedAt: null,
+            },
+            data: {
+              documentVersionId: version.id,
+              ...(accessCode ? { accessCode } : {}),
+            },
+          });
+        }
+
         if (accessCode && firstSignatureId) {
           await tx.signatureGroup.updateMany({
             where: { id: firstSignatureId },
-            data: { accessCode },
+            data: {
+              documentVersionId: version.id,
+              accessCode,
+            },
           });
         }
 

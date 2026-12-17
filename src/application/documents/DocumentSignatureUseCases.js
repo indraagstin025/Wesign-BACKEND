@@ -330,7 +330,7 @@ export class DocumentSignatureUseCases {
 
     // ─── Step 2: Post-PDF (accessCode, upload audit, persist, cache) ──────
     try {
-      if (accessCode) {
+      if (accessCode && typeof this.signatureRepository.rebindToSignedVersion !== "function") {
         await this.signatureRepository.update(firstSignatureId, { accessCode });
       }
 
@@ -339,13 +339,15 @@ export class DocumentSignatureUseCases {
       // D-14: pakai instance yang sudah di-inject di constructor. TIDAK ada `new` di sini.
       const auditTrailUrl = await this.auditTrailUploader.upload(userId, auditTrailBuffer);
 
-      // D-05: Persist version + update document dalam satu transaksi
+      // D-05: Persist version + rebind signature ke versi final + update document dalam satu transaksi
       const newVersion = await this._persistSignedVersionAtomically({
         documentVersion,
         userId,
         publicUrl,
         signedFileHash,
         auditTrailUrl,
+        signatureIds: (createdSignatures || []).map((s) => s.id).filter(Boolean),
+        accessCode,
       });
 
       // Best-effort audit log — tidak menggagalkan response utama
@@ -409,6 +411,8 @@ export class DocumentSignatureUseCases {
     publicUrl,
     signedFileHash,
     auditTrailUrl,
+    signatureIds = [],
+    accessCode = null,
   }) {
     if (typeof this.documentRepository.withTransaction !== "function") {
       throw CommonError.InternalServerError(
@@ -429,6 +433,16 @@ export class DocumentSignatureUseCases {
         },
         { transaction: tx }
       );
+
+      if (
+        signatureIds.length > 0 &&
+        typeof this.signatureRepository.rebindToSignedVersion === "function"
+      ) {
+        await this.signatureRepository.rebindToSignedVersion(signatureIds, newVersion.id, {
+          accessCode,
+          transaction: tx,
+        });
+      }
 
       await this.documentRepository.update(
         documentVersion.documentId,

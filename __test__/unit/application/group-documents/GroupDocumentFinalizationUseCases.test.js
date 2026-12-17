@@ -76,6 +76,19 @@ describe("GroupDocumentFinalizationUseCases", () => {
       });
 
       // Assert
+      expect(mockContext.documentRepository.findGroupDocumentById).toHaveBeenCalledWith(
+        mockDocId,
+        mockGroupId,
+        expect.objectContaining({
+          include: expect.objectContaining({
+            group: {
+              include: {
+                admin: { select: { id: true, name: true, email: true } },
+              },
+            },
+          }),
+        })
+      );
       expect(mockContext.groupDocumentPolicy.assertCanFinalize).toHaveBeenCalledWith(
         mockDoc,
         mockUserId

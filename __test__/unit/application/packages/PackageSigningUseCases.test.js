@@ -244,12 +244,15 @@ describe("PackageSigningUseCases Unit Tests", () => {
         packageId: mockPackageId,
         documentId: "doc-1",
         oldVersionId: "v-1",
+        packageDocumentId: "pdoc-1",
         newVersionData: expect.objectContaining({
           userId: mockUserId,
           url: "https://b2.com/signed-doc1.pdf",
           hash: "hash-signed-pdf-123",
         }),
         signedFileUrl: "https://b2.com/signed-doc1.pdf",
+        accessCode: "ACC-123",
+        signatureIds: ["sig-created-1"],
       });
       expect(auditService.log).toHaveBeenCalledWith(
         "SIGN_PACKAGE",
