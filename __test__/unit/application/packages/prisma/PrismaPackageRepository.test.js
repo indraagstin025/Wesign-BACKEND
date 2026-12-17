@@ -171,6 +171,80 @@ describe("PrismaPackageRepository Unit Tests", () => {
         "PackageDocument pdoc-1 tidak match (packageId/oldVersionId mismatch atau sudah ter-finalize)."
       );
     });
+
+    it("Batch 2C: menolak jika currentVersionId dokumen sudah berubah (stale version)", async () => {
+      mockPrisma.document.findUnique.mockResolvedValue({
+        userId: mockUserId,
+        groupId: null,
+        status: "draft",
+        currentVersionId: "v-newer",
+        deletedAt: null,
+        expiresAt: null,
+      });
+
+      await expect(repository.finalizePackageItemDb(finalizePayload)).rejects.toThrow(
+        "Versi dokumen sumber sudah berubah"
+      );
+      expect(mockPrisma.documentVersion.create).not.toHaveBeenCalled();
+    });
+
+    it("Batch 2C: menolak jika dokumen adalah dokumen grup", async () => {
+      mockPrisma.document.findUnique.mockResolvedValue({
+        userId: mockUserId,
+        groupId: 42,
+        status: "draft",
+        currentVersionId: "v-old",
+        deletedAt: null,
+        expiresAt: null,
+      });
+
+      await expect(repository.finalizePackageItemDb(finalizePayload)).rejects.toThrow(
+        "Dokumen grup tidak dapat difinalisasi melalui alur paket"
+      );
+      expect(mockPrisma.documentVersion.create).not.toHaveBeenCalled();
+    });
+
+    it("Batch 2C: menolak jika dokumen sudah kedaluwarsa", async () => {
+      mockPrisma.document.findUnique.mockResolvedValue({
+        userId: mockUserId,
+        groupId: null,
+        status: "draft",
+        currentVersionId: "v-old",
+        deletedAt: null,
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+
+      await expect(repository.finalizePackageItemDb(finalizePayload)).rejects.toThrow(
+        "kedaluwarsa"
+      );
+      expect(mockPrisma.documentVersion.create).not.toHaveBeenCalled();
+    });
+
+    it("Batch 2C: menolak jika dokumen berstatus archived atau soft-deleted", async () => {
+      mockPrisma.document.findUnique.mockResolvedValueOnce({
+        userId: mockUserId,
+        groupId: null,
+        status: "archived",
+        currentVersionId: "v-old",
+        deletedAt: null,
+        expiresAt: null,
+      });
+      await expect(repository.finalizePackageItemDb(finalizePayload)).rejects.toThrow(
+        "tidak dapat difinalisasi"
+      );
+
+      mockPrisma.document.findUnique.mockResolvedValueOnce({
+        userId: mockUserId,
+        groupId: null,
+        status: "draft",
+        currentVersionId: "v-old",
+        deletedAt: new Date(),
+        expiresAt: null,
+      });
+      await expect(repository.finalizePackageItemDb(finalizePayload)).rejects.toThrow(
+        `Dokumen ${mockDocId} tidak ditemukan.`
+      );
+    });
   });
 
   describe("findPackageById", () => {

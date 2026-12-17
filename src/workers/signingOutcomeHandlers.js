@@ -217,8 +217,10 @@ export class SigningOutcomeHandlers {
     }
 
     const documentNow = await this.documentRepository.findByIdSimple(sourceVersion.documentId);
+    if (!documentNow || documentNow.deletedAt) {
+      throw CommonError.NotFound(`Dokumen ${sourceVersion.documentId} tidak ditemukan atau sudah dihapus.`);
+    }
     if (
-      documentNow &&
       documentNow.status === "completed" &&
       documentNow.currentVersionId &&
       documentNow.currentVersionId !== documentVersionId
@@ -234,6 +236,20 @@ export class SigningOutcomeHandlers {
           sourceVersion,
         };
       }
+    }
+    if (documentNow.expiresAt && new Date(documentNow.expiresAt) < new Date()) {
+      throw CommonError.BadRequest("Dokumen telah kedaluwarsa dan tidak dapat ditandatangani.");
+    }
+    if (documentNow.status === "archived" || documentNow.status === "rejected") {
+      throw CommonError.Conflict(`Dokumen berstatus '${documentNow.status}' tidak dapat difinalisasi.`);
+    }
+    if (
+      documentNow.currentVersionId &&
+      String(documentNow.currentVersionId) !== String(documentVersionId)
+    ) {
+      throw CommonError.Conflict(
+        "Versi dokumen sumber sudah berubah sebelum penandatanganan selesai. Mulai ulang pada versi aktif.",
+      );
     }
 
     return { result: null, sourceVersion };
@@ -358,6 +374,7 @@ export class SigningOutcomeHandlers {
         auditTrailUrl: workerResult.auditTrailUrl || null,
         firstSignatureId,
         accessCode: workerResult.accessCode || null,
+        expectedSourceVersionId: documentVersionId,
       });
 
       await this._auditGroupFinalizeOutcome(job);
@@ -447,8 +464,10 @@ export class SigningOutcomeHandlers {
   /** @private Reuse version aktif kalau dokumen sudah completed. */
   async _reuseGroupFinalizeFromCompletedDocument(job, documentVersionId, workerResult, payload) {
     const documentNow = await this.documentRepository.findByIdSimple(job.documentId);
+    if (!documentNow || documentNow.deletedAt) {
+      throw CommonError.NotFound(`Dokumen ${job.documentId} tidak ditemukan atau sudah dihapus.`);
+    }
     if (
-      documentNow &&
       documentNow.status === "completed" &&
       documentNow.currentVersionId &&
       documentNow.currentVersionId !== documentVersionId
@@ -461,6 +480,20 @@ export class SigningOutcomeHandlers {
         const accessCode = await this._loadGroupAccessCode(job.documentId);
         return this._buildGroupFinalizeResult({ workerResult, payload, version: finalVersion, job, accessCodeOverride: accessCode });
       }
+    }
+    if (documentNow.expiresAt && new Date(documentNow.expiresAt) < new Date()) {
+      throw CommonError.BadRequest("Dokumen telah kedaluwarsa dan tidak dapat difinalisasi.");
+    }
+    if (documentNow.status === "archived" || documentNow.status === "rejected") {
+      throw CommonError.Conflict(`Dokumen berstatus '${documentNow.status}' tidak dapat difinalisasi.`);
+    }
+    if (
+      documentNow.currentVersionId &&
+      String(documentNow.currentVersionId) !== String(documentVersionId)
+    ) {
+      throw CommonError.Conflict(
+        "Versi dokumen sumber sudah berubah sebelum finalisasi selesai. Mulai ulang finalisasi pada versi terbaru.",
+      );
     }
     return null;
   }

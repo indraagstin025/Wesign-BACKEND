@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
 import { DOCUMENT_STATUS, USER_QUOTAS, DOCUMENT_LIMITS } from "../../config/constants.js";
+import { assertSafeUserDocumentPath } from "../../utils/fileUtils.js";
+import { verifyDirectUploadedPdf } from "../../infrastructure/upload/verifyDirectUploadedPdf.js";
 
 export class GroupDocumentLifecycleUseCases {
   constructor(context) {
@@ -28,6 +30,9 @@ export class GroupDocumentLifecycleUseCases {
     if (ext !== ".pdf") {
       throw CommonError.BadRequest("Hanya file PDF yang diperbolehkan.");
     }
+    if (contentType && contentType !== "application/pdf") {
+      throw CommonError.BadRequest("Content-Type harus 'application/pdf'.");
+    }
 
     const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
     const sanitized = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -35,7 +40,7 @@ export class GroupDocumentLifecycleUseCases {
 
     const uploadUrl = await ctx.fileStorage.getPresignedUploadUrl(
       filePath,
-      contentType || "application/pdf",
+      "application/pdf",
       300
     );
 
@@ -58,9 +63,7 @@ export class GroupDocumentLifecycleUseCases {
     if (!filePath || typeof filePath !== "string") {
       throw CommonError.BadRequest("Field 'filePath' wajib diisi.");
     }
-    if (!filePath.startsWith(`documents/${userId}/`)) {
-      throw CommonError.Forbidden("Akses path dokumen tidak valid.");
-    }
+    assertSafeUserDocumentPath(filePath, userId);
     const trimmedTitle = typeof title === "string" ? title.trim() : "";
     if (!trimmedTitle) {
       throw CommonError.BadRequest("Judul dokumen wajib diisi.");
@@ -79,7 +82,22 @@ export class GroupDocumentLifecycleUseCases {
       throw CommonError.BadRequest(`Ukuran file melebihi batas maksimal (${labelMb} MB).`);
     }
 
-    const effectiveHash = hash || fileCheck.etag?.replaceAll('"', "") || null;
+    // 2b. Audit-GroupDocument H-03: Validasi magic bytes PDF & SHA-256 authoritative server-side
+    let effectiveHash = hash || fileCheck.etag?.replaceAll('"', "") || null;
+    try {
+      const verified = await verifyDirectUploadedPdf({
+        fileStorage: ctx.fileStorage,
+        filePath,
+        maxFileSize: DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE,
+        clientHash: hash,
+      });
+      if (verified.verifiedServerSide && verified.hash) {
+        effectiveHash = verified.hash;
+      }
+    } catch (verifyErr) {
+      await ctx._safeDeleteUploadedFile(filePath);
+      throw verifyErr;
+    }
 
     // 3. Simpan ke database (Workflow atomic jika tersedia)
     if (ctx.groupDocumentWorkflowRepository) {

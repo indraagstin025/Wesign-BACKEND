@@ -300,6 +300,7 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
     auditTrailUrl = null,
     firstSignatureId = null,
     accessCode = null,
+    expectedSourceVersionId = null,
   }) {
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -315,9 +316,11 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
             status: true,
             signedFileUrl: true,
             signedStorageKey: true,
+            deletedAt: true,
+            expiresAt: true,
           },
         });
-        if (!document || !isSameId(document.groupId, groupId)) {
+        if (!document || document.deletedAt || !isSameId(document.groupId, groupId)) {
           throw DocumentError.NotFound(documentId);
         }
 
@@ -331,6 +334,24 @@ export class PrismaGroupDocumentWorkflowRepository extends GroupDocumentWorkflow
             version,
             accessCode: accessCode || await this._findFinalAccessCode(tx, documentId),
           };
+        }
+
+        if (document.expiresAt && new Date(document.expiresAt) < new Date()) {
+          throw CommonError.BadRequest("Dokumen telah kedaluwarsa dan tidak dapat difinalisasi.");
+        }
+
+        if (document.status === DocumentStatus.ARCHIVED || document.status === "rejected") {
+          throw CommonError.Conflict(`Dokumen berstatus '${document.status}' tidak dapat difinalisasi.`);
+        }
+
+        if (
+          expectedSourceVersionId &&
+          document.currentVersionId &&
+          !isSameId(document.currentVersionId, expectedSourceVersionId)
+        ) {
+          throw CommonError.Conflict(
+            "Versi dokumen sumber sudah berubah sebelum finalisasi selesai. Mulai ulang finalisasi pada versi terbaru.",
+          );
         }
 
         if (!publicUrl || !signedFileHash) {

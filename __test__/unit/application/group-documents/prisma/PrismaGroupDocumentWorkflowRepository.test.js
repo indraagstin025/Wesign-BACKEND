@@ -549,5 +549,87 @@ describe("PrismaGroupDocumentWorkflowRepository", () => {
         })
       ).rejects.toThrow("publicUrl dan signedFileHash wajib untuk outcome group finalize.");
     });
+
+    it("Batch 2C: melempar Conflict jika currentVersionId berubah dari expectedSourceVersionId", async () => {
+      mockTx.document.findUnique.mockResolvedValue({
+        id: mockDocId,
+        groupId: mockGroupId,
+        status: DOCUMENT_STATUS.PENDING,
+        currentVersionId: "ver-newer",
+        deletedAt: null,
+        expiresAt: null,
+      });
+
+      await expect(
+        repository.finalizeGroupOutcomeAtomic({
+          documentId: mockDocId,
+          groupId: mockGroupId,
+          userId: mockUserId,
+          publicUrl: "https://b2.com/final.pdf",
+          signedFileHash: "hash-new",
+          expectedSourceVersionId: "ver-old",
+        })
+      ).rejects.toThrow("Versi dokumen sumber sudah berubah");
+      expect(mockTx.documentVersion.create).not.toHaveBeenCalled();
+    });
+
+    it("Batch 2C: menolak dokumen kedaluwarsa, diarsipkan, atau soft-deleted saat finalisasi", async () => {
+      mockTx.document.findUnique.mockResolvedValueOnce({
+        id: mockDocId,
+        groupId: mockGroupId,
+        status: DOCUMENT_STATUS.PENDING,
+        currentVersionId: mockVersionId,
+        deletedAt: null,
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+      await expect(
+        repository.finalizeGroupOutcomeAtomic({
+          documentId: mockDocId,
+          groupId: mockGroupId,
+          userId: mockUserId,
+          publicUrl: "https://b2.com/final.pdf",
+          signedFileHash: "hash-1",
+          expectedSourceVersionId: mockVersionId,
+        })
+      ).rejects.toThrow("kedaluwarsa");
+
+      mockTx.document.findUnique.mockResolvedValueOnce({
+        id: mockDocId,
+        groupId: mockGroupId,
+        status: DOCUMENT_STATUS.ARCHIVED,
+        currentVersionId: mockVersionId,
+        deletedAt: null,
+        expiresAt: null,
+      });
+      await expect(
+        repository.finalizeGroupOutcomeAtomic({
+          documentId: mockDocId,
+          groupId: mockGroupId,
+          userId: mockUserId,
+          publicUrl: "https://b2.com/final.pdf",
+          signedFileHash: "hash-2",
+          expectedSourceVersionId: mockVersionId,
+        })
+      ).rejects.toThrow("tidak dapat difinalisasi");
+
+      mockTx.document.findUnique.mockResolvedValueOnce({
+        id: mockDocId,
+        groupId: mockGroupId,
+        status: DOCUMENT_STATUS.PENDING,
+        currentVersionId: mockVersionId,
+        deletedAt: new Date(),
+        expiresAt: null,
+      });
+      await expect(
+        repository.finalizeGroupOutcomeAtomic({
+          documentId: mockDocId,
+          groupId: mockGroupId,
+          userId: mockUserId,
+          publicUrl: "https://b2.com/final.pdf",
+          signedFileHash: "hash-3",
+          expectedSourceVersionId: mockVersionId,
+        })
+      ).rejects.toThrow(DocumentError);
+    });
   });
 });

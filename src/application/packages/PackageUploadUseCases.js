@@ -6,6 +6,8 @@ import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
 import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeline.js";
 import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
 import { Hasher } from "../../infrastructure/hashing/Hasher.js";
+import { verifyDirectUploadedPdf } from "../../infrastructure/upload/verifyDirectUploadedPdf.js";
+import { assertSafeUserDocumentPath } from "../../utils/fileUtils.js";
 import { logMemoryUsage } from "../../utils/memoryLogger.js";
 import logger from "../../utils/logger.js";
 
@@ -302,6 +304,9 @@ export class PackageUploadUseCases {
       if (ext !== ".pdf") {
         throw CommonError.BadRequest(`File '${f.fileName}' tidak didukung. Hanya file PDF yang diperbolehkan.`);
       }
+      if (f.contentType && f.contentType !== "application/pdf") {
+        throw CommonError.BadRequest(`File '${f.fileName}' harus memiliki Content-Type 'application/pdf'.`);
+      }
 
       const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
       const sanitized = f.fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -310,7 +315,7 @@ export class PackageUploadUseCases {
       itemsToPresign.push({
         fileName: f.fileName,
         filePath,
-        contentType: f.contentType || "application/pdf",
+        contentType: "application/pdf",
       });
     }
 
@@ -357,7 +362,9 @@ export class PackageUploadUseCases {
       const fileName = doc.fileName;
       const filePath = doc.filePath;
 
-      if (!filePath || typeof filePath !== "string" || !filePath.startsWith(`documents/${userId}/`)) {
+      try {
+        assertSafeUserDocumentPath(filePath, userId);
+      } catch {
         failed.push({
           fileName: fileName || "unknown",
           reason: "Path dokumen tidak valid atau di luar hak akses pengguna.",
@@ -390,7 +397,17 @@ export class PackageUploadUseCases {
           continue;
         }
 
-        const effectiveHash = doc.hash || fileCheck.etag?.replaceAll('"', "") || null;
+        // 2b. Audit-PackageDocument H-03: Validasi magic bytes PDF & SHA-256 authoritative server-side
+        let effectiveHash = doc.hash || fileCheck.etag?.replaceAll('"', "") || null;
+        const verified = await verifyDirectUploadedPdf({
+          fileStorage: this.fileStorage,
+          filePath,
+          maxFileSize: DOCUMENT_LIMITS.PACKAGE_MAX_FILE_SIZE,
+          clientHash: doc.hash || null,
+        });
+        if (verified.verifiedServerSide && verified.hash) {
+          effectiveHash = verified.hash;
+        }
 
         // 3. Simpan record dokumen ke database
         const createdDoc = await this.documentRepository.createWithFirstVersion(

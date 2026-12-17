@@ -5,6 +5,7 @@ import DocumentError from "../../errors/DocumentError.js";
 import { DOCUMENT_LIMITS, DOCUMENT_TYPES } from "../../config/constants.js";
 import { assertSafeUserDocumentPath } from "../../utils/fileUtils.js";
 import { normalizeDocumentTitle } from "../../utils/documentHelpers.js";
+import { verifyDirectUploadedPdf } from "../../infrastructure/upload/verifyDirectUploadedPdf.js";
 import logger from "../../utils/logger.js";
 
 const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/i;
@@ -61,6 +62,9 @@ export class DocumentUploadUseCases {
     if (ext !== ".pdf") {
       throw CommonError.BadRequest("Hanya file berekstensi .pdf yang diperbolehkan.");
     }
+    if (contentType && contentType !== "application/pdf") {
+      throw CommonError.BadRequest("Content-Type harus 'application/pdf'.");
+    }
 
     const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
     const sanitized = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -68,7 +72,7 @@ export class DocumentUploadUseCases {
 
     const uploadUrl = await this.context.fileStorage.getPresignedUploadUrl(
       filePath,
-      contentType,
+      "application/pdf",
       300
     );
 
@@ -115,8 +119,23 @@ export class DocumentUploadUseCases {
       throw CommonError.BadRequest(`Ukuran file melebihi batas maksimal (${labelMb} MB).`);
     }
 
+    // 2b. Audit-Document H-02: Validasi magic bytes PDF & SHA-256 authoritative server-side
+    let verifiedHash = effectiveHash;
+    try {
+      const verified = await verifyDirectUploadedPdf({
+        fileStorage: ctx.fileStorage,
+        filePath,
+        maxFileSize: DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE,
+        clientHash: effectiveHash,
+      });
+      if (verified.hash) verifiedHash = verified.hash;
+    } catch (verifyErr) {
+      await ctx._safeDeleteUploadedFile(filePath);
+      throw verifyErr;
+    }
+
     // 3. Cek duplikasi hash (SHA-256, konsisten dengan createDocument)
-    const existingVersion = await ctx.versionRepository.findByUserAndHash(userId, effectiveHash);
+    const existingVersion = await ctx.versionRepository.findByUserAndHash(userId, verifiedHash);
     if (existingVersion) {
       await ctx._safeDeleteUploadedFile(filePath);
       throw DocumentError.AlreadyExists();
@@ -137,7 +156,7 @@ export class DocumentUploadUseCases {
         userId,
         cleanTitle,
         filePath,
-        effectiveHash,
+        verifiedHash,
         finalType,
       );
       const dbDuration = Date.now() - tDb;

@@ -101,13 +101,35 @@ export class PrismaPackageRepository extends PackageRepository {
         // mencoba insert versionNumber = N+1 (P2002 document_version_number_unique).
         await this._lockDocument(tx, documentId);
 
-        // Step 1: ambil dokumen untuk dapat scope info (dipakai DocumentVersion).
+        // Step 1: ambil dokumen untuk dapat scope info & validasi lifecycle + versi aktif.
         const document = await tx.document.findUnique({
           where: { id: documentId },
-          select: { userId: true, groupId: true, type: true },
+          select: {
+            userId: true,
+            groupId: true,
+            type: true,
+            status: true,
+            currentVersionId: true,
+            deletedAt: true,
+            expiresAt: true,
+          },
         });
-        if (!document) {
+        if (!document || document.deletedAt) {
           throw CommonError.NotFound(`Dokumen ${documentId} tidak ditemukan.`);
+        }
+        if (document.groupId != null) {
+          throw CommonError.Forbidden("Dokumen grup tidak dapat difinalisasi melalui alur paket.");
+        }
+        if (document.expiresAt && new Date(document.expiresAt) < new Date()) {
+          throw CommonError.BadRequest("Dokumen telah kedaluwarsa dan tidak dapat ditandatangani.");
+        }
+        if (document.status === DocumentStatus.ARCHIVED || document.status === "rejected") {
+          throw CommonError.Conflict(`Dokumen berstatus '${document.status}' tidak dapat difinalisasi.`);
+        }
+        if (document.currentVersionId && !isSameId(document.currentVersionId, oldVersionId)) {
+          throw CommonError.Conflict(
+            "Versi dokumen sumber sudah berubah sebelum finalisasi paket. Muat ulang paket pada versi aktif.",
+          );
         }
 
         // Step 2: Create DocumentVersion (signed).
