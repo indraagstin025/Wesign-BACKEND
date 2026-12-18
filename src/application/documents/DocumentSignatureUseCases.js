@@ -128,14 +128,20 @@ export class DocumentSignatureUseCases {
 
     const verificationUrl = buildVerificationUrl(firstSignatureId);
 
-    // D-09: Mapping deterministik via signatureMapper
-    const signaturesForPdf = this._buildPersonalSignaturesForPdf(
-      signatures,
-      createdSignatures,
-      user,
-      auditData,
-      now,
-    );
+    // D-09: Mapping deterministik via signatureMapper (rollback jika gagal agar tidak meninggalkan orphan row)
+    let signaturesForPdf;
+    try {
+      signaturesForPdf = this._buildPersonalSignaturesForPdf(
+        signatures,
+        createdSignatures,
+        user,
+        auditData,
+        now,
+      );
+    } catch (mapErr) {
+      await this._rollbackSignatures(createdSignatures, "signature_mapping_failed");
+      throw mapErr;
+    }
 
     if (wantsJob) {
       // D-03: Cleanup signature jika enqueue throw atau job reused

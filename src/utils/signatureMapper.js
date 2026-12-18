@@ -31,13 +31,29 @@ const REQUIRED_FIELDS = [
   "signatureImageUrl",
 ];
 
+const COORDINATE_FIELDS = new Set(["positionX", "positionY"]);
+const INTEGER_FIELDS = new Set(["pageNumber"]);
+
 /**
  * Normalisasi satu bagian key.
  * - Null/undefined/empty string → null (dianggap tidak valid).
- * - Selain itu → String(value), supaya number 1 dan string "1" dianggap sama.
+ * - Koordinat float (positionX/positionY) → fixed 6 desimal agar kebal terhadap
+ *   selisih presisi float8 PostgreSQL (16 digit) vs V8 JavaScript (17 digit).
+ * - pageNumber → angka terstandardisasi (1 dan "1" identik).
+ * - Lainnya → String(value).
  */
-const normalizeKeyPart = (value) => {
+const normalizeKeyPart = (field, value) => {
   if (value === null || value === undefined || value === "") return null;
+  if (COORDINATE_FIELDS.has(field)) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return num.toFixed(6);
+  }
+  if (INTEGER_FIELDS.has(field)) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return String(num);
+  }
   return String(value);
 };
 
@@ -48,7 +64,7 @@ const normalizeKeyPart = (value) => {
 const signatureKey = (sig) => {
   if (!sig || typeof sig !== "object") return null;
 
-  const parts = REQUIRED_FIELDS.map((field) => normalizeKeyPart(sig[field]));
+  const parts = REQUIRED_FIELDS.map((field) => normalizeKeyPart(field, sig[field]));
   if (parts.some((part) => part === null)) return null;
 
   return parts.join("|");
