@@ -10,8 +10,6 @@ import "dotenv/config";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import morgan from "morgan";
-import swaggerUi from "swagger-ui-express";
-import swaggerJsdoc from "swagger-jsdoc";
 
 import { getPrisma, setPrisma } from "./config/prismaClient.js";
 import { applySoftDeleteExtension } from "./infrastructure/prisma/softDeleteMiddleware.js";
@@ -165,27 +163,46 @@ export const createApp = ({ prisma = null } = {}) => {
   app.use(trafficLogger);
   app.use(csrfValidation);
 
-  // 4. Swagger API Documentation
+  // 4. Swagger API Documentation (lazy-loaded dari devDependencies)
   // Dokumentasi hanya tersedia di non-production atau bila ENABLE_SWAGGER
   // secara eksplisit diaktifkan. Endpoint ini tidak boleh menjadi permukaan
   // publik di production.
   const swaggerEnabled =
     process.env.NODE_ENV !== "production" || process.env.ENABLE_SWAGGER === "true";
   if (swaggerEnabled) {
-    const specs = swaggerJsdoc(swaggerConfig);
-    app.use(
-      "/api-docs",
-      swaggerUi.serve,
-      swaggerUi.setup(specs, {
-        swaggerOptions: {
-          persistAuthorization: true,
-          displayOperationId: true,
-        },
-        customCss: `.swagger-ui .topbar { display: none }
+    let swaggerRouterPromise = null;
+    app.use("/api-docs", async (req, res, next) => {
+      try {
+        if (!swaggerRouterPromise) {
+          swaggerRouterPromise = Promise.all([
+            import("swagger-ui-express"),
+            import("swagger-jsdoc"),
+          ]).then(([{ default: swaggerUi }, { default: swaggerJsdoc }]) => {
+            const router = express.Router();
+            const specs = swaggerJsdoc(swaggerConfig);
+            router.use(
+              swaggerUi.serve,
+              swaggerUi.setup(specs, {
+                swaggerOptions: {
+                  persistAuthorization: true,
+                  displayOperationId: true,
+                },
+                customCss: `.swagger-ui .topbar { display: none }
                   .swagger-ui .model-box { box-shadow: 0 0 20px rgba(0, 0, 0, 0.3); }`,
-        customSiteTitle: "DigiSign API Documentation",
-      }),
-    );
+                customSiteTitle: "DigiSign API Documentation",
+              }),
+            );
+            return router;
+          });
+        }
+        const swaggerRouter = await swaggerRouterPromise;
+        return swaggerRouter(req, res, next);
+      } catch (err) {
+        swaggerRouterPromise = null;
+        logger.warn(`[Swagger] Dokumentasi API tidak tersedia di environment ini: ${err.message}`);
+        return next(CommonError.NotFound("Dokumentasi API tidak tersedia."));
+      }
+    });
   }
 
   // 5. Mounting Routes
