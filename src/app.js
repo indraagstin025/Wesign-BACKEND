@@ -36,9 +36,7 @@ import createUserRoutes from "./routes/userRoutes.js";
 import createDocumentRoutes from "./routes/documentRoutes.js";
 import createSignatureRoutes from "./routes/signatureRoutes.js";
 import { signatureAssetRoutes } from "./routes/signatureAssetRoutes.js";
-import { createGroupSignatureRoutes } from "./routes/groupSignatureRoutes.js";
 import createAdminRoutes from "./routes/adminRoutes.js";
-import createGroupRoutes from "./routes/groupRoutes.js";
 import { createPackageRoutes } from "./routes/packageRoutes.js";
 import createDashboardRoutes from "./routes/dashboardRoutes.js";
 import { createHistoryRoutes } from "./routes/historyRoutes.js";
@@ -78,10 +76,9 @@ export const corsOptions = {
  * 
  * @param {object} [options]
  * @param {import('@prisma/client').PrismaClient} [options.prisma]
- * @param {import('socket.io').Server} [options.io]
  * @returns {{ app: import('express').Application, container: object, prisma: object }}
  */
-export const createApp = ({ prisma = null, io = null } = {}) => {
+export const createApp = ({ prisma = null } = {}) => {
   const app = express();
   app.disable("x-powered-by");
 
@@ -95,17 +92,14 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   }
 
   // 2. Dependency Injection Container
-  const container = createContainer(effectivePrisma, io);
+  const container = createContainer(effectivePrisma);
   const {
     authController,
     userController,
     adminController,
     documentController,
-    groupDocumentController,
-    groupSignatureController,
     signatureController,
     signatureAssetController,
-    groupController,
     packageController,
     dashboardController,
     historyController,
@@ -201,11 +195,9 @@ export const createApp = ({ prisma = null, io = null } = {}) => {
   app.use("/api/documents", createDocumentRoutes(documentController));
   app.use("/api/signatures/assets", signatureAssetRoutes(signatureAssetController));
   app.use("/api/signatures", createSignatureRoutes(signatureController));
-  app.use("/api/groups", createGroupRoutes(groupController, groupDocumentController));
   app.use("/api/packages", createPackageRoutes(packageController));
   app.use("/api/dashboard", createDashboardRoutes(dashboardController));
   app.use("/api/history", createHistoryRoutes(historyController));
-  app.use("/api/group-signatures", createGroupSignatureRoutes(groupSignatureController));
   app.use("/api/signing-jobs", createSigningJobRoutes(signingJobController));
 
   app.get("/api/health", (req, res) => {

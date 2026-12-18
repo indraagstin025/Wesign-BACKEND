@@ -9,9 +9,8 @@ import {
 } from './SigningJobHelper.js';
 
 export class SigningJobCommandUseCases {
-  constructor(signingJobRepository, groupMemberRepository) {
+  constructor(signingJobRepository) {
     this.repo = signingJobRepository;
-    this.groupMemberRepository = groupMemberRepository;
   }
 
   async retryJob(jobId, authContext) {

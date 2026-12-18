@@ -35,14 +35,6 @@ export class DocumentTrashUseCases {
       }
     }
 
-    if (document.groupId) {
-      ctx._emitToGroup(document.groupId, "group_document_update", {
-        action: "removed_document",
-        document: { id: documentId, title: document.title },
-        message: `Dokumen "${document.title}" telah dihapus.`,
-      });
-    }
-
     return { message: "Dokumen berhasil dihapus." };
   }
 

@@ -23,7 +23,6 @@ describe("DocumentVersionUseCases (Versioning & Rollback)", () => {
       _safeDeleteUploadedFile: jest.fn().mockResolvedValue(true),
       _cleanupUploadedFiles: jest.fn().mockResolvedValue({ queued: false, deleted: 1, failed: 0 }),
       _invalidateDocsListCache: jest.fn().mockResolvedValue(true),
-      _emitToGroup: jest.fn(),
       versionRepository: {
         findMetadataById: jest.fn().mockResolvedValue({
           id: "ver-old",
@@ -119,32 +118,6 @@ describe("DocumentVersionUseCases (Versioning & Rollback)", () => {
         documentId,
         expect.stringContaining("Rollback dokumen"),
         null
-      );
-    });
-
-    it("memancarkan event socket group_document_update jika dokumen merupakan dokumen grup saat rollback", async () => {
-      // Arrange: Dokumen grup
-      mockContext.documentRepository.rollbackToVersion.mockResolvedValue({
-        updatedDoc: {
-          id: "doc-100",
-          groupId: "group-dept-legal",
-          currentVersionId: "ver-v1",
-          title: "SOP Hukum",
-        },
-        removedFileUrls: [],
-      });
-
-      // Act
-      await useCases.useOldVersion("doc-100", "ver-v1", "user-123");
-
-      // Assert
-      expect(mockContext._emitToGroup).toHaveBeenCalledWith(
-        "group-dept-legal",
-        "group_document_update",
-        expect.objectContaining({
-          action: "rollback_version",
-          documentId: "doc-100",
-        })
       );
     });
   });

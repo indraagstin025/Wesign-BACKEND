@@ -245,19 +245,17 @@ export class PrismaAdminRepository extends AdminRepository {
    */
   async getSystemStats() {
     try {
-      const [totalUsers, totalDocuments, totalGroups, sigPersonal, sigGroup] = await Promise.all([
+      const [totalUsers, totalDocuments, sigPersonal, sigPackage] = await Promise.all([
         this.prisma.user.count(),
-        this.prisma.document.count(),
-        this.prisma.group.count(),
+        this.prisma.document.count({ where: { groupId: null } }),
         this.prisma.signaturePersonal.count(),
-        this.prisma.signatureGroup.count(),
+        this.prisma.packageSignature.count(),
       ]);
 
       return {
         totalUsers,
         totalDocuments,
-        totalGroups,
-        totalSignatures: sigPersonal + sigGroup,
+        totalSignatures: sigPersonal + sigPackage,
       };
     } catch (error) {
       throw CommonError.DatabaseError(`Gagal mengambil statistik: ${error.message}`);
@@ -411,35 +409,30 @@ export class PrismaAdminRepository extends AdminRepository {
         usersPrev,
         docsLast,
         docsPrev,
-        groupsLast,
-        groupsPrev,
         sigPersonalLast,
         sigPersonalPrev,
-        sigGroupLast,
-        sigGroupPrev,
+        sigPackageLast,
+        sigPackagePrev,
       ] = await Promise.all([
         this.prisma.user.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
         this.prisma.user.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
-        this.prisma.document.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
-        this.prisma.document.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
-        this.prisma.group.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
-        this.prisma.group.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+        this.prisma.document.count({ where: { groupId: null, createdAt: { gte: sevenDaysAgo } } }),
+        this.prisma.document.count({ where: { groupId: null, createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
         this.prisma.signaturePersonal.count({ where: { signedAt: { gte: sevenDaysAgo } } }),
         this.prisma.signaturePersonal.count({ where: { signedAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
-        this.prisma.signatureGroup.count({ where: { signedAt: { gte: sevenDaysAgo } } }),
-        this.prisma.signatureGroup.count({ where: { signedAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+        this.prisma.packageSignature.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
+        this.prisma.packageSignature.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
       ]);
 
       return {
         users: calcPercent(usersLast, usersPrev),
         documents: calcPercent(docsLast, docsPrev),
-        groups: calcPercent(groupsLast, groupsPrev),
-        verifications: calcPercent(sigPersonalLast + sigGroupLast, sigPersonalPrev + sigGroupPrev),
+        verifications: calcPercent(sigPersonalLast + sigPackageLast, sigPersonalPrev + sigPackagePrev),
       };
     } catch (error) {
       logger.error(`Gagal ambil trends stats: ${error.message}`);
       // Fallback ke 0 agar dashboard tetap jalan.
-      return { users: 0, documents: 0, groups: 0, verifications: 0 };
+      return { users: 0, documents: 0, verifications: 0 };
     }
   }
   /**

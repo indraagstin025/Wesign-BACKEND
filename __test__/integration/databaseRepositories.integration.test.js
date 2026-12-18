@@ -14,7 +14,6 @@ describe("PostgreSQL Repository Integration Tests (Milestone 4)", () => {
   let testUserId = null;
   let activeDocId = null;
   let trashedDocId = null;
-  let groupId = null;
   let packageId = null;
   let apiLogId = null;
   let dbAvailable = false;
@@ -110,28 +109,6 @@ describe("PostgreSQL Repository Integration Tests (Milestone 4)", () => {
       ],
     });
 
-    const group = await basePrisma.group.create({
-      data: {
-        name: `Group ${testRunTag}`,
-        adminId: testUserId,
-      },
-    });
-    groupId = group.id;
-
-    await basePrisma.signatureGroup.create({
-      data: {
-        documentVersionId: activeVersion.id,
-        signerId: testUserId,
-        method: "canvas",
-        signatureImageUrl: "data:image/png;base64,iVBORw0KGgo=",
-        positionX: 20,
-        positionY: 20,
-        pageNumber: 1,
-        status: "SIGNED",
-        signedAt: new Date("2026-12-11T10:00:00Z"),
-      },
-    });
-
     const pkg = await basePrisma.signingPackage.create({
       data: {
         userId: testUserId,
@@ -185,14 +162,10 @@ describe("PostgreSQL Repository Integration Tests (Milestone 4)", () => {
       if (testUserId) {
         await basePrisma.$executeRaw`DELETE FROM "public"."signature_assets" WHERE "user_id" = ${testUserId}::uuid`;
         await basePrisma.$executeRaw`DELETE FROM "public"."signatures_personal" WHERE "signer_id" = ${testUserId}::uuid`;
-        await basePrisma.$executeRaw`DELETE FROM "public"."signatures_group" WHERE "signer_id" = ${testUserId}::uuid`;
         await basePrisma.$executeRaw`DELETE FROM "public"."package_signatures" WHERE "signer_id" = ${testUserId}::uuid`;
       }
       if (packageId) {
         await basePrisma.$executeRaw`DELETE FROM "public"."signing_packages" WHERE "id" = ${packageId}::uuid`;
-      }
-      if (groupId) {
-        await basePrisma.$executeRaw`DELETE FROM "public"."groups" WHERE "id" = ${groupId}`;
       }
       if (trashedDocId) {
         await basePrisma.$executeRaw`DELETE FROM "public"."documents" WHERE "id" = ${trashedDocId}::uuid`;
@@ -251,18 +224,18 @@ describe("PostgreSQL Repository Integration Tests (Milestone 4)", () => {
     expect(totalRequests).toBeGreaterThanOrEqual(1);
   });
 
-  it("PrismaHistoryRepository.findAllSigningHistoryPaginated menggabungkan 3 tabel via UNION ALL & mengecualikan dokumen trashed", async () => {
+  it("PrismaHistoryRepository.findAllSigningHistoryPaginated menggabungkan 2 tabel (PERSONAL & PACKAGE) via UNION ALL & mengecualikan dokumen trashed", async () => {
     if (!dbAvailable) return;
 
     const historyRepo = new PrismaHistoryRepository(prisma);
-    const page1 = await historyRepo.findAllSigningHistoryPaginated(testUserId, { page: 1, limit: 2 });
+    const page1 = await historyRepo.findAllSigningHistoryPaginated(testUserId, { page: 1, limit: 1 });
 
-    // Harus tepat 3 signature aktif (1 PACKAGE, 1 GROUP, 1 PERSONAL); signature pada trashedDoc HARUS dikecualikan.
-    expect(page1.total).toBe(3);
-    expect(page1.data).toHaveLength(2);
-    expect(page1.data.map((r) => r.type)).toEqual(["PACKAGE", "GROUP"]);
+    // Harus tepat 2 signature aktif (1 PACKAGE, 1 PERSONAL); signature pada trashedDoc HARUS dikecualikan.
+    expect(page1.total).toBe(2);
+    expect(page1.data).toHaveLength(1);
+    expect(page1.data.map((r) => r.type)).toEqual(["PACKAGE"]);
 
-    const page2 = await historyRepo.findAllSigningHistoryPaginated(testUserId, { page: 2, limit: 2 });
+    const page2 = await historyRepo.findAllSigningHistoryPaginated(testUserId, { page: 2, limit: 1 });
     expect(page2.data).toHaveLength(1);
     expect(page2.data[0].type).toBe("PERSONAL");
   });

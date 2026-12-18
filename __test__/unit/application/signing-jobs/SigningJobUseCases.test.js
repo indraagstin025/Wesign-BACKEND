@@ -4,7 +4,6 @@ import { toPublicShape } from "../../../../src/application/signing-jobs/SigningJ
 
 describe("SigningJobUseCases (PA-02)", () => {
   let signingJobRepository;
-  let groupMemberRepository;
   let useCases;
 
   const ownerId = "user-owner";
@@ -19,12 +18,8 @@ describe("SigningJobUseCases (PA-02)", () => {
       manualRetry: jest.fn(),
       cancelQueued: jest.fn(),
     };
-    groupMemberRepository = {
-      findByGroupAndUser: jest.fn(),
-    };
     useCases = new SigningJobUseCases({
       signingJobRepository,
-      groupMemberRepository,
     });
   });
 
@@ -48,33 +43,16 @@ describe("SigningJobUseCases (PA-02)", () => {
       expect(status.errorMessage).toContain("[path]");
     });
 
-    it("mengizinkan admin_group membaca job group_finalize di grupnya", async () => {
+    it("mengizinkan super_admin membaca job milik user lain", async () => {
       signingJobRepository.findById.mockResolvedValue({
         id: jobId,
-        type: "group_finalize",
+        type: "package",
         status: "processing",
         userId: otherUserId,
-        groupId: 7,
       });
-      groupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "admin_group" });
 
-      const status = await useCases.getJobStatus(jobId, { id: ownerId, role: "basic_user" });
+      const status = await useCases.getJobStatus(jobId, { id: "admin-1", role: "super_admin" });
       expect(status.id).toBe(jobId);
-    });
-
-    it("menolak member non-admin melihat job group_finalize milik user lain", async () => {
-      signingJobRepository.findById.mockResolvedValue({
-        id: jobId,
-        type: "group_finalize",
-        status: "processing",
-        userId: otherUserId,
-        groupId: 7,
-      });
-      groupMemberRepository.findByGroupAndUser.mockResolvedValue({ role: "member" });
-
-      await expect(
-        useCases.getJobStatus(jobId, { id: ownerId, role: "basic_user" }),
-      ).rejects.toThrow("tidak memiliki akses");
     });
 
     it("menolak akses ke personal job milik user lain", async () => {

@@ -13,7 +13,6 @@ const buildContext = () => ({
       { id: "p-1", url: "u-1/first.webp", isActive: true },
     ]),
     getUserUsageStats: jest.fn().mockResolvedValue({
-      ownedGroupsCount: 2,
       personalDocsCount: 50,
     }),
   },
@@ -70,11 +69,9 @@ describe("UserQueryUseCases - history dan kuota", () => {
     expect(quota.userStatus).toBe("ACTIVE");
     expect(quota.limits.maxPersonalDocs).toBe(USER_QUOTAS.MAX_PERSONAL_DOCS);
     expect(quota.usage).toEqual({
-      ownedGroups: 2,
       totalPersonalDocuments: 50,
     });
     expect(quota.quotaPercentages).toEqual({
-      ownedGroups: 20,
       personalDocuments: 25,
     });
   });

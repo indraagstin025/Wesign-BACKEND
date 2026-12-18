@@ -39,32 +39,23 @@ import logger from "../utils/logger.js";
  */
 export async function cleanupExpiredLocks(prisma) {
   const now = new Date();
-  const summary = { personal: 0, group: 0, package: 0 };
+  const summary = { personal: 0, package: 0 };
 
   const filterLocked = { lockedUntil: { not: null, lt: now } };
   const resetData = { lockedUntil: null, retryCount: 0 };
 
   try {
-    // [BE-8] Skip-if-empty pattern: cek `findFirst` dulu sebelum `updateMany`.
-    // Cek 3 tipe paralel — kalau semua kosong, total cuma 3 query (light).
-    const [hasPersonal, hasGroup, hasPackage] = await Promise.all([
+    // Skip-if-empty pattern: cek `findFirst` dulu sebelum `updateMany`.
+    const [hasPersonal, hasPackage] = await Promise.all([
       prisma.signaturePersonal.findFirst({ where: filterLocked, select: { id: true } }),
-      prisma.signatureGroup.findFirst({ where: filterLocked, select: { id: true } }),
       prisma.packageSignature.findFirst({ where: filterLocked, select: { id: true } }),
     ]);
 
-    // Jalankan updateMany hanya untuk tipe yang punya expired lock
     const tasks = [];
     if (hasPersonal) {
       tasks.push(
         prisma.signaturePersonal.updateMany({ where: filterLocked, data: resetData })
           .then((res) => { summary.personal = res.count; })
-      );
-    }
-    if (hasGroup) {
-      tasks.push(
-        prisma.signatureGroup.updateMany({ where: filterLocked, data: resetData })
-          .then((res) => { summary.group = res.count; })
       );
     }
     if (hasPackage) {
@@ -75,16 +66,15 @@ export async function cleanupExpiredLocks(prisma) {
     }
 
     if (tasks.length === 0) {
-      // Idle cycle — tidak ada lock expired, log silent supaya tidak spam
       return summary;
     }
 
     await Promise.all(tasks);
 
-    const total = summary.personal + summary.group + summary.package;
+    const total = summary.personal + summary.package;
     if (total > 0) {
       logger.info(
-        `[Cleanup-Locks] Reset ${total} expired locks (personal=${summary.personal}, group=${summary.group}, package=${summary.package}).`
+        `[Cleanup-Locks] Reset ${total} expired locks (personal=${summary.personal}, package=${summary.package}).`
       );
     }
   } catch (err) {

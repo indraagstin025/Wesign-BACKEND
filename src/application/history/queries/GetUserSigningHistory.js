@@ -77,23 +77,14 @@ export default class GetUserSigningHistory {
   }
 
   async _buildSortedHistory(userId) {
-    const [personalSigs, groupSigs, packageSigs] = await Promise.all([
-      this.historyRepository.findPersonalSignatures(userId), 
-      this.historyRepository.findGroupSignatures(userId), 
-      this.historyRepository.findPackageSignatures(userId)
+    const [personalSigs, packageSigs] = await Promise.all([
+      this.historyRepository.findPersonalSignatures(userId),
+      this.historyRepository.findPackageSignatures(userId),
     ]);
 
     const formattedPersonal = personalSigs.map((sig) => ({
       id: sig.id,
       type: "PERSONAL",
-      documentTitle: sig.documentVersion?.document?.title || "Unknown Document",
-      signedAt: sig.signedAt,
-      ipAddress: sig.ipAddress,
-    }));
-
-    const formattedGroup = groupSigs.map((sig) => ({
-      id: sig.id,
-      type: "GROUP",
       documentTitle: sig.documentVersion?.document?.title || "Unknown Document",
       signedAt: sig.signedAt,
       ipAddress: sig.ipAddress,
@@ -107,7 +98,7 @@ export default class GetUserSigningHistory {
       ipAddress: sig.ipAddress,
     }));
 
-    const allHistory = [...formattedPersonal, ...formattedGroup, ...formattedPackage];
+    const allHistory = [...formattedPersonal, ...formattedPackage];
     allHistory.sort((a, b) => new Date(b.signedAt) - new Date(a.signedAt));
 
     return allHistory;

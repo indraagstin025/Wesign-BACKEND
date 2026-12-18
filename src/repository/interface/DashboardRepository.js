@@ -47,13 +47,6 @@ class DashboardRepository {
   }
 
   /**
-     * @function findRecentGroupSignatures
-     */
-  async findRecentGroupSignatures(userId, limit = 5) {
-    throw new Error("Metode findRecentGroupSignatures belum diimplementasikan.");
-  }
-
-  /**
      * @function findRecentPackageSignatures
      */
   async findRecentPackageSignatures(userId, limit = 5) {

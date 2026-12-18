@@ -3,8 +3,8 @@ import { SigningJobQueryUseCases } from './SigningJobQueryUseCases.js';
 
 export class SigningJobUseCases {
   constructor(deps) {
-    this.commands = new SigningJobCommandUseCases(deps.signingJobRepository, deps.groupMemberRepository);
-    this.queries = new SigningJobQueryUseCases(deps.signingJobRepository, deps.groupMemberRepository);
+    this.commands = new SigningJobCommandUseCases(deps.signingJobRepository);
+    this.queries = new SigningJobQueryUseCases(deps.signingJobRepository);
   }
 
   // --- Commands ---

@@ -11,12 +11,12 @@ export const invalidateDashboardCache = async (userId) => {
 };
 
 export class DashboardUseCases {
-  constructor(dashboardRepository, groupDocumentSignerRepository) {
+  constructor(dashboardRepository) {
     if (!dashboardRepository) {
       throw CommonError.InternalServerError("DashboardUseCases: dashboardRepository harus disediakan.");
     }
 
-    this.getDashboardSummaryUseCase = new GetDashboardSummary(dashboardRepository, groupDocumentSignerRepository);
+    this.getDashboardSummaryUseCase = new GetDashboardSummary(dashboardRepository);
   }
 
   async getDashboardSummary(userId) {

@@ -1,7 +1,6 @@
 import { invalidateAuthUserCache } from "../../../middleware/authMiddleware.js";
 import { invalidateUserCache } from "../../users/UserCacheHelper.js";
 import { normalizeEmail } from "../../../utils/emailHelper.js";
-import { disconnectUserSockets } from "../../../socket/socketRegistry.js";
 import { AUDIT_TARGET_TYPE } from "../../../config/constants.js";
 import CommonError from "../../../errors/CommonError.js";
 
@@ -81,13 +80,6 @@ export default class UpdateUser {
       invalidateAuthUserCache(userId),
       invalidateUserCache(userId),
     ]);
-
-    if (shouldRevokeSessions) {
-      await disconnectUserSockets(userId, {
-        reason: "account-updated",
-        message: "Sesi Anda berakhir karena data akun berubah. Silakan login kembali.",
-      });
-    }
 
     if (this.auditService) {
       const { previousData, newData } = this._buildAuditDiff(previousUser, updated, updatePayload);

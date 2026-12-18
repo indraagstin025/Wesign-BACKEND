@@ -119,8 +119,6 @@ const swaggerConfig = {
     "./src/docs/swagger/user.swagger.js",
     "./src/docs/swagger/document.swagger.js",
     "./src/docs/swagger/signature.swagger.js",
-    "./src/docs/swagger/group.swagger.js",
-    "./src/docs/swagger/groupSignature.swagger.js",
     "./src/docs/swagger/package.swagger.js",
     "./src/docs/swagger/admin.swagger.js",
     "./src/docs/swagger/dashboard.swagger.js",

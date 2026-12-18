@@ -127,32 +127,23 @@ export class UserQueryUseCases {
       maxFileSizeLabel: `${Math.round(DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE / (1024 * 1024))} MB`,
       maxPersonalFileSize: DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE,
       maxPersonalFileSizeLabel: `${Math.round(DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE / (1024 * 1024))} MB`,
-      maxGroupFileSize: DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE,
-      maxGroupFileSizeLabel: `${Math.round(DOCUMENT_LIMITS.GROUP_MAX_FILE_SIZE / (1024 * 1024))} MB`,
       maxPackageFileSize: DOCUMENT_LIMITS.PACKAGE_MAX_FILE_SIZE,
       maxPackageFileSizeLabel: `${Math.round(DOCUMENT_LIMITS.PACKAGE_MAX_FILE_SIZE / (1024 * 1024))} MB`,
       maxVersionsPerDocument: DOCUMENT_LIMITS.MAX_VERSION_LIMIT,
-      maxOwnedGroups: USER_QUOTAS.MAX_OWNED_GROUPS,
-      maxMembersPerGroup: USER_QUOTAS.MAX_MEMBERS_PER_GROUP,
-      maxDocsPerGroup: USER_QUOTAS.MAX_DOCS_PER_GROUP,
       maxDocsPerPackage: DOCUMENT_LIMITS.MAX_PACKAGE_DOCUMENTS,
       maxPersonalDocs: USER_QUOTAS.MAX_PERSONAL_DOCS,
     };
 
     const usage = await this.context.userRepository.getUserUsageStats(userId);
-
-    const ownedGroupsCount = usage.ownedGroupsCount || 0;
     const personalDocsCount = usage.personalDocsCount || 0;
 
     return {
       userStatus: user.userStatus,
       limits,
       usage: {
-        ownedGroups: ownedGroupsCount,
         totalPersonalDocuments: personalDocsCount,
       },
       quotaPercentages: {
-        ownedGroups: Math.round((ownedGroupsCount / limits.maxOwnedGroups) * 100),
         personalDocuments: Math.round((personalDocsCount / limits.maxPersonalDocs) * 100),
       },
     };

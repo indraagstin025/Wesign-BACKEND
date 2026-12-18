@@ -413,23 +413,14 @@ class PrismaUserRepository extends UserRepository {
    * @returns {Promise<Object>} Stats object dengan count owned groups dan personal docs
    */
   async getUserUsageStats(userId) {
-    const [ownedGroupsCount, personalDocsCount] = await Promise.all([
-      // Hitung grup yang dimiliki user (sebagai admin)
-      this.prisma.group.count({
-        where: { adminId: userId },
-      }),
-      // Hitung dokumen personal dengan scope yang sama seperti daftar dokumen.
-      // Scope ini mengecualikan PackageItem dan dokumen grup.
-      this.prisma.document.count({
-        where: {
-          ...scopeToWhere(DocumentScope.personal(userId)),
-          deletedAt: null,
-        },
-      }),
-    ]);
+    const personalDocsCount = await this.prisma.document.count({
+      where: {
+        ...scopeToWhere(DocumentScope.personal(userId)),
+        deletedAt: null,
+      },
+    });
 
     return {
-      ownedGroupsCount,
       personalDocsCount,
     };
   }

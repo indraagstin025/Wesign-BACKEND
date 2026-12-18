@@ -36,30 +36,6 @@ export class PrismaHistoryRepository extends HistoryRepository {
     }
   }
 
-  async findGroupSignatures(userId) {
-    try {
-      return await this.prisma.signatureGroup.findMany({
-        where: { signerId: userId },
-        orderBy: [
-          { signedAt: { sort: "desc", nulls: "last" } },
-          { id: "desc" },
-        ],
-        select: {
-          id: true,
-          signedAt: true,
-          ipAddress: true,
-          documentVersion: {
-            select: {
-              document: { select: { title: true } },
-            },
-          },
-        },
-      });
-    } catch (error) {
-      throw CommonError.DatabaseError(`Gagal mengambil history group: ${error.message}`);
-    }
-  }
-
   async findPackageSignatures(userId) {
     try {
       return await this.prisma.packageSignature.findMany({
@@ -86,7 +62,7 @@ export class PrismaHistoryRepository extends HistoryRepository {
   }
 
   /**
-   * Mengambil seluruh riwayat tanda tangan (PERSONAL, GROUP, PACKAGE) langsung
+   * Mengambil seluruh riwayat tanda tangan (PERSONAL, PACKAGE) langsung
    * dengan paginasi SQL `UNION ALL` + `LIMIT/OFFSET` (`PERF-05`), termasuk
    * filter eksplisit `deleted_at IS NULL` untuk tabel soft-delete.
    *
@@ -129,21 +105,6 @@ export class PrismaHistoryRepository extends HistoryRepository {
             UNION ALL
 
             SELECT
-              sg."id" AS "id",
-              'GROUP'::text AS "type",
-              COALESCE(d."title", 'Unknown Document') AS "documentTitle",
-              sg."signed_at" AS "signedAt",
-              sg."ip_address" AS "ipAddress"
-            FROM "public"."signatures_group" sg
-            JOIN "public"."document_versions" dv ON dv."id" = sg."document_version_id"
-            JOIN "public"."documents" d ON d."id" = dv."document_id"
-            WHERE sg."signer_id" = ${userId}::uuid
-              AND sg."deleted_at" IS NULL
-              AND d."deleted_at" IS NULL
-
-            UNION ALL
-
-            SELECT
               ps."id" AS "id",
               'PACKAGE'::text AS "type",
               COALESCE(d."title", 'Unknown Document') AS "documentTitle",
@@ -171,15 +132,6 @@ export class PrismaHistoryRepository extends HistoryRepository {
               JOIN "public"."documents" d ON d."id" = dv."document_id"
               WHERE sp."signer_id" = ${userId}::uuid
                 AND sp."deleted_at" IS NULL
-                AND d."deleted_at" IS NULL
-            ) +
-            (
-              SELECT COUNT(*)::int
-              FROM "public"."signatures_group" sg
-              JOIN "public"."document_versions" dv ON dv."id" = sg."document_version_id"
-              JOIN "public"."documents" d ON d."id" = dv."document_id"
-              WHERE sg."signer_id" = ${userId}::uuid
-                AND sg."deleted_at" IS NULL
                 AND d."deleted_at" IS NULL
             ) +
             (

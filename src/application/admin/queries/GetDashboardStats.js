@@ -39,7 +39,6 @@ export default class GetDashboardStats {
       counts: {
         users: realCounts.totalUsers,
         documents: realCounts.totalDocuments,
-        groups: realCounts.totalGroups,
         verifications: realCounts.totalSignatures,
       },
       traffic: realTrafficData,

@@ -9,7 +9,6 @@ describe("DocumentUseCases (Facade)", () => {
   let mockFileStorage;
   let mockAccessGuard;
   let mockStorageCleaner;
-  let mockRealtimeEmitter;
 
   const mockUserId = "user-123";
   const mockDocId = "doc-456";
@@ -27,9 +26,6 @@ describe("DocumentUseCases (Facade)", () => {
     mockStorageCleaner = {
       safeDelete: jest.fn(),
     };
-    mockRealtimeEmitter = {
-      emitToGroup: jest.fn(),
-    };
 
     facade = new DocumentUseCases({
       documentRepository: mockDocRepo,
@@ -37,7 +33,6 @@ describe("DocumentUseCases (Facade)", () => {
       fileStorage: mockFileStorage,
       accessGuard: mockAccessGuard,
       storageCleaner: mockStorageCleaner,
-      realtimeEmitter: mockRealtimeEmitter,
     });
   });
 
@@ -158,18 +153,6 @@ describe("DocumentUseCases (Facade)", () => {
         mockDoc,
         mockUserId,
         "Pesan error"
-      );
-    });
-
-    it("_emitToGroup memanggil realtimeEmitter.emitToGroup", () => {
-      // Act
-      facade._emitToGroup(10, "doc_updated", { id: mockDocId });
-
-      // Assert
-      expect(mockRealtimeEmitter.emitToGroup).toHaveBeenCalledWith(
-        10,
-        "doc_updated",
-        { id: mockDocId }
       );
     });
   });

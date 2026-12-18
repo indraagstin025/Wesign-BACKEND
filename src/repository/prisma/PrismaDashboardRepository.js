@@ -29,15 +29,14 @@ export class PrismaDashboardRepository extends DashboardRepository {
     try {
       const result = await this.prisma.document.groupBy({
         by: ["status"],
-        where: { userId: userId },
+        where: { userId: userId, groupId: null },
         _count: { status: true },
       });
 
-      // Dinamis mengumpulkan semua status yang ada di database
       return result.reduce((acc, curr) => {
         acc[curr.status] = curr._count.status;
         return acc;
-      }, {}); 
+      }, {});
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal menghitung status dokumen: ${err.message}`);
     }
@@ -89,6 +88,7 @@ export class PrismaDashboardRepository extends DashboardRepository {
       return await this.prisma.document.findMany({
         where: {
           userId: userId,
+          groupId: null,
           status: { in: ["draft", "pending"] },
         },
         take: limit,
@@ -113,10 +113,10 @@ export class PrismaDashboardRepository extends DashboardRepository {
   async findRecentUpdatedDocuments(userId, limit = 5) {
     try {
       return await this.prisma.document.findMany({
-        where: { userId: userId },
+        where: { userId: userId, groupId: null },
         take: limit,
         orderBy: { updatedAt: "desc" },
-        select: { id: true, title: true, status: true, updatedAt: true, groupId: true },
+        select: { id: true, title: true, status: true, updatedAt: true },
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil dokumen terbaru: ${err.message}`);
@@ -141,7 +141,7 @@ export class PrismaDashboardRepository extends DashboardRepository {
           documentVersion: {
             select: {
               document: {
-                select: { id: true, title: true, status: true, groupId: true },
+                select: { id: true, title: true, status: true },
               },
             },
           },
@@ -149,34 +149,6 @@ export class PrismaDashboardRepository extends DashboardRepository {
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil riwayat tanda tangan personal: ${err.message}`);
-    }
-  }
-
-  /**
-   * @function findRecentGroupSignatures
-   */
-  async findRecentGroupSignatures(userId, limit = 5) {
-    try {
-      return await this.prisma.signatureGroup.findMany({
-        where: {
-          signerId: userId,
-          status: "signed",
-        },
-        take: limit,
-        orderBy: { signedAt: "desc" },
-        select: {
-          signedAt: true,
-          documentVersion: {
-            select: {
-              document: {
-                select: { id: true, title: true, status: true, groupId: true },
-              },
-            },
-          },
-        },
-      });
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mengambil riwayat tanda tangan grup: ${err.message}`);
     }
   }
 

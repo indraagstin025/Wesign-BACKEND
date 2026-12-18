@@ -5,7 +5,6 @@
 
 import AuthError from "../errors/AuthError.js";
 import CommonError from "../errors/CommonError.js";
-import GroupError from "../errors/GroupError.js";
 import { DOCUMENT_PAGINATION } from "../config/constants.js";
 
 /**
@@ -53,24 +52,8 @@ export const parsePagination = (query = {}) => {
 };
 
 /**
- * Memvalidasi & meng-konversi groupId dari URL parameter (string) ke integer.
- * Dipakai bersama oleh controller Group & GroupDocument agar konsisten (DRY).
- *
- * @param {string} idParam - Nilai dari `req.params.groupId`.
- * @returns {number} groupId dalam bentuk integer.
- * @throws {GroupError.BadRequest} Bila bukan integer valid.
- */
-export const parseGroupId = (idParam) => {
-  const groupId = parseInt(idParam, 10);
-  if (Number.isNaN(groupId)) {
-    throw GroupError.BadRequest("Format ID Grup tidak valid. Harap gunakan Angka.");
-  }
-  return groupId;
-};
-
-/**
  * Aman parse JSON dari string (mis. payload multipart yang menggabungkan array sebagai string).
- * Throw GroupError.BadRequest dengan pesan ramah bila malformed.
+ * Throw CommonError.BadRequest dengan pesan ramah bila malformed.
  *
  * @param {string|any} value - Nilai yang ingin diparse. Bila bukan string, dikembalikan apa adanya.
  * @param {string} fieldName - Nama field untuk pesan error.
@@ -81,7 +64,7 @@ export const safeJsonParse = (value, fieldName = "data") => {
   try {
     return JSON.parse(value);
   } catch {
-    throw GroupError.BadRequest(`Format ${fieldName} tidak valid. Harus JSON yang benar.`);
+    throw CommonError.BadRequest(`Format ${fieldName} tidak valid. Harus JSON yang benar.`);
   }
 };
 
@@ -96,17 +79,17 @@ export const safeJsonParse = (value, fieldName = "data") => {
 export const validateFiniteNumber = (value, fieldName, opts = {}) => {
   if (value === undefined || value === null || value === "") {
     if (opts.optional) return undefined;
-    throw GroupError.BadRequest(`Field '${fieldName}' wajib diisi.`);
+    throw CommonError.BadRequest(`Field '${fieldName}' wajib diisi.`);
   }
   const num = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(num)) {
-    throw GroupError.BadRequest(`Field '${fieldName}' harus berupa angka.`);
+    throw CommonError.BadRequest(`Field '${fieldName}' harus berupa angka.`);
   }
   if (opts.min !== undefined && num < opts.min) {
-    throw GroupError.BadRequest(`Field '${fieldName}' minimal ${opts.min}.`);
+    throw CommonError.BadRequest(`Field '${fieldName}' minimal ${opts.min}.`);
   }
   if (opts.max !== undefined && num > opts.max) {
-    throw GroupError.BadRequest(`Field '${fieldName}' maksimal ${opts.max}.`);
+    throw CommonError.BadRequest(`Field '${fieldName}' maksimal ${opts.max}.`);
   }
   return num;
 };

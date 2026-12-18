@@ -25,20 +25,13 @@ export async function loadJobOrThrow(repo, jobId) {
   return job;
 }
 
-export async function assertReadAccess(job, authContext, groupMemberRepo) {
+export async function assertReadAccess(job, authContext) {
   if (!authContext || !authContext.id) {
     throw CommonError.Unauthorized('User belum terautentikasi.');
   }
 
   if (authContext.role === 'super_admin') return;
   if (job.userId === authContext.id) return;
-
-  if (job.type === 'group_finalize' && job.groupId != null) {
-    const member = await groupMemberRepo.findByGroupAndUser(job.groupId, authContext.id);
-    if (member && member.role === 'admin_group') {
-      return;
-    }
-  }
 
   throw CommonError.Forbidden('Anda tidak memiliki akses ke job ini.');
 }

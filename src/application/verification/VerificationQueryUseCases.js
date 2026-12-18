@@ -13,7 +13,6 @@ import {
     assertAccessCodeWithLockout,
     typesExcept,
     isUnlockFailFastError,
-    isGroupNotFinalizedError,
 } from './VerificationHelper.js';
 
 export class VerificationQueryUseCases {
@@ -119,7 +118,7 @@ export class VerificationQueryUseCases {
         try {
             return await this.verifyUploadedFile(signatureId, type, fileBuffer, accessCode);
         } catch (error) {
-            if (isUnlockFailFastError(error) || isGroupNotFinalizedError(type, error)) {
+            if (isUnlockFailFastError(error)) {
                 throw error;
             }
             return null;

@@ -8,12 +8,11 @@ const DASHBOARD_LIMIT = 5;
  * Mengambil ringkasan dashboard lengkap (Counts, Actions, Activities) untuk user tertentu.
  */
 export default class GetDashboardSummary {
-  constructor(dashboardRepository, groupDocumentSignerRepository) {
+  constructor(dashboardRepository) {
     if (!dashboardRepository) {
       throw CommonError.InternalServerError("DashboardRepository harus disediakan.");
     }
     this.dashboardRepository = dashboardRepository;
-    this.groupDocumentSignerRepository = groupDocumentSignerRepository;
   }
 
   async execute(userId) {
@@ -59,10 +58,9 @@ export default class GetDashboardSummary {
   }
 
   async _getActionItems(userId) {
-    const [incomingRequests, myDrafts, groupPending, pendingPackages] = await Promise.all([
+    const [incomingRequests, myDrafts, pendingPackages] = await Promise.all([
       this.dashboardRepository.findPendingSignatures(userId, DASHBOARD_LIMIT),
       this.dashboardRepository.findActionRequiredDocuments(userId, DASHBOARD_LIMIT),
-      this.groupDocumentSignerRepository ? this.groupDocumentSignerRepository.findPendingByUser(userId, DASHBOARD_LIMIT) : Promise.resolve([]),
       this.dashboardRepository.findPendingPackageSignatures(userId, DASHBOARD_LIMIT),
     ]);
 
@@ -78,20 +76,6 @@ export default class GetDashboardSummary {
         type: "personal",
         updatedAt: doc.updatedAt,
       });
-    });
-
-    groupPending.forEach((task) => {
-      if (!actionMap.has(task.document.id)) {
-        actionMap.set(task.document.id, {
-          id: task.document.id,
-          title: task.document.title,
-          ownerName: task.document.group?.name ? `Grup: ${task.document.group.name}` : "Group Request",
-          status: "NEED_YOUR_SIGNATURE",
-          type: "group",
-          updatedAt: task.document.updatedAt,
-          groupId: task.document.groupId,
-        });
-      }
     });
 
     pendingPackages.forEach((pkg) => {
@@ -125,10 +109,9 @@ export default class GetDashboardSummary {
   }
 
   async _getRecentActivities(userId) {
-    const [recentDocs, recentSignatures, recentGroupSignatures, recentPackageSignatures] = await Promise.all([
+    const [recentDocs, recentSignatures, recentPackageSignatures] = await Promise.all([
       this.dashboardRepository.findRecentUpdatedDocuments(userId, 5),
       this.dashboardRepository.findRecentSignatures(userId, 5),
-      this.dashboardRepository.findRecentGroupSignatures(userId, 5),
       this.dashboardRepository.findRecentPackageSignatures(userId, 5),
     ]);
 
@@ -138,12 +121,10 @@ export default class GetDashboardSummary {
         title: doc.title,
         status: doc.status,
         updatedAt: doc.updatedAt,
-        type: doc.groupId ? "group" : "personal",
+        type: "personal",
         activityType: "edit",
-        groupId: doc.groupId,
       })),
       ...this._normalizeSignatures(recentSignatures, "personal"),
-      ...this._normalizeSignatures(recentGroupSignatures, "group"),
       ...this._normalizePackageSignatures(recentPackageSignatures)
     ];
 
@@ -152,10 +133,9 @@ export default class GetDashboardSummary {
       .slice(0, 5);
   }
 
-  _normalizeSignatures(signatures, forcedType = null) {
+  _normalizeSignatures(signatures, forcedType = "personal") {
     return signatures.map((sig) => {
       const doc = sig.documentVersion.document;
-      let type = forcedType || (doc.groupId ? "group" : "personal");
 
       return {
         id: doc.id,
@@ -163,8 +143,7 @@ export default class GetDashboardSummary {
         status: "SIGNED",
         updatedAt: sig.signedAt,
         activityType: "signature",
-        type: type,
-        groupId: doc.groupId,
+        type: forcedType,
       };
     });
   }

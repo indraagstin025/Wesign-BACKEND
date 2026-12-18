@@ -2,7 +2,6 @@ import { invalidateAuthUserCache } from "../../../middleware/authMiddleware.js";
 import { invalidateUserCache } from "../../users/UserCacheHelper.js";
 import AdminError from "../../../errors/AdminError.js";
 import CommonError from "../../../errors/CommonError.js";
-import { disconnectUserSockets } from "../../../socket/socketRegistry.js";
 import { AUDIT_TARGET_TYPE } from "../../../config/constants.js";
 import logger from "../../../utils/logger.js";
 
@@ -70,11 +69,6 @@ export default class DeleteUser {
       invalidateAuthUserCache(targetUserId),
       invalidateUserCache(targetUserId),
     ]);
-
-    await disconnectUserSockets(targetUserId, {
-      reason: "account-deleted",
-      message: "Akun ini telah dihapus. Sesi Anda berakhir.",
-    });
 
     if (this.auditService) {
       await this.auditService.log(

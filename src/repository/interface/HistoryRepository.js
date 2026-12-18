@@ -8,10 +8,6 @@ class HistoryRepository {
     throw new Error("Metode findPersonalSignatures belum diimplementasikan.");
   }
 
-  async findGroupSignatures(userId) {
-    throw new Error("Metode findGroupSignatures belum diimplementasikan.");
-  }
-
   async findPackageSignatures(userId) {
     throw new Error("Metode findPackageSignatures belum diimplementasikan.");
   }

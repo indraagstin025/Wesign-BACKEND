@@ -142,10 +142,13 @@ describe("Document Security, Authorization & Link Sharing Tests", () => {
         userId: ownerId, // Milik User Owner
         title: "Perjanjian Kerjasama Resmi",
         currentVersionId: "ver-001",
-        // User Signer hanya diundang untuk tanda tangan
-        signerRequests: [
-          { userId: invitedSignerId, status: "PENDING" },
-        ],
+        // User Signer hanya berhak membaca karena tercatat sebagai personal signer
+        currentVersion: {
+          id: "ver-001",
+          signaturesPersonal: [
+            { signerId: invitedSignerId, status: "PENDING" },
+          ],
+        },
       };
 
       const accessGuard = new DocumentAccessGuard();

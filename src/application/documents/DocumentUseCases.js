@@ -3,7 +3,6 @@ import { DOCUMENT_LIMITS } from "../../config/constants.js";
 import { DocumentAccessGuard } from "../../domain/DocumentAccessGuard.js";
 import { FileUploadPipeline } from "../../infrastructure/upload/FileUploadPipeline.js";
 import { StorageCleaner } from "../../infrastructure/storage/StorageCleaner.js";
-import { RealtimeEmitter } from "../../infrastructure/realtime/RealtimeEmitter.js";
 import { invalidatePattern } from "../../lib/cache.js";
 import { docsListInvalidationPattern } from "../../utils/cacheKeys.js";
 import { invalidateUserQuotaCache } from "../users/UserCacheHelper.js";
@@ -23,28 +22,23 @@ export class DocumentUseCases {
     signatureRepository,
     fileStorage,
     userService,
-    groupMemberRepository = null,
     auditService = null,
-    io = null,
     uploadPipeline = null,
     storageCleaner = null,
     accessGuard = null,
-    realtimeEmitter = null,
   } = {}) {
     this.documentRepository = documentRepository;
     this.versionRepository = versionRepository;
     this.signatureRepository = signatureRepository;
     this.fileStorage = fileStorage;
     this.userService = userService;
-    this.groupMemberRepository = groupMemberRepository;
     this.auditService = auditService;
     this.uploadPipeline = uploadPipeline || new FileUploadPipeline({
       fileStorage,
       maxFileSize: DOCUMENT_LIMITS.PERSONAL_MAX_FILE_SIZE,
     });
     this.storageCleaner = storageCleaner || new StorageCleaner({ fileStorage });
-    this.accessGuard = accessGuard || new DocumentAccessGuard({ groupMemberRepository });
-    this.realtimeEmitter = realtimeEmitter || new RealtimeEmitter({ io });
+    this.accessGuard = accessGuard || new DocumentAccessGuard();
 
     this.uploadUseCases = new DocumentUploadUseCases(this);
     this.queryUseCases = new DocumentQueryUseCases(this);
@@ -120,10 +114,6 @@ export class DocumentUseCases {
 
   _verifyOwnership(document, userId, errorMessage) {
     return this.accessGuard.verifyOwnership(document, userId, errorMessage);
-  }
-
-  _emitToGroup(groupId, event, data) {
-    this.realtimeEmitter.emitToGroup(groupId, event, data);
   }
 
   async _invalidateDocsListCache(userId) {

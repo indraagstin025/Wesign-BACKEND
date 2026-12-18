@@ -1,14 +1,13 @@
 import { loadJobOrThrow, assertReadAccess, toPublicShape } from './SigningJobHelper.js';
 
 export class SigningJobQueryUseCases {
-  constructor(signingJobRepository, groupMemberRepository) {
+  constructor(signingJobRepository) {
     this.repo = signingJobRepository;
-    this.groupMemberRepository = groupMemberRepository;
   }
 
   async getJobStatus(jobId, authContext) {
     const job = await loadJobOrThrow(this.repo, jobId);
-    await assertReadAccess(job, authContext, this.groupMemberRepository);
+    await assertReadAccess(job, authContext);
     return toPublicShape(job);
   }
 

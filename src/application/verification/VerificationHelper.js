@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import CommonError from '../../errors/CommonError.js';
 
 export const SIG_TYPE_CACHE_TTL_SECONDS = 60 * 60;
-export const VERIFICATION_TYPES = Object.freeze(["PERSONAL", "PACKAGE", "GROUP"]);
+export const VERIFICATION_TYPES = Object.freeze(["PERSONAL", "PACKAGE"]);
 export const MAX_PIN_ATTEMPTS = 3;
 export const PIN_LOCK_DURATION_MS = 30 * 60 * 1000;
 
@@ -155,16 +155,6 @@ export function formatVerificationMetadata(sig, type, isMasked = false) {
         };
     }
 
-    let groupSigners = null;
-    if (type === 'GROUP' && sig._allSigners) {
-         groupSigners = sig._allSigners.map(s => ({
-            name: s.signer.name,
-            email: s.signer.email,
-            signedAt: s.signedAt || s.createdAt,
-            ipAddress: s.ipAddress || "-"
-         }));
-    }
-
     return {
         signerName: signer?.name || "Unknown",
         signerEmail: signer?.email || "-",
@@ -176,7 +166,6 @@ export function formatVerificationMetadata(sig, type, isMasked = false) {
         verificationMessage: storedHash ? "Tanda tangan terdaftar dan valid." : "Menunggu proses finalisasi.",
         originalDocumentUrl: resolvedVersion?.url || sigDocVersion?.url,
         type: type,
-        ...(groupSigners && { groupSigners })
     };
 }
 
@@ -186,8 +175,4 @@ export function typesExcept(cachedType) {
 
 export function isUnlockFailFastError(error) {
     return error.statusCode === 400 || error.statusCode === 403;
-}
-
-export function isGroupNotFinalizedError(type, error) {
-    return type === "GROUP" && error.message?.includes("belum difinalisasi");
 }

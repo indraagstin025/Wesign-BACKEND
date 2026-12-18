@@ -22,7 +22,6 @@ describe("GetDashboardStats & PrismaAdminRepository.getTrafficStats (PERF-02)", 
       getSystemStats: jest.fn().mockResolvedValue({
         totalUsers: 10,
         totalDocuments: 25,
-        totalGroups: 3,
         totalSignatures: 50,
       }),
       getTrafficStats: jest.fn().mockResolvedValue([
@@ -32,7 +31,6 @@ describe("GetDashboardStats & PrismaAdminRepository.getTrafficStats (PERF-02)", 
       getTrendsStats: jest.fn().mockResolvedValue({
         users: 5,
         documents: 10,
-        groups: 0,
         verifications: 20,
       }),
     };
@@ -43,7 +41,6 @@ describe("GetDashboardStats & PrismaAdminRepository.getTrafficStats (PERF-02)", 
     expect(result.counts).toEqual({
       users: 10,
       documents: 25,
-      groups: 3,
       verifications: 50,
     });
     expect(result.traffic.find((t) => t.name === "08:00").requests).toBe(12);

@@ -5,17 +5,10 @@ import { invalidatePattern } from "../../lib/cache.js";
  * Invalidate cache list yang terdampak ketika worker menyelesaikan signing.
  * Best-effort; kegagalan cache tidak menggagalkan outcome DB.
  */
-export async function invalidateAffectedCaches({ userId, groupId = null, isPackage = false }) {
+export async function invalidateAffectedCaches({ userId, isPackage = false }) {
   if (!userId) return;
   try {
     await invalidatePattern(`docs:list:${userId}:*`);
-    if (groupId) {
-      // Dynamic import agar mock GroupCacheHelper di test tetap terbaca transparan.
-      const { invalidateGroupDocumentMutationCache } = await import(
-        "../../application/group-management/GroupCacheHelper.js"
-      );
-      await invalidateGroupDocumentMutationCache(groupId);
-    }
     if (isPackage) {
       await invalidatePattern(`pkgs:list:${userId}:*`);
     }

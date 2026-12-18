@@ -1,6 +1,6 @@
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
-import { DocumentStatus, GroupRole } from "../../config/documentConstants.js";
+import { DocumentStatus } from "../../config/documentConstants.js";
 import { isSameId } from "../../utils/idUtils.js";
 import logger from "../../utils/logger.js";
 
@@ -10,32 +10,9 @@ export class DocumentVersionUseCases {
   }
 
   /**
-   * Audit-Document K-01: Mutasi versi (hapus/rollback) membutuhkan hak
-   * kepemilikan (dokumen personal) atau admin grup / uploader aktif (dokumen grup),
-   * BUKAN sekadar akses baca (`_verifyAccess`).
+   * Mutasi versi (hapus/rollback) hanya diperbolehkan oleh pemilik dokumen.
    */
   async _assertCanMutateVersion(document, userId, errorMessage) {
-    const ctx = this.context;
-
-    if (!document.groupId) {
-      if (!isSameId(document.userId, userId)) {
-        throw DocumentError.Forbidden(errorMessage);
-      }
-      return;
-    }
-
-    // Dokumen grup: harus anggota aktif grup DAN (admin_group atau pemilik/uploader)
-    if (ctx.groupMemberRepository?.findByGroupAndUser) {
-      const member = await ctx.groupMemberRepository.findByGroupAndUser(document.groupId, userId);
-      if (!member) {
-        throw DocumentError.Forbidden(errorMessage);
-      }
-      if (member.role === GroupRole.ADMIN || isSameId(document.userId, userId)) {
-        return;
-      }
-      throw DocumentError.Forbidden(errorMessage);
-    }
-
     if (!isSameId(document.userId, userId)) {
       throw DocumentError.Forbidden(errorMessage);
     }
@@ -170,15 +147,6 @@ export class DocumentVersionUseCases {
       } catch (err) {
         logger.warn(`[Warning] Gagal mencatat audit ROLLBACK_DOCUMENT_VERSION: ${err.message}`);
       }
-    }
-
-    if (updatedDoc.groupId) {
-      ctx._emitToGroup(updatedDoc.groupId, "group_document_update", {
-        action: "rollback_version",
-        documentId: updatedDoc.id,
-        message: `Dokumen "${document.title || updatedDoc.id}" dikembalikan ke versi V1.`,
-        actorId: userId,
-      });
     }
 
     return updatedDoc;

@@ -1,11 +1,10 @@
 // File: workers/signingOutcomeHandlers.js
 //
 // Dispatcher facade untuk DB side-effect setelah PDF signing core SUKSES,
-// per tipe job (`personal`, `group_finalize`, `package`).
+// per tipe job (`personal`, `package`).
 
 import CommonError from "../errors/CommonError.js";
 import { PersonalOutcomeHandler } from "./outcomes/personalOutcomeHandler.js";
-import { GroupFinalizeOutcomeHandler } from "./outcomes/groupFinalizeOutcomeHandler.js";
 import { PackageOutcomeHandler } from "./outcomes/packageOutcomeHandler.js";
 
 /**
@@ -13,8 +12,6 @@ import { PackageOutcomeHandler } from "./outcomes/packageOutcomeHandler.js";
  * @param {object} deps.versionRepository
  * @param {object} deps.documentRepository
  * @param {object} [deps.signatureRepository]
- * @param {object} [deps.groupSignatureRepository]
- * @param {object} [deps.groupDocumentWorkflowRepository]
  * @param {object} [deps.packageRepository]
  * @param {object} [deps.auditService]
  */
@@ -23,8 +20,6 @@ export class SigningOutcomeHandlers {
     versionRepository,
     documentRepository,
     signatureRepository = null,
-    groupSignatureRepository = null,
-    groupDocumentWorkflowRepository = null,
     packageRepository = null,
     auditService = null,
   }) {
@@ -34,8 +29,6 @@ export class SigningOutcomeHandlers {
     this.versionRepository = versionRepository;
     this.documentRepository = documentRepository;
     this.signatureRepository = signatureRepository;
-    this.groupSignatureRepository = groupSignatureRepository;
-    this.groupDocumentWorkflowRepository = groupDocumentWorkflowRepository;
     this.packageRepository = packageRepository;
     this.auditService = auditService;
 
@@ -43,13 +36,6 @@ export class SigningOutcomeHandlers {
       versionRepository,
       documentRepository,
       signatureRepository,
-      auditService,
-    });
-    this.groupFinalizeHandler = new GroupFinalizeOutcomeHandler({
-      versionRepository,
-      documentRepository,
-      groupSignatureRepository,
-      groupDocumentWorkflowRepository,
       auditService,
     });
     this.packageHandler = new PackageOutcomeHandler({
@@ -72,8 +58,6 @@ export class SigningOutcomeHandlers {
     switch (job.type) {
       case "personal":
         return this.personalHandler.execute(job, workerResult);
-      case "group_finalize":
-        return this.groupFinalizeHandler.execute(job, workerResult);
       case "package":
         return this.packageHandler.execute(job, extras);
       default:
