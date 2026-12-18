@@ -6,7 +6,11 @@ import path from "node:path";
 import DocumentError from "../../errors/DocumentError.js";
 import SignatureError from "../../errors/SignatureError.js";
 import CommonError from "../../errors/CommonError.js";
-import { AuditTrailGenerator } from "./AuditTrailGenerator.js";
+import {
+  AuditTrailGenerator,
+  buildAuditTrailDataFactory,
+  generateAccessCode,
+} from "./AuditTrailGenerator.js";
 import { AuditTrailUploader } from "./AuditTrailUploader.js";
 import { Hasher } from "../hashing/Hasher.js";
 import { logMemoryUsage } from "../../utils/memoryLogger.js";
@@ -86,37 +90,8 @@ function buildSignatureDataUriMap(signaturesToEmbedWithImages) {
   return dataUriById;
 }
 
-function buildAuditDataFactory({ version, pdfDoc, signaturesToEmbed, options, dataUriById }) {
-  const buildAuditSigner = (sig) => ({
-    name: sig.signerName || "Unknown Signer",
-    email: sig.signerEmail || "-",
-    phoneNumber: sig.signerPhone || null,
-    ipAddress: sig.ipAddress || "-",
-    signedAt: sig.signedAt || sig.createdAt || new Date(),
-    signerId: sig.id || null,
-    method: sig.method || "canvas",
-    verificationMethod: sig.verificationMethod || "Email, Account Authentication",
-    signatureImageUrl: dataUriById.get(sig.id) || sig.signatureImageUrl || null,
-  });
-
-  return ({ signedHash = null, accessCode = null } = {}) => ({
-    documentTitle: version.document?.title || "Untitled Document",
-    documentId: version.document?.id || version.documentId,
-    originalHash: version.hash || "-",
-    signedHash,
-    pageCount: pdfDoc.getPageCount(),
-    proposerName: signaturesToEmbed[0]?.signerName || "Unknown",
-    proposerEmail: signaturesToEmbed[0]?.signerEmail || "-",
-    requestId: signaturesToEmbed[0]?.id || "-",
-    verificationUrl: options.verificationUrl,
-    accessCode,
-    createdAt: options.createdAt || new Date(),
-    completedAt: new Date(),
-    ipAddress: signaturesToEmbed[0]?.ipAddress || "-",
-    signers: signaturesToEmbed
-      .filter((sig) => (sig.category || "signing") === "signing")
-      .map(buildAuditSigner),
-  });
+function buildAuditDataFactory(params) {
+  return buildAuditTrailDataFactory(params);
 }
 
 /**
@@ -129,7 +104,7 @@ async function prepareAuditTrailBeforeSigning(pdfDoc, options, buildAuditData) {
   let auditTrailBuffer = null;
 
   if (options.displayQrCode && options.verificationUrl && auditMode !== "none") {
-    accessCode = crypto.randomBytes(3).toString("hex").toUpperCase();
+    accessCode = generateAccessCode();
     const auditData = buildAuditData({ accessCode });
     const auditGenerator = new AuditTrailGenerator();
 
@@ -223,12 +198,14 @@ export async function signPdfDocument({
   manipulationService.drawVisualSignatures(pdfDoc, signaturesToEmbedWithImages);
 
   // 4. Build audit data + generate audit trail (pre-signing).
+  const certificateMeta = signer.getCertificateMetadata(certPassword);
   const buildAuditData = buildAuditDataFactory({
     version,
     pdfDoc,
     signaturesToEmbed,
     options,
     dataUriById: buildSignatureDataUriMap(signaturesToEmbedWithImages),
+    certificateMeta,
   });
 
   const audit = await prepareAuditTrailBeforeSigning(pdfDoc, options, buildAuditData);

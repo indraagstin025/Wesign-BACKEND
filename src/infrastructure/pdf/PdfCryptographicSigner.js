@@ -96,6 +96,20 @@ function validateX509Certificate(p12Buffer, passphrase) {
     }
   }
   // Bila extension tidak ada, skip check (beberapa self-signed cert tidak include KU).
+  const issuerCn = leafCert.issuer?.getField?.("CN")?.value;
+  const issuerFallback = leafCert.issuer?.attributes
+    ?.map((a) => `${a.shortName || a.name}=${a.value}`)
+    .join(", ");
+  const subjectCn = leafCert.subject?.getField?.("CN")?.value;
+
+  return {
+    issuer: issuerCn || issuerFallback || "Self-Signed Certificate",
+    subject: subjectCn || issuerCn || "WeSign Signer",
+    serialNumber: leafCert.serialNumber ? String(leafCert.serialNumber).toUpperCase() : null,
+    algorithm: "SHA-256 / RSA (PKCS#12)",
+    notBefore: leafCert.validity?.notBefore || null,
+    notAfter: leafCert.validity?.notAfter || null,
+  };
 }
 
 /**
@@ -134,6 +148,7 @@ export class PdfCryptographicSigner {
     this._cacheTimer = null;
     // [P1-03] Track apakah sertifikat sudah divalidasi di cache cycle ini.
     this._certValidated = false;
+    this._certMetadata = null;
   }
 
   /**
@@ -169,6 +184,7 @@ export class PdfCryptographicSigner {
 
     // Reset flag validasi saat load baru
     this._certValidated = false;
+    this._certMetadata = null;
     this._scheduleCacheCleanup();
 
     return this.cachedP12Buffer;
@@ -189,6 +205,7 @@ export class PdfCryptographicSigner {
     }
     this.cachedP12Buffer = null;
     this._certValidated = false;
+    this._certMetadata = null;
     if (this._cacheTimer) {
       clearTimeout(this._cacheTimer);
       this._cacheTimer = null;
@@ -201,10 +218,23 @@ export class PdfCryptographicSigner {
    * supaya tidak perlu parse ulang setiap request.
    */
   ensureCertificateValid(password) {
-    if (this._certValidated) return;
+    if (this._certValidated) return this._certMetadata;
     const p12Buffer = this.getP12Buffer();
-    validateX509Certificate(p12Buffer, password);
+    this._certMetadata = validateX509Certificate(p12Buffer, password);
     this._certValidated = true;
+    return this._certMetadata;
+  }
+
+  /**
+   * Mengambil metadata X.509 (issuer, subject, serialNumber, algorithm) untuk Audit Trail.
+   * Best-effort: jika sertifikat tidak tersedia di environment test mock, return null.
+   */
+  getCertificateMetadata(password) {
+    try {
+      return this.ensureCertificateValid(password);
+    } catch {
+      return null;
+    }
   }
 
   async signPdf(pdfWithPlaceholderBuffer, certPassword) {

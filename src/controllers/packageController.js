@@ -10,6 +10,7 @@ import {
 } from "../lib/idempotency.js";
 
 import { getRealIpAddress } from "../utils/requestHelper.js";
+import { assertUuid } from "../utils/validationUtils.js";
 
 const MAX_PACKAGE_PAGE_LIMIT = 50;
 
@@ -273,6 +274,28 @@ export const createPackageController = (packageService) => {
       }
 
       return sendSuccess(res, "Paket berhasil ditandatangani.", result);
+    }),
+
+    /**
+     * @description Unduh seluruh dokumen paket (completed) sebagai ZIP (streaming).
+     * @route   GET /api/packages/:packageId/download-zip
+     */
+    downloadPackageZip: asyncHandler(async (req, res) => {
+      const userId = req.user?.id;
+      const { packageId } = req.params;
+      assertUuid(packageId, "packageId");
+
+      const { zipName, entries } = await packageService.prepareArchive(packageId, userId);
+
+      res.status(200);
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${encodeURIComponent(zipName)}"; filename*=UTF-8''${encodeURIComponent(zipName)}`,
+      );
+      res.setHeader("Cache-Control", "no-store");
+
+      await packageService.streamArchive(entries, res);
     }),
 
     /**

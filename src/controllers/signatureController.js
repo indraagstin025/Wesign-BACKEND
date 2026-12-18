@@ -3,7 +3,7 @@ import SignatureError from "../errors/SignatureError.js";
 import CommonError from "../errors/CommonError.js";
 import { sendSuccess } from "../utils/responseHelper.js";
 import { getRealIpAddress } from "../utils/requestHelper.js";
-import { getClient, isReady } from "../lib/cache.js";
+import { assertUuid } from "../utils/validationUtils.js";
 
 export const createSignatureController = (signatureService, verificationService) => {
   return {
@@ -102,7 +102,8 @@ export const createSignatureController = (signatureService, verificationService)
      */
     getSignatureVerification: asyncHandler(async (req, res) => {
       const { signatureId } = req.params;
-      
+      assertUuid(signatureId, "signatureId");
+
       // Centralized Discovery Mode
       const verificationDetails = await verificationService.searchVerificationDetails(signatureId);
 
@@ -134,51 +135,22 @@ export const createSignatureController = (signatureService, verificationService)
      */
     unlockSignatureVerification: asyncHandler(async (req, res) => {
       const { signatureId } = req.params;
+      assertUuid(signatureId, "signatureId");
       const { accessCode } = req.body;
 
       if (!accessCode) {
         throw CommonError.BadRequest("Kode Akses (PIN) wajib diisi.");
       }
 
-      const client = isReady() ? getClient() : null;
-      const pinFailKey = `sig:pin_fails:${signatureId}`;
-
-      // [DEFENSE] Cek lockout percobaan PIN salah
-      if (client) {
-        try {
-          const fails = await client.get(pinFailKey);
-          if (fails && parseInt(fails, 10) >= 5) {
-            const ttl = await client.ttl(pinFailKey);
-            const waitMinutes = Math.max(1, Math.ceil(ttl / 60));
-            return res.status(429).json({
-              status: "fail",
-              code: "PIN_ATTEMPTS_EXCEEDED",
-              message: `Terlalu banyak percobaan PIN salah. Dokumen dikunci sementara selama ${waitMinutes} menit demi keamanan.`,
-            });
-          }
-        } catch { /* non-fatal fallback */ }
-      }
-
+      // Lockout & counter percobaan salah ditegakkan konsisten di DB (3× salah → kunci 30 menit)
+      // melalui VerificationHelper.assertAccessCodeWithLockout + verificationRateLimiter per IP.
       const verificationResult = await verificationService.searchUnlock(signatureId, accessCode);
 
       if (!verificationResult) {
-        if (client) {
-          try {
-            const fails = await client.incr(pinFailKey);
-            if (fails === 1) await client.expire(pinFailKey, 15 * 60);
-          } catch { /* non-fatal */ }
-        }
         return res.status(401).json({
           status: "fail",
           message: "Kode Akses salah atau Dokumen tidak ditemukan.",
         });
-      }
-
-      // PIN benar -> reset counter kegagalan
-      if (client) {
-        try {
-          await client.del(pinFailKey);
-        } catch { /* non-fatal */ }
       }
 
       return sendSuccess(res, "Akses diberikan.", {
@@ -196,6 +168,7 @@ export const createSignatureController = (signatureService, verificationService)
       const uploadedFileBuffer = req.file?.buffer;
 
       if (!signatureId) throw CommonError.BadRequest("ID tanda tangan wajib diberikan.");
+      assertUuid(signatureId, "signatureId");
       if (!uploadedFileBuffer) throw CommonError.BadRequest("File PDF wajib diunggah.");
 
       const verificationDetails = await verificationService.searchVerifyFile(signatureId, uploadedFileBuffer, accessCode);

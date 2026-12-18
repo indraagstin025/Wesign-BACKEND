@@ -284,7 +284,14 @@ export class DocumentSignatureUseCases {
 
   _buildPersonalSignaturesForPdf(signatures, createdSignatures, user, auditData, now = new Date()) {
     // D-09: Deterministic mapping — tidak bergantung pada urutan createMany
-    return mapCreatedSignaturesForPdf(signatures, createdSignatures, { user, auditData, now });
+    return mapCreatedSignaturesForPdf(signatures, createdSignatures, {
+      user,
+      auditData: {
+        ...auditData,
+        consentText: auditData?.consentText || PERSONAL_SIGN_CONSENT_TEXT,
+      },
+      now,
+    });
   }
 
   /**

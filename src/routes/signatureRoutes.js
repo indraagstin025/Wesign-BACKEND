@@ -1,7 +1,7 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
 import requireIdempotencyKey from "../middleware/requireIdempotencyKey.js";
-import { uploadPdfForVerification } from "../middleware/uploadMiddleware.js";
+import { uploadPdfForVerificationWithValidation } from "../middleware/uploadMiddleware.js";
 import { verificationRateLimiter } from "../middleware/rateLimitMiddleware.js";
 
 export default (signatureController) => {
@@ -63,7 +63,7 @@ export default (signatureController) => {
     router.post(
         "/verify-file",
         verificationRateLimiter,
-        uploadPdfForVerification.single("file"),
+        uploadPdfForVerificationWithValidation,
         signatureController.verifyUploadedSignature
     );
 

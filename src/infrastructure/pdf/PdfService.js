@@ -6,7 +6,11 @@ import path from "node:path";
 import DocumentError from "../../errors/DocumentError.js";
 import SignatureError from "../../errors/SignatureError.js";
 import CommonError from "../../errors/CommonError.js";
-import { AuditTrailGenerator } from "./AuditTrailGenerator.js";
+import {
+  AuditTrailGenerator,
+  buildAuditTrailDataFactory,
+  generateAccessCode,
+} from "./AuditTrailGenerator.js";
 import { createAsyncLimiter } from "../../utils/asyncLimiter.js";
 import { logMemoryUsage } from "../../utils/memoryLogger.js";
 import { PdfManipulationService } from "./PdfManipulationService.js";
@@ -64,12 +68,15 @@ export class PDFService {
     manipulationService.drawVisualSignatures(pdfDoc, signaturesToEmbedWithImages);
 
     // 4. Build audit data + generate audit trail (pre-signing).
+    const signer = new PdfCryptographicSigner();
+    const certificateMeta = signer.getCertificateMetadata(certPassword);
     const buildAuditData = this._buildAuditDataFactory({
       version,
       pdfDoc,
       signaturesToEmbed,
       options,
       dataUriById: this._buildSignatureDataUriMap(signaturesToEmbedWithImages),
+      certificateMeta,
     });
 
     const audit = await this._prepareAuditTrailBeforeSigning(pdfDoc, options, buildAuditData);
@@ -84,7 +91,6 @@ export class PDFService {
     }, pdfStartMemory);
 
     // 5. Digital Signing (Crypto)
-    const signer = new PdfCryptographicSigner();
     const signedPdfBuffer = await this._signPdfBuffer(manipulationService, signer, pdfDoc, certPassword, documentVersionId, pdfStartMemory);
 
     // AUDIT-14/20: Untuk mode separate, generate audit trail SETELAH signing
@@ -161,37 +167,8 @@ export class PDFService {
    * @private
    * Factory builder audit data.
    */
-  _buildAuditDataFactory({ version, pdfDoc, signaturesToEmbed, options, dataUriById }) {
-    const buildAuditSigner = (sig) => ({
-      name: sig.signerName || "Unknown Signer",
-      email: sig.signerEmail || "-",
-      phoneNumber: sig.signerPhone || null,
-      ipAddress: sig.ipAddress || "-",
-      signedAt: sig.signedAt || sig.createdAt || new Date(),
-      signerId: sig.id || null,
-      method: sig.method || "canvas",
-      verificationMethod: sig.verificationMethod || "Email, Account Authentication",
-      signatureImageUrl: dataUriById.get(sig.id) || sig.signatureImageUrl || null,
-    });
-
-    return ({ signedHash = null, accessCode = null } = {}) => ({
-      documentTitle: version.document?.title || "Untitled Document",
-      documentId: version.document?.id || version.documentId,
-      originalHash: version.hash || "-",
-      signedHash,
-      pageCount: pdfDoc.getPageCount(),
-      proposerName: signaturesToEmbed[0]?.signerName || "Unknown",
-      proposerEmail: signaturesToEmbed[0]?.signerEmail || "-",
-      requestId: signaturesToEmbed[0]?.id || "-",
-      verificationUrl: options.verificationUrl,
-      accessCode,
-      createdAt: options.createdAt || new Date(),
-      completedAt: new Date(),
-      ipAddress: signaturesToEmbed[0]?.ipAddress || "-",
-      signers: signaturesToEmbed
-        .filter((sig) => (sig.category || 'signing') === 'signing')
-        .map(buildAuditSigner),
-    });
+  _buildAuditDataFactory(params) {
+    return buildAuditTrailDataFactory(params);
   }
 
   /**
@@ -204,7 +181,7 @@ export class PDFService {
     let auditTrailBuffer = null;
 
     if (options.displayQrCode && options.verificationUrl && auditMode !== "none") {
-      accessCode = crypto.randomBytes(3).toString("hex").toUpperCase();
+      accessCode = generateAccessCode();
 
       const auditData = buildAuditData({ accessCode });
       const auditGenerator = new AuditTrailGenerator();

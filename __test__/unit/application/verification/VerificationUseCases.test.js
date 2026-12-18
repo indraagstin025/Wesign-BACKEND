@@ -173,7 +173,7 @@ describe("VerificationUseCases (Batch 2A Security & Integrity)", () => {
 
       const signedRes = await useCases.verifyUploadedFile("sig-personal-1", "PERSONAL", signedPdfBuffer);
       expect(signedRes.verificationStatus).toBe("VALID");
-      expect(signedRes.originalDocumentUrl).toBe("documents/user-signer/final.pdf");
+      expect(signedRes.originalDocumentUrl).toBeUndefined();
 
       const unsignedRes = await useCases.verifyUploadedFile("sig-personal-1", "PERSONAL", unsignedPdfBuffer);
       expect(unsignedRes.verificationStatus).toBe("INVALID");

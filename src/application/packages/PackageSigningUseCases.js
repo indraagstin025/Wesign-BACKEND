@@ -1,6 +1,7 @@
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import { DOCUMENT_LIMITS } from "../../config/constants.js";
+import { PERSONAL_SIGN_CONSENT_TEXT } from "../../config/documentConstants.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { AuditTrailUploader } from "../../infrastructure/pdf/AuditTrailUploader.js";
 import { logMemoryUsage } from "../../utils/memoryLogger.js";
@@ -105,6 +106,8 @@ export class PackageSigningUseCases {
     const user = await this.userService.findById(userId);
     if (!user) throw CommonError.NotFound("User tidak ditemukan.");
 
+    const userAgent = extras.userAgent || req?.headers?.["user-agent"] || null;
+
     if (wantsJob) {
       const jobResp = await this.signingJobUseCases.enqueuePackageSigningJob({
         pkg,
@@ -112,6 +115,7 @@ export class PackageSigningUseCases {
         user,
         signaturesPayload,
         userIpAddress,
+        userAgent,
         auditTrailMode,
         idempotencyKey: extras.idempotencyKey || null,
         invalidatePkgsListCache: this._invalidatePkgsListCache,
@@ -133,6 +137,7 @@ export class PackageSigningUseCases {
       user,
       signaturesPayload,
       userIpAddress,
+      userAgent,
       auditTrailMode,
       req,
       signStartMemory,
@@ -176,6 +181,7 @@ export class PackageSigningUseCases {
     user,
     signaturesPayload,
     userIpAddress,
+    userAgent = null,
     auditTrailMode,
     req,
     signStartMemory,
@@ -214,7 +220,8 @@ export class PackageSigningUseCases {
           signaturesForThisDoc,
           userIpAddress,
           signedAt,
-          auditTrailMode
+          auditTrailMode,
+          userAgent
         );
 
         results.success.push(originalDocId);
@@ -251,7 +258,7 @@ export class PackageSigningUseCases {
   /**
    * Helper internal untuk memproses signing satu dokumen di dalam paket.
    */
-  async _signSinglePackageItem(userId, user, packageDoc, signaturesForThisDoc, userIpAddress, signedAt, auditTrailMode) {
+  async _signSinglePackageItem(userId, user, packageDoc, signaturesForThisDoc, userIpAddress, signedAt, auditTrailMode, userAgent = null) {
     const originalDocId = packageDoc.docVersion.document.id;
     const originalVersionId = packageDoc.docVersion.id;
     const packageId = packageDoc.packageId;
@@ -265,6 +272,7 @@ export class PackageSigningUseCases {
       auditTrailMode,
     });
 
+    const consentTimestamp = signedAt || new Date();
     const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
       packageDocumentId: packageDoc.id,
       signerId: userId,
@@ -274,9 +282,10 @@ export class PackageSigningUseCases {
       method: sig.method || 'canvas',
       category: sig.category || 'signing',
       metadata: sig.metadata || undefined,
-      consentText: "Saya menyetujui dokumen ini secara elektronik dan mengikat secara hukum.",
-      consentTimestamp: new Date(),
+      consentText: PERSONAL_SIGN_CONSENT_TEXT,
+      consentTimestamp,
       ipAddress: userIpAddress,
+      userAgent,
     }));
 
     const createdSignatures = await this.signingJobUseCases.createPackageSignaturesOrThrow(signaturesToCreate, docTitle);
@@ -292,7 +301,11 @@ export class PackageSigningUseCases {
         id: createdSignatures[index].id,
         signerName: user.name,
         signerEmail: user.email,
+        signerPhone: user.phoneNumber || null,
         ipAddress: userIpAddress,
+        userAgent,
+        consentText: PERSONAL_SIGN_CONSENT_TEXT,
+        consentTimestamp,
         signedAt: signedAt,
       }));
 

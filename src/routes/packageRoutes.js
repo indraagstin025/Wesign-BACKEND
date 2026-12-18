@@ -78,6 +78,13 @@ export const createPackageRoutes = (packageController) => {
   router.get("/:packageId", authMiddleware, packageController.getPackageDetails);
 
   /**
+   * @route   GET /api/packages/:packageId/download-zip
+   * @desc    Unduh semua dokumen paket yang sudah selesai sebagai ZIP.
+   * @access  Private
+   */
+  router.get("/:packageId/download-zip", authMiddleware, packageController.downloadPackageZip);
+
+  /**
    * @route   POST /api/packages/:packageId/sign
    * @desc    Menyelesaikan & menandatangani semua dokumen dalam paket.
    * @access  Private

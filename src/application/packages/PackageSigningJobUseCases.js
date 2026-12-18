@@ -1,6 +1,7 @@
 import CommonError from "../../errors/CommonError.js";
 import DocumentError from "../../errors/DocumentError.js";
 import { DOCUMENT_LIMITS } from "../../config/constants.js";
+import { PERSONAL_SIGN_CONSENT_TEXT } from "../../config/documentConstants.js";
 import { buildVerificationUrl } from "../../utils/urlHelper.js";
 import { metrics } from "../../lib/networkReliabilityMetrics.js";
 import { isSigningJobEnabled } from "../../config/signingJobConfig.js";
@@ -210,6 +211,7 @@ export class PackageSigningJobUseCases {
     user,
     userId,
     userIpAddress,
+    userAgent = null,
     auditTrailMode,
     signedAt,
     versionLimit,
@@ -233,6 +235,7 @@ export class PackageSigningJobUseCases {
       throw CommonError.BadRequest(`Konfigurasi tanda tangan tidak ditemukan untuk "${docTitle}".`);
     }
 
+    const consentTimestamp = signedAt || new Date();
     const signaturesToCreate = signaturesForThisDoc.map((sig) => ({
       packageDocumentId: packageDoc.id,
       signerId: userId,
@@ -245,9 +248,10 @@ export class PackageSigningJobUseCases {
       method: sig.method || "canvas",
       category: sig.category || "signing",
       metadata: sig.metadata || undefined,
-      consentText: "Saya menyetujui dokumen ini secara elektronik dan mengikat secara hukum.",
-      consentTimestamp: new Date(),
+      consentText: PERSONAL_SIGN_CONSENT_TEXT,
+      consentTimestamp,
       ipAddress: userIpAddress,
+      userAgent,
     }));
 
     const createdSignatures = await this.createPackageSignaturesOrThrow(signaturesToCreate, docTitle);
@@ -270,7 +274,11 @@ export class PackageSigningJobUseCases {
       category: sig.category || "signing",
       signerName: user.name,
       signerEmail: user.email,
+      signerPhone: user.phoneNumber || null,
       ipAddress: userIpAddress,
+      userAgent,
+      consentText: PERSONAL_SIGN_CONSENT_TEXT,
+      consentTimestamp,
       signedAt,
       metadata: sig.metadata || null,
     }));
@@ -301,6 +309,7 @@ export class PackageSigningJobUseCases {
     user,
     signaturesPayload,
     userIpAddress,
+    userAgent = null,
     auditTrailMode,
     idempotencyKey,
     invalidatePkgsListCache,
@@ -320,6 +329,7 @@ export class PackageSigningJobUseCases {
           user,
           userId,
           userIpAddress,
+          userAgent,
           auditTrailMode,
           signedAt,
           versionLimit,

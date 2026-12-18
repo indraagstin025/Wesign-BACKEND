@@ -171,7 +171,11 @@ export const mapCreatedSignaturesForPdf = (
       id: row.id,
       signerName: user?.name,
       signerEmail: user?.email,
+      signerPhone: user?.phoneNumber || null,
       ipAddress: auditData?.ipAddress,
+      userAgent: auditData?.userAgent || row.userAgent || null,
+      consentText: row.consentText || auditData?.consentText || null,
+      consentTimestamp: row.consentTimestamp || now,
       signedAt: now,
     };
   });

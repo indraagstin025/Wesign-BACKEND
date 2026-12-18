@@ -135,9 +135,36 @@ export async function assertAccessCodeWithLockout(repositories, type, sig, input
     }
 }
 
+/**
+ * Masking alamat IP penandatangan sebelum diekspos ke endpoint verifikasi publik
+ * untuk melindungi privasi (PII) sembari tetap memberi konteks jaringan umum.
+ */
+export function maskIpAddress(ip) {
+    if (!ip || typeof ip !== 'string') return '-';
+    const trimmed = ip.trim();
+    if (!trimmed) return '-';
+
+    const normalized = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+    const ipv4Parts = normalized.split('.');
+    if (ipv4Parts.length === 4 && ipv4Parts.every((p) => /^\d{1,3}$/.test(p))) {
+        return `${ipv4Parts[0]}.${ipv4Parts[1]}.xxx.xxx`;
+    }
+
+    if (normalized === '::1') {
+        return 'local (masked)';
+    }
+
+    if (normalized.includes(':')) {
+        const segments = normalized.split(':').filter(Boolean);
+        const prefix = segments.slice(0, 2).join(':') || 'ipv6';
+        return `${prefix}:xxxx:xxxx`;
+    }
+
+    return 'masked';
+}
+
 export function formatVerificationMetadata(sig, type, isMasked = false) {
     const sigDocVersion = type === 'PACKAGE' ? sig.packageDocument?.docVersion : sig.documentVersion;
-    const resolvedVersion = resolveVerificationDocumentVersion(sig, type);
     const signer = sig.signer;
     const storedHash = extractStoredHash(sig, type);
     const documentTitle = sigDocVersion?.document?.title;
@@ -158,13 +185,12 @@ export function formatVerificationMetadata(sig, type, isMasked = false) {
     return {
         signerName: signer?.name || "Unknown",
         signerEmail: signer?.email || "-",
-        signerIpAddress: sig.ipAddress || "-",
+        signerIpAddress: maskIpAddress(sig.ipAddress),
         documentTitle: documentTitle || "Untitled",
         signedAt: sig.signedAt || null,
         storedFileHash: storedHash,
         verificationStatus: storedHash ? "REGISTERED" : "PENDING",
         verificationMessage: storedHash ? "Tanda tangan terdaftar dan valid." : "Menunggu proses finalisasi.",
-        originalDocumentUrl: resolvedVersion?.url || sigDocVersion?.url,
         type: type,
     };
 }

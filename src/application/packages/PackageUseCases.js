@@ -12,6 +12,7 @@ import { PackageUploadUseCases } from "./PackageUploadUseCases.js";
 import { PackageSigningJobUseCases } from "./PackageSigningJobUseCases.js";
 import { PackageSigningUseCases } from "./PackageSigningUseCases.js";
 import { PackageTrashUseCases } from "./PackageTrashUseCases.js";
+import { PackageArchiveUseCases } from "./PackageArchiveUseCases.js";
 
 /**
  * @file packageService.js
@@ -86,6 +87,12 @@ export class PackageUseCases {
       invalidateDocsListCacheForUser: this._invalidateDocsListCacheForUser.bind(this),
       getPackageDetails: this.getPackageDetails.bind(this),
     });
+    this._archive = fileStorage
+      ? new PackageArchiveUseCases({
+          fileStorage,
+          getPackageDetails: this.getPackageDetails.bind(this),
+        })
+      : null;
     this._trash = new PackageTrashUseCases({
       packageRepository,
       documentRepository,
@@ -231,6 +238,18 @@ export class PackageUseCases {
    */
   async signPackage(packageId, userId, signaturesPayload, userIpAddress, req = null, auditTrailMode = "embedded", extras = {}) {
     return this._signing.signPackage(packageId, userId, signaturesPayload, userIpAddress, req, auditTrailMode, extras);
+  }
+
+  /**
+   * Menyiapkan daftar file ZIP paket (validasi owner + status completed).
+   */
+  async prepareArchive(packageId, userId) {
+    if (!this._archive) throw CommonError.InternalServerError("fileStorage belum dikonfigurasi.");
+    return this._archive.prepareArchive(packageId, userId);
+  }
+
+  async streamArchive(entries, output) {
+    return this._archive.streamArchive(entries, output);
   }
 
   /**
