@@ -106,7 +106,6 @@ export class PrismaPackageRepository extends PackageRepository {
           where: { id: documentId },
           select: {
             userId: true,
-            groupId: true,
             type: true,
             status: true,
             currentVersionId: true,
@@ -116,9 +115,6 @@ export class PrismaPackageRepository extends PackageRepository {
         });
         if (!document || document.deletedAt) {
           throw CommonError.NotFound(`Dokumen ${documentId} tidak ditemukan.`);
-        }
-        if (document.groupId != null) {
-          throw CommonError.Forbidden("Dokumen grup tidak dapat difinalisasi melalui alur paket.");
         }
         if (document.expiresAt && new Date(document.expiresAt) < new Date()) {
           throw CommonError.BadRequest("Dokumen telah kedaluwarsa dan tidak dapat ditandatangani.");
@@ -306,7 +302,6 @@ export class PrismaPackageRepository extends PackageRepository {
                       status: true,
                       signedFileUrl: true,
                       userId: true,
-                      groupId: true,
                       type: true,
                       deletedAt: true,
                     },

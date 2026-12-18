@@ -247,7 +247,7 @@ export class PrismaAdminRepository extends AdminRepository {
     try {
       const [totalUsers, totalDocuments, sigPersonal, sigPackage] = await Promise.all([
         this.prisma.user.count(),
-        this.prisma.document.count({ where: { groupId: null } }),
+        this.prisma.document.count(),
         this.prisma.signaturePersonal.count(),
         this.prisma.packageSignature.count(),
       ]);
@@ -339,7 +339,6 @@ export class PrismaAdminRepository extends AdminRepository {
           take: limit,
           include: {
             owner: { select: { name: true, email: true } },
-            group: { select: { name: true } },
           },
         }),
         this.prisma.document.count({ where }),
@@ -416,8 +415,8 @@ export class PrismaAdminRepository extends AdminRepository {
       ] = await Promise.all([
         this.prisma.user.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
         this.prisma.user.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
-        this.prisma.document.count({ where: { groupId: null, createdAt: { gte: sevenDaysAgo } } }),
-        this.prisma.document.count({ where: { groupId: null, createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
+        this.prisma.document.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
+        this.prisma.document.count({ where: { createdAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
         this.prisma.signaturePersonal.count({ where: { signedAt: { gte: sevenDaysAgo } } }),
         this.prisma.signaturePersonal.count({ where: { signedAt: { gte: fourteenDaysAgo, lt: sevenDaysAgo } } }),
         this.prisma.packageSignature.count({ where: { createdAt: { gte: sevenDaysAgo } } }),
@@ -513,7 +512,6 @@ export class PrismaAdminRepository extends AdminRepository {
         take: limit,
         include: {
           owner: { select: { id: true, name: true, email: true } },
-          group: { select: { id: true, name: true } },
         },
       }),
       this.prisma.document.count({ where }),

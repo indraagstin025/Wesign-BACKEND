@@ -15,7 +15,6 @@ describe("softDeleteMiddleware (Batch 2B findUnique Soft-Delete Guard)", () => {
 
     mockPrisma = {
       document: createModelMock(),
-      signatureGroup: createModelMock(),
       signaturePersonal: createModelMock(),
       signingPackage: createModelMock(),
       user: createModelMock(),
@@ -28,7 +27,7 @@ describe("softDeleteMiddleware (Batch 2B findUnique Soft-Delete Guard)", () => {
     applySoftDeleteExtension(mockPrisma);
   });
 
-  it.each(["document", "signatureGroup", "signaturePersonal", "signingPackage"])(
+  it.each(["document", "signaturePersonal", "signingPackage"])(
     "mengalihkan %s.findUnique ke findFirst dengan deletedAt: null secara otomatis",
     async (model) => {
       const handler = extensionConfig.query[model].findUnique;

@@ -16,10 +16,6 @@ class VersionRepository {
     throw new Error("Metode findByUserAndHash belum diimplementasikan.");
   }
 
-  async findGroupByHash(groupId, hash, { excludeDocumentId = null } = {}) {
-    throw new Error("Metode findGroupByHash belum diimplementasikan.");
-  }
-
   /**
      * @description Mengambil satu versi dokumen lengkap dengan relasi yang
      * dibutuhkan flow signing/PDF generation.

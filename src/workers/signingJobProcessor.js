@@ -491,7 +491,7 @@ export class SigningJobProcessor {
       auditTrailKey: storageKeys.auditTrailKey || null,
     };
 
-    if (job.type === "personal" || job.type === "group_finalize") {
+    if (job.type === "personal") {
       return {
         ...base,
         documentId: job.documentId || null,

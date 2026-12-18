@@ -1,7 +1,7 @@
 /**
  * @module softDeleteMiddleware
  * @description Prisma Client Extension yang mengubah behavior delete menjadi soft delete
- * untuk model-model tertentu (Document, SignatureGroup, SignaturePersonal, SigningPackage, User).
+ * untuk model-model tertentu (Document, SignaturePersonal, SigningPackage, User).
  *
  * Prisma v6 menggunakan `$extends` (bukan `$use` yang sudah dihapus).
  *
@@ -80,7 +80,6 @@ export function applySoftDeleteExtension(prisma) {
     name: 'softDelete',
     query: {
       document: createSoftDeleteHandlers(prisma, 'document', { filterFindUnique: true }),
-      signatureGroup: createSoftDeleteHandlers(prisma, 'signatureGroup', { filterFindUnique: true }),
       signaturePersonal: createSoftDeleteHandlers(prisma, 'signaturePersonal', { filterFindUnique: true }),
       signingPackage: createSoftDeleteHandlers(prisma, 'signingPackage', { filterFindUnique: true }),
       user: createSoftDeleteHandlers(prisma, 'user', { filterFindUnique: false }),

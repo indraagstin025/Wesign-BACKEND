@@ -67,7 +67,6 @@ export class SigningJobCommandUseCases {
       payload: params.payloadJson || {},
       scope: {
         documentId: params.documentId || null,
-        groupId: params.groupId ?? null,
         packageId: params.packageId || null,
       },
     });

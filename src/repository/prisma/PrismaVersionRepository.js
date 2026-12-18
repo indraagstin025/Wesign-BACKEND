@@ -46,7 +46,6 @@ async _lockDocument(tx, documentId) {
         where: { id: data.documentId },
         select: {
           userId: true,
-          groupId: true,
           type: true,
         },
       });
@@ -134,22 +133,6 @@ async _lockDocument(tx, documentId) {
     }
   }
 
-  async findGroupByHash(groupId, hash, { excludeDocumentId = null } = {}) {
-    try {
-      return await this.prisma.documentVersion.findFirst({
-        where: {
-          hash,
-          document: {
-            ...scopeToWhere(DocumentScope.group(groupId)),
-            ...(excludeDocumentId ? { NOT: { id: excludeDocumentId } } : {}),
-          },
-        },
-      });
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mencari versi dokumen grup berdasarkan hash: ${err.message}`);
-    }
-  }
-
   /**
    * @description Mengambil satu versi dokumen lengkap dengan relasi yang
    * dibutuhkan flow signing/PDF generation.
@@ -210,9 +193,6 @@ async _lockDocument(tx, documentId) {
         include: {
           document: true,
           signaturesPersonal: {
-            include: { signer: { select: { id: true, name: true, email: true } } },
-          },
-          signaturesGroup: {
             include: { signer: { select: { id: true, name: true, email: true } } },
           },
           packages: {
@@ -340,7 +320,6 @@ async _lockDocument(tx, documentId) {
         include: {
           document: true,
           signaturesPersonal: { include: { signer: { select: { id: true, name: true, email: true } } } },
-          signaturesGroup: { include: { signer: { select: { id: true, name: true, email: true } } } },
           packages: {
             include: {
               signatures: { include: { signer: { select: { id: true, name: true, email: true } } } },

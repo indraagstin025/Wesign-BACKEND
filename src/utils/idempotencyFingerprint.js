@@ -52,7 +52,6 @@ export function buildPayloadFingerprint({ type, payload = {}, scope = {} } = {})
   const baseScope = {
     type,
     documentId: scope.documentId || null,
-    groupId: scope.groupId ?? null,
     packageId: scope.packageId || null,
   };
 
@@ -61,11 +60,6 @@ export function buildPayloadFingerprint({ type, payload = {}, scope = {} } = {})
     signatureFields = {
       documentVersionId: payload.documentVersionId || null,
       signatureCount: Array.isArray(payload.signatures) ? payload.signatures.length : 0,
-    };
-  } else if (type === "group_finalize") {
-    signatureFields = {
-      documentVersionId: payload.documentVersionId || null,
-      auditTrailMode: payload.options?.auditTrailMode || "embedded",
     };
   } else if (type === "package") {
     signatureFields = {

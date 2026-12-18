@@ -47,13 +47,8 @@ model User {
   auditLogs          AuditLog[]            @relation("ActorAudit")
   documents          Document[]
   signaturesPersonal SignaturePersonal[]
-  signaturesGroup    SignatureGroup[]      @relation("UserSignaturesGroup")
   packageSignatures  PackageSignature[]
   signingPackages    SigningPackage[]
-  administeredGroups Group[]               @relation("AdminToGroup")
-  groupMemberships   GroupMember[]
-  groupSigningTasks  GroupDocumentSigner[]
-  sentInvitations    GroupInvitation[]     @relation("SentByInviter")
   uploadedVersions   DocumentVersion[]     @relation("UploadedBy")
   signingJobs        SigningJob[]
   signatureAssets    SignatureAsset[]
@@ -173,7 +168,6 @@ model Document {
   signedFileUrl    String?               @map("signed_file_url")
   signedStorageKey String?               @map("signed_storage_key") // Kunci private file bertanda tangan di Backblaze B2 (Anti-IDOR)
   userId           String                @map("user_id") @db.Uuid
-  groupId          Int?                  @map("group_id")
   currentVersionId String?               @unique @map("current_version_id") @db.Uuid
   expiresAt        DateTime?             @map("expires_at") // Batas waktu penandatanganan dokumen
   deletedAt        DateTime?             @map("deleted_at")
@@ -181,15 +175,12 @@ model Document {
   updatedAt        DateTime              @updatedAt @map("updated_at")
 
   owner            User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
-  group            Group?                @relation(fields: [groupId], references: [id], onDelete: SetNull)
   currentVersion   DocumentVersion?      @relation("CurrentVersion", fields: [currentVersionId, id], references: [id, documentId])
   versions         DocumentVersion[]
-  signerRequests   GroupDocumentSigner[]
   signingJobs      SigningJob[]
 
   @@unique([currentVersionId, id], name: "document_current_version_unique")
   @@index([userId])
-  @@index([groupId])
   @@index([status])
   @@index([userId, status])
   @@index([createdAt])
@@ -221,7 +212,6 @@ model DocumentVersion {
   uploader           User?               @relation("UploadedBy", fields: [userId], references: [id])
   documentAsCurrent  Document?           @relation("CurrentVersion")
   signaturesPersonal SignaturePersonal[]
-  signaturesGroup    SignatureGroup[]
   packages           PackageDocument[]
 
   @@unique([id, documentId], name: "version_document_id_unique")
@@ -275,48 +265,6 @@ model SignaturePersonal {
   @@index([documentVersionId])
   @@index([signerId, status])
   @@map("signatures_personal")
-}
-
-model SignatureGroup {
-  id                String               @id @default(uuid()) @db.Uuid
-  documentVersionId String               @map("document_version_id") @db.Uuid
-  signerId          String               @map("signer_id") @db.Uuid
-  method            SigningMethod
-  category          String               @default("signing") @map("category")
-  metadata          Json?                @map("metadata")
-  signatureImageUrl String               @map("signature_image_url")
-  storageKey        String?              @map("storage_key")                  // 🔹 Saran Gemini: Kunci file private tanda tangan
-  qrCodeDataUrl     String?              @map("qr_code_data_url")
-  displayQrCode     Boolean              @default(true) @map("display_qr_code")
-  positionX         Float                @map("position_x")
-  positionY         Float                @map("position_y")
-  width             Float                @default(0) @map("width")
-  height            Float                @default(0) @map("height")
-  pageNumber        Int                  @map("page_number")
-  signedAt          DateTime?            @map("signed_at") // Diisi saat tanda tangan dieksekusi (bukan saat draft dibuat)
-
-  // --- KEPATUHAN PP 71/2019 (EXPLICIT CONSENT & AUDIT) ---
-  consentText       String?              @map("consent_text")
-  consentTimestamp  DateTime?            @map("consent_timestamp")
-  signerPublicKey   String?              @map("signer_public_key")
-  ipAddress         String?              @map("ip_address")
-  userAgent         String?              @map("user_agent")
-
-  signingBatchId    String?              @map("signing_batch_id") @db.Uuid
-  status            SignatureStatus      @default(DRAFT)
-  accessCode        String?              @map("access_code")
-  lockedUntil       DateTime?            @map("locked_until")
-  retryCount        Int                  @default(0) @map("retry_count")
-  deletedAt         DateTime?            @map("deleted_at")
-
-  requestData       GroupDocumentSigner?
-  documentVersion   DocumentVersion      @relation(fields: [documentVersionId], references: [id], onDelete: Cascade)
-  signer            User                 @relation("UserSignaturesGroup", fields: [signerId], references: [id], onDelete: Restrict)
-
-  @@index([signerId])
-  @@index([documentVersionId])
-  @@index([signerId, status])
-  @@map("signatures_group")
 }
 
 // ==========================================
@@ -399,90 +347,7 @@ model PackageSignature {
 }
 
 // ==========================================
-// 5. MANAJEMEN GRUP & ANGGOTA (GROUPS)
-// ==========================================
-
-model Group {
-  id          Int               @id @default(autoincrement())
-  name        String
-  adminId     String            @map("admin_id") @db.Uuid
-  createdAt   DateTime          @default(now()) @map("created_at")
-  updatedAt   DateTime          @updatedAt @map("updated_at")
-
-  admin       User              @relation("AdminToGroup", fields: [adminId], references: [id])
-  documents   Document[]
-  invitations GroupInvitation[]
-  members     GroupMember[]
-  signingJobs SigningJob[]
-
-  @@index([adminId])
-  @@map("groups")
-}
-
-model GroupMember {
-  id        Int             @id @default(autoincrement())
-  groupId   Int             @map("group_id")
-  userId    String          @map("user_id") @db.Uuid
-  role      GroupMemberRole @default(viewer)
-  createdAt DateTime        @default(now()) @map("created_at")
-  updatedAt DateTime        @updatedAt @map("updated_at")
-
-  group     Group           @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@unique([groupId, userId], name: "unique_member_per_group")
-  @@index([groupId])
-  @@index([userId])
-  @@map("group_members")
-}
-
-model GroupInvitation {
-  id         Int              @id @default(autoincrement())
-  groupId    Int              @map("group_id")
-  inviterId  String           @map("inviter_id") @db.Uuid
-  email      String?
-  token      String           @unique
-  role       GroupMemberRole
-  status     InvitationStatus @default(active)
-  usageLimit Int?             @map("usage_limit")
-  usageCount Int              @default(0) @map("usage_count") // Pelacakan jumlah penggunaan link undangan
-  expiresAt  DateTime         @map("expires_at")
-  createdAt  DateTime         @default(now()) @map("created_at")
-  updatedAt  DateTime         @updatedAt @map("updated_at")
-
-  group      Group            @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  inviter    User             @relation("SentByInviter", fields: [inviterId], references: [id], onDelete: Cascade)
-
-  @@index([groupId])
-  @@index([inviterId])
-  @@map("group_invitations")
-}
-
-model GroupDocumentSigner {
-  id               String          @id @default(uuid()) @db.Uuid
-  documentId       String          @map("document_id") @db.Uuid
-  userId           String          @map("user_id") @db.Uuid
-  signatureGroupId String?         @unique @map("signature_group_id") @db.Uuid
-  status           SignatureStatus @default(PENDING)
-  order            Int             @default(1)
-  rejectionReason  String?         @map("rejection_reason")
-  createdAt        DateTime        @default(now()) @map("created_at")
-  updatedAt        DateTime        @updatedAt @map("updated_at")
-
-  document         Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  signatureGroup   SignatureGroup? @relation(fields: [signatureGroupId], references: [id], onDelete: SetNull)
-
-  @@unique([documentId, userId], name: "unique_signer_per_document")
-  @@index([userId])
-  @@index([documentId])
-  @@index([status])
-  @@index([userId, status])
-  @@map("group_document_signers")
-}
-
-// ==========================================
-// 6. AUDIT LOG & MONITORING TRAFFIC
+// 5. AUDIT LOG & MONITORING TRAFFIC
 // ==========================================
 
 model AuditLog {
@@ -534,7 +399,6 @@ model SigningJob {
   status             SigningJobStatus @default(queued)
   userId             String           @map("user_id") @db.Uuid
   documentId         String?          @map("document_id") @db.Uuid
-  groupId            Int?             @map("group_id")
   packageId          String?          @map("package_id") @db.Uuid
 
   idempotencyKey     String?          @map("idempotency_key")
@@ -561,7 +425,6 @@ model SigningJob {
 
   user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   document           Document?        @relation(fields: [documentId], references: [id], onDelete: SetNull)
-  group              Group?           @relation(fields: [groupId], references: [id], onDelete: SetNull)
   package            SigningPackage?  @relation(fields: [packageId], references: [id], onDelete: SetNull)
 
   @@unique([userId, idempotencyKey])
@@ -571,7 +434,6 @@ model SigningJob {
   @@index([status, leaseUntil])
   @@index([type, status])
   @@index([documentId])
-  @@index([groupId])
   @@index([packageId])
   @@map("signing_jobs")
 }
@@ -624,21 +486,6 @@ enum SigningMethod {
   @@map("signing_method")
 }
 
-enum GroupMemberRole {
-  admin_group
-  member
-  signer
-  viewer
-
-  @@map("group_member_role")
-}
-
-enum InvitationStatus {
-  active
-  used
-  expired
-}
-
 enum SignatureStatus {
   DRAFT
   PENDING
@@ -648,7 +495,6 @@ enum SignatureStatus {
 
 enum SigningJobType {
   personal
-  group_finalize
   package
 
   @@map("signing_job_type")

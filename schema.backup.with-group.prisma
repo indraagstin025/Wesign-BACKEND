@@ -1,0 +1,702 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+generator dbml {
+  provider = "prisma-dbml-generator"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ==========================================
+// 1. PENGGUNA & IDENTITAS (USERS & AUTH)
+// ==========================================
+
+model User {
+  id                 String                @id @db.Uuid
+  email              String                @unique
+  name               String
+  password           String?               // Nullable untuk pengguna Google OAuth / SSO
+  phoneNumber        String?               @map("phone_number")
+  title              String?
+  company            String?
+  address            String?
+  profilePictureUrl  String?               @map("profile_picture_url")
+  userStatus         String                @default("ACTIVE") @map("user_status") // "ACTIVE" (aktif) | "INACTIVE" (tidak aktif) | "SUSPENDED"
+  isVerified         Boolean               @default(false) @map("is_verified")
+  isSuperAdmin       Boolean               @default(false) @map("is_super_admin")
+  tourProgress       Json?                 @default("{}") @map("tour_progress")
+
+  // --- GOOGLE OAUTH & SSO ---
+  googleId           String?               @unique @map("google_id")
+  authProvider       String                @default("local") @map("auth_provider") // "local" | "google"
+  lastLoginAt        DateTime?             @map("last_login_at")
+
+  // --- KEPATUHAN HUKUM & SOFT DELETE (UU ITE & PP 71/2019) ---
+  deletedAt          DateTime?             @map("deleted_at")
+  userIdentity       UserIdentity?         // Relasi 1-to-1 opsional ke tabel e-KYC (NIK/KTP)
+
+  createdAt          DateTime              @default(now()) @map("created_at")
+  updatedAt          DateTime              @updatedAt @map("updated_at")
+
+  // --- RELASI DATA (Mencegah Kehilangan Alat Bukti Hukum via Restrict) ---
+  auditLogs          AuditLog[]            @relation("ActorAudit")
+  documents          Document[]
+  signaturesPersonal SignaturePersonal[]
+  signaturesGroup    SignatureGroup[]      @relation("UserSignaturesGroup")
+  packageSignatures  PackageSignature[]
+  signingPackages    SigningPackage[]
+  administeredGroups Group[]               @relation("AdminToGroup")
+  groupMemberships   GroupMember[]
+  groupSigningTasks  GroupDocumentSigner[]
+  sentInvitations    GroupInvitation[]     @relation("SentByInviter")
+  uploadedVersions   DocumentVersion[]     @relation("UploadedBy")
+  signingJobs        SigningJob[]
+  signatureAssets    SignatureAsset[]
+  profilePictures    UserProfilePicture[]
+  refreshTokens      RefreshToken[]
+  verificationTokens VerificationToken[]   // 🔹 Saran Gemini: Token Verifikasi & OTP
+  reports            UserReport[]
+  apiRequestLogs     ApiRequestLog[]
+
+  @@index([deletedAt])
+  @@map("users")
+}
+
+// Model isolasi khusus e-KYC (NIK/KTP) — dipersiapkan untuk enkripsi AES-256
+model UserIdentity {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @unique @map("user_id") @db.Uuid
+  identityNumber  String?   @unique @map("identity_number") // NIK / No. KTP terenkripsi
+  identityType    String?   @default("KTP") @map("identity_type")
+  fullName        String?   @map("full_name")              // Nama sesuai identitas resmi
+  birthDate       DateTime? @map("birth_date")
+  kycStatus       KycStatus @default(UNVERIFIED) @map("kyc_status")
+  verifiedAt      DateTime? @map("verified_at")
+  rejectionReason String?   @map("rejection_reason")
+  certificateId   String?   @map("certificate_id")        // ID Sertifikat dari PSrE (Peruri/Privy)
+  psreProvider    String?   @map("psre_provider")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user            User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([kycStatus])
+  @@map("user_identities")
+}
+
+enum KycStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+
+  @@map("kyc_status")
+}
+
+// 🔹 Saran Gemini: Keamanan Verifikasi Email, Reset Password, dan OTP WhatsApp
+model VerificationToken {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  token      String   @unique // Hash token URL atau 6-digit OTP
+  type       String   // "EMAIL_VERIFICATION" | "PASSWORD_RESET" | "OTP_WHATSAPP"
+  expiresAt  DateTime @map("expires_at")
+  isUsed     Boolean  @default(false) @map("is_used")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([token])
+  @@map("verification_tokens")
+}
+
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  token        String    @unique
+  userId       String    @map("user_id") @db.Uuid
+  expiresAt    DateTime  @map("expires_at")
+  userAgent    String?   @map("user_agent")
+  ipAddress    String?   @map("ip_address")
+  isRevoked    Boolean   @default(false) @map("is_revoked")
+  revokedAt    DateTime? @map("revoked_at")
+  replacedById String?   @map("replaced_by_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+  @@map("refresh_tokens")
+}
+
+model UserReport {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  title       String
+  description String
+  status      String   @default("PENDING")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status])
+  @@map("user_reports")
+}
+
+model UserProfilePicture {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  url       String
+  hash      String
+  isActive  Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, hash], name: "user_picture_hash_unique")
+  @@map("user_profile_pictures")
+}
+
+// ==========================================
+// 2. DOKUMEN & VERSI (DOCUMENTS & VERSIONS)
+// ==========================================
+
+model Document {
+  id               String                @id @default(uuid()) @db.Uuid
+  title            String
+  status           DocumentStatus        @default(draft)
+  type             String?               @default("General") @map("document_type")
+  signedFileUrl    String?               @map("signed_file_url")
+  signedStorageKey String?               @map("signed_storage_key") // Kunci private file bertanda tangan di Backblaze B2 (Anti-IDOR)
+  userId           String                @map("user_id") @db.Uuid
+  groupId          Int?                  @map("group_id")
+  currentVersionId String?               @unique @map("current_version_id") @db.Uuid
+  expiresAt        DateTime?             @map("expires_at") // Batas waktu penandatanganan dokumen
+  deletedAt        DateTime?             @map("deleted_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+
+  owner            User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  group            Group?                @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  currentVersion   DocumentVersion?      @relation("CurrentVersion", fields: [currentVersionId, id], references: [id, documentId])
+  versions         DocumentVersion[]
+  signerRequests   GroupDocumentSigner[]
+  signingJobs      SigningJob[]
+
+  @@unique([currentVersionId, id], name: "document_current_version_unique")
+  @@index([userId])
+  @@index([groupId])
+  @@index([status])
+  @@index([userId, status])
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@index([expiresAt])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id                 String              @id @default(uuid()) @db.Uuid
+  documentId         String              @map("document_id") @db.Uuid
+  versionNumber      Int                 @default(1) @map("version_number") // Urutan versi deterministik (v1, v2, v3)
+  userId             String?             @map("user_id") @db.Uuid
+  url                String              // Backwards-compatible identifier
+  storageKey         String?             @map("storage_key")                        // Kunci private storage Backblaze B2
+  hash               String?
+  hashAlgorithm      String              @default("SHA-256") @map("hash_algorithm") // Standar UU ITE
+  fileSize           Int?                @map("file_size")                          // Ukuran bytes
+  pageCount          Int?                @map("page_count")                         // Jumlah halaman PDF
+  signedFileHash     String?             @unique @map("signed_file_hash")
+  digitalSignature   String?             @map("digital_signature")
+  certificateIssuer  String?             @map("certificate_issuer")                 // Penerbit sertifikat X.509
+  certificateSerial  String?             @map("certificate_serial")                 // Serial number sertifikat p12
+  auditTrailUrl      String?             @map("audit_trail_url")
+  description        String?
+  createdAt          DateTime            @default(now()) @map("created_at")
+
+  document           Document            @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  uploader           User?               @relation("UploadedBy", fields: [userId], references: [id])
+  documentAsCurrent  Document?           @relation("CurrentVersion")
+  signaturesPersonal SignaturePersonal[]
+  signaturesGroup    SignatureGroup[]
+  packages           PackageDocument[]
+
+  @@unique([id, documentId], name: "version_document_id_unique")
+  @@unique([documentId, versionNumber], name: "document_version_number_unique")
+  @@unique([documentId, hash], name: "document_version_hash_unique")
+  @@index([documentId])
+  @@index([hash])
+  @@map("document_versions")
+}
+
+// ==========================================
+// 3. TANDA TANGAN (SIGNATURES & CONSENT)
+// ==========================================
+
+model SignaturePersonal {
+  id                String          @id @default(uuid()) @db.Uuid
+  documentVersionId String          @map("document_version_id") @db.Uuid
+  signerId          String          @map("signer_id") @db.Uuid
+  method            SigningMethod
+  category          String          @default("signing") @map("category") // "signing" | "annotation"
+  metadata          Json?           @map("metadata")
+  signatureImageUrl String          @map("signature_image_url")
+  storageKey        String?         @map("storage_key")                  // 🔹 Saran Gemini: Kunci file private tanda tangan
+  qrCodeDataUrl     String?         @map("qr_code_data_url")
+  displayQrCode     Boolean         @default(true) @map("display_qr_code")
+  positionX         Float           @map("position_x")
+  positionY         Float           @map("position_y")
+  width             Float           @default(0) @map("width")
+  height            Float           @default(0) @map("height")
+  pageNumber        Int             @map("page_number")
+  signedAt          DateTime?       @map("signed_at") // Diisi saat tanda tangan dieksekusi (bukan saat draft dibuat)
+
+  // --- KEPATUHAN PP 71/2019 (EXPLICIT CONSENT & AUDIT) ---
+  consentText       String?         @map("consent_text")      // Bukti klausul persetujuan aktif
+  consentTimestamp  DateTime?       @map("consent_timestamp") // Waktu persetujuan dicentang
+  signerPublicKey   String?         @map("signer_public_key") // Kunci publik penandatangan
+  ipAddress         String?         @map("ip_address")
+  userAgent         String?         @map("user_agent")
+
+  signingBatchId    String?         @map("signing_batch_id") @db.Uuid
+  status            SignatureStatus @default(DRAFT)
+  accessCode        String?         @map("access_code")
+  lockedUntil       DateTime?       @map("locked_until")
+  retryCount        Int             @default(0) @map("retry_count")
+  deletedAt         DateTime?       @map("deleted_at")
+
+  documentVersion   DocumentVersion @relation(fields: [documentVersionId], references: [id], onDelete: Cascade)
+  signer            User            @relation(fields: [signerId], references: [id], onDelete: Restrict)
+
+  @@index([signerId])
+  @@index([documentVersionId])
+  @@index([signerId, status])
+  @@map("signatures_personal")
+}
+
+model SignatureGroup {
+  id                String               @id @default(uuid()) @db.Uuid
+  documentVersionId String               @map("document_version_id") @db.Uuid
+  signerId          String               @map("signer_id") @db.Uuid
+  method            SigningMethod
+  category          String               @default("signing") @map("category")
+  metadata          Json?                @map("metadata")
+  signatureImageUrl String               @map("signature_image_url")
+  storageKey        String?              @map("storage_key")                  // 🔹 Saran Gemini: Kunci file private tanda tangan
+  qrCodeDataUrl     String?              @map("qr_code_data_url")
+  displayQrCode     Boolean              @default(true) @map("display_qr_code")
+  positionX         Float                @map("position_x")
+  positionY         Float                @map("position_y")
+  width             Float                @default(0) @map("width")
+  height            Float                @default(0) @map("height")
+  pageNumber        Int                  @map("page_number")
+  signedAt          DateTime?            @map("signed_at") // Diisi saat tanda tangan dieksekusi (bukan saat draft dibuat)
+
+  // --- KEPATUHAN PP 71/2019 (EXPLICIT CONSENT & AUDIT) ---
+  consentText       String?              @map("consent_text")
+  consentTimestamp  DateTime?            @map("consent_timestamp")
+  signerPublicKey   String?              @map("signer_public_key")
+  ipAddress         String?              @map("ip_address")
+  userAgent         String?              @map("user_agent")
+
+  signingBatchId    String?              @map("signing_batch_id") @db.Uuid
+  status            SignatureStatus      @default(DRAFT)
+  accessCode        String?              @map("access_code")
+  lockedUntil       DateTime?            @map("locked_until")
+  retryCount        Int                  @default(0) @map("retry_count")
+  deletedAt         DateTime?            @map("deleted_at")
+
+  requestData       GroupDocumentSigner?
+  documentVersion   DocumentVersion      @relation(fields: [documentVersionId], references: [id], onDelete: Cascade)
+  signer            User                 @relation("UserSignaturesGroup", fields: [signerId], references: [id], onDelete: Restrict)
+
+  @@index([signerId])
+  @@index([documentVersionId])
+  @@index([signerId, status])
+  @@map("signatures_group")
+}
+
+// ==========================================
+// 4. PAKET DOKUMEN (BULK / ENVELOPE)
+// ==========================================
+
+model SigningPackage {
+  id          String            @id @default(uuid()) @db.Uuid
+  userId      String            @map("user_id") @db.Uuid
+  title       String?
+  label       String            @default("General")
+  status      String            @default("draft")
+  expiresAt   DateTime?         @map("expires_at") // Tenggat waktu paket
+  deletedAt   DateTime?         @map("deleted_at")
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+
+  user        User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  documents   PackageDocument[]
+  signingJobs SigningJob[]
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@index([expiresAt])
+  @@map("signing_packages")
+}
+
+model PackageDocument {
+  id           String             @id @default(uuid()) @db.Uuid
+  packageId    String             @map("package_id") @db.Uuid
+  docVersionId String             @map("doc_version_id") @db.Uuid
+  order        Int
+
+  package      SigningPackage     @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  docVersion   DocumentVersion    @relation(fields: [docVersionId], references: [id], onDelete: Cascade)
+  signatures   PackageSignature[]
+
+  @@unique([packageId, docVersionId], name: "package_document_version_unique")
+  @@index([packageId])
+  @@index([docVersionId])
+  @@map("package_documents")
+}
+
+model PackageSignature {
+  id                String          @id @default(uuid()) @db.Uuid
+  packageDocumentId String          @map("package_document_id") @db.Uuid
+  signerId          String          @map("signer_id") @db.Uuid
+  method            SigningMethod   @default(canvas)
+  category          String          @default("signing") @map("category")
+  metadata          Json?           @map("metadata")
+  signatureImageUrl String          @map("signature_image_url")
+  storageKey        String?         @map("storage_key")             // 🔹 Saran Gemini
+  pageNumber        Int             @map("page_number")
+  positionX         Float
+  positionY         Float
+  width             Float
+  height            Float
+  signedAt          DateTime?       @map("signed_at") // Diisi saat tanda tangan dieksekusi (bukan saat draft dibuat)
+  createdAt         DateTime        @default(now()) @map("created_at")
+
+  // --- KEPATUHAN PP 71/2019 (EXPLICIT CONSENT & AUDIT) ---
+  consentText       String?         @map("consent_text")
+  consentTimestamp  DateTime?       @map("consent_timestamp")
+  signerPublicKey   String?         @map("signer_public_key")
+  ipAddress         String?         @map("ip_address")
+  userAgent         String?         @map("user_agent")
+
+  status            SignatureStatus @default(DRAFT)
+  accessCode        String?         @map("access_code")
+  lockedUntil       DateTime?       @map("locked_until")
+  retryCount        Int             @default(0) @map("retry_count")
+
+  packageDocument   PackageDocument @relation(fields: [packageDocumentId], references: [id], onDelete: Cascade)
+  signer            User            @relation(fields: [signerId], references: [id], onDelete: Restrict)
+
+  @@index([signerId])
+  @@index([packageDocumentId])
+  @@map("package_signatures")
+}
+
+// ==========================================
+// 5. MANAJEMEN GRUP & ANGGOTA (GROUPS)
+// ==========================================
+
+model Group {
+  id          Int               @id @default(autoincrement())
+  name        String
+  adminId     String            @map("admin_id") @db.Uuid
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+
+  admin       User              @relation("AdminToGroup", fields: [adminId], references: [id])
+  documents   Document[]
+  invitations GroupInvitation[]
+  members     GroupMember[]
+  signingJobs SigningJob[]
+
+  @@index([adminId])
+  @@map("groups")
+}
+
+model GroupMember {
+  id        Int             @id @default(autoincrement())
+  groupId   Int             @map("group_id")
+  userId    String          @map("user_id") @db.Uuid
+  role      GroupMemberRole @default(viewer)
+  createdAt DateTime        @default(now()) @map("created_at")
+  updatedAt DateTime        @updatedAt @map("updated_at")
+
+  group     Group           @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, userId], name: "unique_member_per_group")
+  @@index([groupId])
+  @@index([userId])
+  @@map("group_members")
+}
+
+model GroupInvitation {
+  id         Int              @id @default(autoincrement())
+  groupId    Int              @map("group_id")
+  inviterId  String           @map("inviter_id") @db.Uuid
+  email      String?
+  token      String           @unique
+  role       GroupMemberRole
+  status     InvitationStatus @default(active)
+  usageLimit Int?             @map("usage_limit")
+  usageCount Int              @default(0) @map("usage_count") // Pelacakan jumlah penggunaan link undangan
+  expiresAt  DateTime         @map("expires_at")
+  createdAt  DateTime         @default(now()) @map("created_at")
+  updatedAt  DateTime         @updatedAt @map("updated_at")
+
+  group      Group            @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  inviter    User             @relation("SentByInviter", fields: [inviterId], references: [id], onDelete: Cascade)
+
+  @@index([groupId])
+  @@index([inviterId])
+  @@map("group_invitations")
+}
+
+model GroupDocumentSigner {
+  id               String          @id @default(uuid()) @db.Uuid
+  documentId       String          @map("document_id") @db.Uuid
+  userId           String          @map("user_id") @db.Uuid
+  signatureGroupId String?         @unique @map("signature_group_id") @db.Uuid
+  status           SignatureStatus @default(PENDING)
+  order            Int             @default(1)
+  rejectionReason  String?         @map("rejection_reason")
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+
+  document         Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signatureGroup   SignatureGroup? @relation(fields: [signatureGroupId], references: [id], onDelete: SetNull)
+
+  @@unique([documentId, userId], name: "unique_signer_per_document")
+  @@index([userId])
+  @@index([documentId])
+  @@index([status])
+  @@index([userId, status])
+  @@map("group_document_signers")
+}
+
+// ==========================================
+// 6. AUDIT LOG & MONITORING TRAFFIC
+// ==========================================
+
+model AuditLog {
+  id           String           @id @default(uuid()) @db.Uuid
+  action       AuditAction
+  description  String?
+  actorId      String           @map("actor_id") @db.Uuid
+  targetId     String?          @map("target_id")
+  targetType   AuditTargetType? @map("target_type") // Jenis entitas yang diaudit
+  previousData Json?            @map("previous_data") // State data sebelum perubahan
+  newData      Json?            @map("new_data")      // State data setelah perubahan
+  ipAddress    String?          @map("ip_address")
+  userAgent    String?          @map("user_agent")
+  createdAt    DateTime         @default(now()) @map("created_at")
+
+  actor        User             @relation("ActorAudit", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt])
+  @@index([actorId])
+  @@index([targetType, targetId])
+  @@map("audit_logs")
+}
+
+model ApiRequestLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  method     String
+  endpoint   String
+  statusCode Int
+  duration   Int
+  ipAddress  String?  @map("ip_address")
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([userId])
+  @@map("api_request_logs")
+}
+
+// ==========================================
+// 7. BACKGROUND WORKER & ASET TANDA TANGAN
+// ==========================================
+
+model SigningJob {
+  id                 String           @id @default(uuid()) @db.Uuid
+  type               SigningJobType
+  status             SigningJobStatus @default(queued)
+  userId             String           @map("user_id") @db.Uuid
+  documentId         String?          @map("document_id") @db.Uuid
+  groupId            Int?             @map("group_id")
+  packageId          String?          @map("package_id") @db.Uuid
+
+  idempotencyKey     String?          @map("idempotency_key")
+  payloadFingerprint String?          @map("payload_fingerprint")
+  payloadJson        Json             @map("payload_json")
+  resultJson         Json?            @map("result_json")
+  errorMessage       String?          @map("error_message")
+  errorCode          String?          @map("error_code")
+
+  progress           Int              @default(0)
+  attemptCount       Int              @default(0) @map("attempt_count")
+  maxAttempts        Int              @default(3) @map("max_attempts")
+
+  lockedAt           DateTime?        @map("locked_at")
+  lockedBy           String?          @map("locked_by")
+  leaseUntil         DateTime?        @map("lease_until")    // Batas waktu lock worker (mencegah zombie job jika crash)
+  nextRetryAt        DateTime?        @map("next_retry_at")  // Jadwal percobaan retry berikutnya (exponential backoff)
+  startedAt          DateTime?        @map("started_at")
+  completedAt        DateTime?        @map("completed_at")
+  failedAt           DateTime?        @map("failed_at")
+  cancelledAt        DateTime?        @map("cancelled_at")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document           Document?        @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  group              Group?           @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  package            SigningPackage?  @relation(fields: [packageId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([status, lockedAt])
+  @@index([status, leaseUntil])
+  @@index([type, status])
+  @@index([documentId])
+  @@index([groupId])
+  @@index([packageId])
+  @@map("signing_jobs")
+}
+
+model SignatureAsset {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  type       String   // 'signature' | 'initial' | 'stamp' | 'text' | 'date'
+  imageUrl   String   @map("image_url")
+  storageKey String   @map("storage_key")
+  label      String?
+  isDefault  Boolean  @default(false) @map("is_default")
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([userId, isDefault])
+  @@map("signature_assets")
+}
+
+// ==========================================
+// 8. ENUMERASI SISTEM (ENUMS)
+// ==========================================
+
+enum DocumentStatus {
+  draft
+  pending
+  finalizing
+  completed
+  archived
+  rejected
+  expired
+
+  @@map("document_status")
+}
+
+enum SigningMethod {
+  canvas
+  typed
+  upload
+  qrcode
+  initial
+  stamp
+  text
+  date
+
+  @@map("signing_method")
+}
+
+enum GroupMemberRole {
+  admin_group
+  member
+  signer
+  viewer
+
+  @@map("group_member_role")
+}
+
+enum InvitationStatus {
+  active
+  used
+  expired
+}
+
+enum SignatureStatus {
+  DRAFT
+  PENDING
+  SIGNED
+  REJECTED
+}
+
+enum SigningJobType {
+  personal
+  group_finalize
+  package
+
+  @@map("signing_job_type")
+}
+
+enum SigningJobStatus {
+  queued
+  processing
+  completed
+  failed
+  cancelled
+
+  @@map("signing_job_status")
+}
+
+enum AuditAction {
+  CREATE_USER
+  UPDATE_USER
+  DELETE_USER
+  DELETE_DOCUMENT
+  DELETE_VERSION
+  FORCE_DELETE_DOCUMENT
+  DELETE_PACKAGE
+  LOGIN
+  LOGOUT
+  LOGIN_GOOGLE
+  VERIFY_EMAIL
+  RESET_PASSWORD
+  UPDATE_GROUP
+  SIGN_DOCUMENT_PERSONAL
+  SIGN_DOCUMENT_GROUP
+  SIGN_PACKAGE
+  CREATE_USER_REPORT
+  RESOLVE_USER_REPORT
+  ROLLBACK_DOCUMENT_VERSION
+  HARD_DELETE_DOCUMENT
+  HARD_DELETE_PACKAGE
+
+  @@map("audit_action")
+}
+
+enum AuditTargetType {
+  USER
+  DOCUMENT
+  DOCUMENT_VERSION
+  SIGNATURE
+  PACKAGE
+  GROUP
+
+  @@map("audit_target_type")
+}

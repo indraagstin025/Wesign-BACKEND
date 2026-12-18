@@ -174,16 +174,6 @@ export class PrismaDocumentRepository extends DocumentRepository {
             type: true,
             createdAt: true,
             userId: true,
-            signerRequests: {
-              where: { userId: userId },
-              select: { status: true },
-            },
-            group: {
-              select: {
-                id: true,
-                name: true,
-              }
-            },
           },
           orderBy: { createdAt: "desc" },
         }),
@@ -233,26 +223,6 @@ export class PrismaDocumentRepository extends DocumentRepository {
       return await this.prisma.document.findUnique({
         where: { id: documentId },
         include: {
-          group: {
-            select: {
-              id: true,
-              name: true,
-              members: {
-                where: { userId: userId },
-                select: { role: true },
-              },
-            },
-          },
-          // [H-6] Pakai `select` ketat — DocumentAccessGuard hanya butuh
-          // `userId`, `status`, dan optional `user` (untuk error msg). Sebelumnya
-          // include user penuh (semua field).
-          signerRequests: {
-            select: {
-              userId: true,
-              status: true,
-              user: { select: { id: true, name: true } },
-            },
-          },
           // [QP-4] Hanya fetch versi ID + signature match untuk auth check.
           versions: {
             select: {
@@ -298,86 +268,6 @@ export class PrismaDocumentRepository extends DocumentRepository {
     }
   }
 
-  /**
-   * @description Membuat Dokumen Grup + Versi + Daftar Penanda Tangan (Transaction).
-   * Ini adalah inti inisialisasi Group Signing. Status otomatis jadi PENDING jika ada signer.
-   *
-   * [FIX SECURITY-L10] Cek duplikasi hash & judul dilakukan DI DALAM transaksi
-   * (race-safe). Pre-check di service layer (`groupDocumentService.createGroupDocument`)
-   * tetap dipertahankan sebagai fast-path/UX, namun pengecekan transactional di
-   * sini memutus race window antara cek dengan create — sama dengan pattern
-   * `createWithFirstVersion` (FIX #43).
-   */
-  async createGroupDocument(userId, groupId, title, url, hash, signerUserIds, options = {}) {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        const groupScopeWhere = scopeToWhere(DocumentScope.group(groupId));
-        const dupHash = await tx.documentVersion.findFirst({
-          where: {
-            hash,
-            document: groupScopeWhere,
-          },
-        });
-        if (dupHash) {
-          throw DocumentError.AlreadyExists();
-        }
-
-        const dupTitle = await tx.document.findFirst({
-          where: { ...groupScopeWhere, title },
-        });
-        if (dupTitle) {
-          throw DocumentError.DuplicateTitle(title);
-        }
-
-        const initialStatus = signerUserIds && signerUserIds.length > 0 ? "pending" : "draft";
-
-        const document = await tx.document.create({
-          data: {
-            userId,
-            groupId,
-            title,
-            status: initialStatus,
-          },
-        });
-
-        const version = await tx.documentVersion.create({
-          data: {
-            documentId: document.id,
-            versionNumber: 1,
-            userId,
-            url,
-            storageKey: options?.storageKey || null,
-            fileSize: options?.fileSize || null,
-            pageCount: options?.pageCount || null,
-            hash,
-          },
-        });
-
-        await tx.document.update({
-          where: { id: document.id },
-          data: { currentVersionId: version.id },
-        });
-
-        if (signerUserIds && signerUserIds.length > 0) {
-          const signerData = signerUserIds.map((signerId) => ({
-            documentId: document.id,
-            userId: signerId,
-            status: "PENDING",
-          }));
-
-          await tx.groupDocumentSigner.createMany({
-            data: signerData,
-          });
-        }
-
-        return document;
-      });
-    } catch (err) {
-      this._throwDomainDuplicateError(err, { title, hash });
-      throw err;
-    }
-  }
-
   _throwDomainDuplicateError(err, { title } = {}) {
     if (err?.code !== "P2002") return;
 
@@ -418,7 +308,7 @@ export class PrismaDocumentRepository extends DocumentRepository {
    * currentVersionId.
    */
   async update(documentId, dataToUpdate, options = {}) {
-    const ALLOWED_FIELDS = ["title", "type", "status", "signedFileUrl", "groupId"];
+    const ALLOWED_FIELDS = ["title", "type", "status", "signedFileUrl"];
     const { currentVersionId, ...rawOther } = dataToUpdate;
 
     const finalData = {};
@@ -592,59 +482,16 @@ export class PrismaDocumentRepository extends DocumentRepository {
     }
   }
 
-  async findGroupByTitle(groupId, title, { excludeDocumentId = null } = {}) {
-    try {
-      return await this.prisma.document.findFirst({
-        where: {
-          ...scopeToWhere(DocumentScope.group(groupId)),
-          title,
-          ...(excludeDocumentId ? { NOT: { id: excludeDocumentId } } : {}),
-        },
-      });
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mencari dokumen grup berdasarkan judul: ${err.message}`);
-    }
-  }
-
-  async findGroupDocumentById(documentId, groupId, { include = null } = {}) {
-    try {
-      const query = {
-        where: {
-          id: documentId,
-          groupId,
-        },
-      };
-      if (include) query.include = include;
-      return await this.prisma.document.findFirst(query);
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal mencari dokumen grup: ${err.message}`);
-    }
-  }
-
   /**
-   * [BARU] Mencari dokumen hanya berdasarkan ID tanpa cek kepemilikan.
-   * Digunakan oleh Service untuk validasi delete manual.
+   * Mencari dokumen hanya berdasarkan ID tanpa cek kepemilikan.
    */
   async findByIdSimple(documentId) {
     try {
       return await this.prisma.document.findUnique({
         where: { id: documentId },
-        include: {
-          group: true,
-        },
       });
     } catch (err) {
       throw CommonError.DatabaseError(`Gagal mengambil dokumen (simple): ${err.message}`);
-    }
-  }
-
-  async countByGroupId(groupId) {
-    try {
-      return await this.prisma.document.count({
-        where: { groupId: groupId },
-      });
-    } catch (err) {
-      throw CommonError.DatabaseError(`Gagal menghitung dokumen grup: ${err.message}`);
     }
   }
 
@@ -738,19 +585,15 @@ export class PrismaDocumentRepository extends DocumentRepository {
    *   (wajib sertakan `groupId`). 'all' = tidak filter (untuk admin trash).
    * @param {number|null} [options.groupId=null] - Wajib bila scope = 'group'.
    */
-  async findDeleted({ page = 1, limit = 10, userId = null, scope = "all", groupId = null } = {}) {
+  async findDeleted({ page = 1, limit = 10, userId = null, scope = "all" } = {}) {
     const skip = (page - 1) * limit;
     const where = {
       deletedAt: { not: null },
       ...(userId ? { userId } : {}),
       ...(scope === "personal"
         ? {
-            groupId: null,
             type: { not: DOCUMENT_TYPES.PACKAGE_ITEM },
           }
-        : {}),
-      ...(scope === "group" && groupId != null
-        ? { groupId }
         : {}),
     };
 

@@ -59,20 +59,6 @@ class DocumentRepository {
   }
 
   /**
-     * @description Membuat Dokumen Grup + Versi + Daftar Penanda Tangan (Transaction).
-     * Ini adalah inti inisialisasi Group Signing. Status otomatis jadi PENDING jika ada signer.
-     *
-     * [FIX SECURITY-L10] Cek duplikasi hash & judul dilakukan DI DALAM transaksi
-     * (race-safe). Pre-check di service layer (`groupDocumentService.createGroupDocument`)
-     * tetap dipertahankan sebagai fast-path/UX, namun pengecekan transactional di
-     * sini memutus race window antara cek dengan create — sama dengan pattern
-     * `createWithFirstVersion` (FIX #43).
-     */
-  async createGroupDocument(userId, groupId, title, url, hash, signerUserIds) {
-    throw new Error("Metode createGroupDocument belum diimplementasikan.");
-  }
-
-  /**
      * @description [SYSTEM-MUTABLE] Memperbarui data pada tabel Dokumen.
      *
      * ⚠️ [H-9] Method ini menerima field system-internal (`groupId`,
@@ -143,24 +129,11 @@ class DocumentRepository {
     throw new Error("Metode findPersonalByTitle belum diimplementasikan.");
   }
 
-  async findGroupByTitle(groupId, title, { excludeDocumentId = null } = {}) {
-    throw new Error("Metode findGroupByTitle belum diimplementasikan.");
-  }
-
-  async findGroupDocumentById(documentId, groupId, { include = null } = {}) {
-    throw new Error("Metode findGroupDocumentById belum diimplementasikan.");
-  }
-
   /**
-     * [BARU] Mencari dokumen hanya berdasarkan ID tanpa cek kepemilikan.
-     * Digunakan oleh Service untuk validasi delete manual.
+     * Mencari dokumen hanya berdasarkan ID tanpa cek kepemilikan.
      */
   async findByIdSimple(documentId) {
     throw new Error("Metode findByIdSimple belum diimplementasikan.");
-  }
-
-  async countByGroupId(groupId) {
-    throw new Error("Metode countByGroupId belum diimplementasikan.");
   }
 
   /**
@@ -218,7 +191,7 @@ class DocumentRepository {
      *   (wajib sertakan `groupId`). 'all' = tidak filter (untuk admin trash).
      * @param {number|null} [options.groupId=null] - Wajib bila scope = 'group'.
      */
-  async findDeleted({ page = 1, limit = 10, userId = null, scope = "all", groupId = null } = {}) {
+  async findDeleted({ page = 1, limit = 10, userId = null, scope = "all" } = {}) {
     throw new Error("Metode findDeleted belum diimplementasikan.");
   }
 

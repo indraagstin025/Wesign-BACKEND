@@ -29,7 +29,7 @@ export class PrismaDashboardRepository extends DashboardRepository {
     try {
       const result = await this.prisma.document.groupBy({
         by: ["status"],
-        where: { userId: userId, groupId: null },
+        where: { userId: userId },
         _count: { status: true },
       });
 
@@ -88,7 +88,6 @@ export class PrismaDashboardRepository extends DashboardRepository {
       return await this.prisma.document.findMany({
         where: {
           userId: userId,
-          groupId: null,
           status: { in: ["draft", "pending"] },
         },
         take: limit,
@@ -113,7 +112,7 @@ export class PrismaDashboardRepository extends DashboardRepository {
   async findRecentUpdatedDocuments(userId, limit = 5) {
     try {
       return await this.prisma.document.findMany({
-        where: { userId: userId, groupId: null },
+        where: { userId: userId },
         take: limit,
         orderBy: { updatedAt: "desc" },
         select: { id: true, title: true, status: true, updatedAt: true },

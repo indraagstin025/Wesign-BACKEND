@@ -188,22 +188,6 @@ describe("PrismaPackageRepository Unit Tests", () => {
       expect(mockPrisma.documentVersion.create).not.toHaveBeenCalled();
     });
 
-    it("Batch 2C: menolak jika dokumen adalah dokumen grup", async () => {
-      mockPrisma.document.findUnique.mockResolvedValue({
-        userId: mockUserId,
-        groupId: 42,
-        status: "draft",
-        currentVersionId: "v-old",
-        deletedAt: null,
-        expiresAt: null,
-      });
-
-      await expect(repository.finalizePackageItemDb(finalizePayload)).rejects.toThrow(
-        "Dokumen grup tidak dapat difinalisasi melalui alur paket"
-      );
-      expect(mockPrisma.documentVersion.create).not.toHaveBeenCalled();
-    });
-
     it("Batch 2C: menolak jika dokumen sudah kedaluwarsa", async () => {
       mockPrisma.document.findUnique.mockResolvedValue({
         userId: mockUserId,
