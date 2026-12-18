@@ -12,8 +12,8 @@ import logger from '../utils/logger.js';
 // ✅ Import Bucket Name dari config terpusat
 import { supabaseBucket } from '../config/supabaseAdmin.js';
 
-// Ambil URL Redis (selaras dengan cache.js: prioritaskan Upstash lalu REDIS_URL)
-const REDIS_URL = process.env.REDIS_URL_UPSTASH || process.env.REDIS_URL;
+// Ambil URL Redis (selaras dengan cache.js: prioritaskan REDIS_URL standar lalu fallback REDIS_URL_UPSTASH)
+const REDIS_URL = process.env.REDIS_URL || process.env.REDIS_URL_UPSTASH;
 const SOCKET_REDIS_ENABLED = process.env.SOCKET_REDIS_ENABLED === 'true';
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_BUCKET = supabaseBucket || process.env.SUPABASE_BUCKET || process.env.SUPABASE_BUCKET_NAME;

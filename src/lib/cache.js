@@ -69,11 +69,11 @@ export async function initCache() {
   if (client) return client;
   if (initPromise) return initPromise;
 
-  const url = process.env.REDIS_URL_UPSTASH || process.env.REDIS_URL;
-  const source = process.env.REDIS_URL_UPSTASH ? "REDIS_URL_UPSTASH" : "REDIS_URL";
+  const url = process.env.REDIS_URL || process.env.REDIS_URL_UPSTASH;
+  const source = process.env.REDIS_URL ? "REDIS_URL" : "REDIS_URL_UPSTASH";
 
   if (!url) {
-    logger.warn("[cache] REDIS_URL_UPSTASH/REDIS_URL not set, cache disabled (fallback in-memory mode)");
+    logger.warn("[cache] REDIS_URL/REDIS_URL_UPSTASH not set, cache disabled (fallback in-memory mode)");
     return null;
   }
 
