@@ -63,6 +63,8 @@ export const DOCUMENT_STATUS = {
   COMPLETED: "completed",
   DRAFT: "draft",
   ARCHIVED: "archived",
+  REJECTED: "rejected",
+  EXPIRED: "expired",
 };
 
 export const SIGNATURE_STATUS = Object.freeze({

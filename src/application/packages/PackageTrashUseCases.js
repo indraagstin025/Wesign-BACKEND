@@ -54,6 +54,17 @@ export class PackageTrashUseCases {
     return true;
   }
 
+  _assertNoFinalizingDocument(pkg) {
+    const hasFinalizing = (pkg?.documents || []).some(
+      (packageDoc) => packageDoc?.docVersion?.document?.status === "finalizing"
+    );
+    if (hasFinalizing) {
+      throw CommonError.Conflict(
+        "Paket tidak dapat dihapus karena salah satu dokumen sedang diproses (finalizing)."
+      );
+    }
+  }
+
   /**
    * Menghapus paket secara soft-delete.
    * Hanya pemilik yang boleh menghapus.
@@ -64,6 +75,8 @@ export class PackageTrashUseCases {
     if (String(pkg.userId) !== String(userId)) {
       throw CommonError.Forbidden("Hanya pemilik paket yang dapat menghapus paket ini.");
     }
+
+    this._assertNoFinalizingDocument(pkg);
 
     for (const packageDoc of (pkg.documents || [])) {
       const doc = packageDoc.docVersion?.document;
@@ -125,6 +138,8 @@ export class PackageTrashUseCases {
     if (!pkg) {
       throw CommonError.NotFound("Paket tidak ditemukan di trash.");
     }
+
+    this._assertNoFinalizingDocument(pkg);
 
     // Kumpulkan dokumen yang sah untuk ikut di-hard-delete (milik user & PackageItem)
     const deletableDocs = (pkg.documents || []).filter((pd) => {

@@ -180,6 +180,21 @@ describe("PackageTrashUseCases Unit Tests", () => {
       expect(documentRepository.deleteById).toHaveBeenCalledTimes(1);
       expect(documentRepository.deleteById).toHaveBeenCalledWith("doc-own-pkg");
     });
+
+    it("Conflict: menolak deletePackage jika ada dokumen child yang berstatus finalizing", async () => {
+      const mockPkg = {
+        id: mockPackageId,
+        userId: mockUserId,
+        documents: [
+          { docVersion: { document: { id: "doc-fin", userId: mockUserId, type: "PackageItem", status: "finalizing" } } },
+        ],
+      };
+      getPackageDetails.mockResolvedValue(mockPkg);
+
+      await expect(useCases.deletePackage(mockPackageId, mockUserId)).rejects.toThrow(/finalizing/i);
+      expect(packageRepository.deletePackage).not.toHaveBeenCalled();
+      expect(documentRepository.deleteById).not.toHaveBeenCalled();
+    });
   });
 
   describe("getMyDeletedPackages", () => {

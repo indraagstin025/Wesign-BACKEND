@@ -243,7 +243,7 @@ export const createGroupController = (groupService) => {
 
       const invitation = await groupService.createInvitation(groupId, inviterId, role);
       const frontendUrl = (process.env.SITE_URL || "http://localhost:5173").replace(/\/$/, "");
-      const invitationLink = `${frontendUrl}/join?token=${invitation.token}`;
+      const invitationLink = `${frontendUrl}/groups/join?token=${invitation.token}`;
 
       return sendSuccess(res, "Link undangan berhasil dibuat.", {
         ...invitation,

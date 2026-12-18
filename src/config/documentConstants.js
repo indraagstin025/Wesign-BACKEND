@@ -9,6 +9,8 @@ export const DocumentStatus = Object.freeze({
   COMPLETED: "completed",
   DRAFT: "draft",
   ARCHIVED: "archived",
+  REJECTED: "rejected",
+  EXPIRED: "expired",
 });
 
 export const AuditAction = Object.freeze({

@@ -35,8 +35,8 @@ export const createAuthController = (authService, auditService = null) => {
      * Endpoint untuk registrasi user baru.
      */
     register: asyncHandler(async (req, res) => {
-      const { email, password, name, phoneNumber, address } = req.body;
-      const additionalData = { name, phoneNumber, address };
+      const { email, password, name, phoneNumber, address, isCompany } = req.body;
+      const additionalData = { name, phoneNumber, address, isCompany: Boolean(isCompany) };
 
       const newUser = await authService.registerUser(email, password, additionalData);
 

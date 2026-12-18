@@ -23,6 +23,11 @@ const PUBLIC_CSRF_PATHS = Object.freeze([
   "/api/auth/resend-verification",
   "/api/auth/refresh-token",
   "/api/auth/verify-email",
+  "/api/signatures/verify-file",
+]);
+
+const PUBLIC_CSRF_PATTERNS = Object.freeze([
+  /^\/api\/signatures\/verify\/[^/]+\/unlock$/,
 ]);
 
 const memoryStore = new Map();
@@ -47,7 +52,8 @@ const MIN_REFRESH_INTERVAL_MS = 60 * 1000;
 
 const shouldSkipCsrfValidation = (req) =>
   SAFE_METHODS.has(req.method) ||
-  PUBLIC_CSRF_PATHS.includes(req.path);
+  PUBLIC_CSRF_PATHS.includes(req.path) ||
+  PUBLIC_CSRF_PATTERNS.some((pattern) => pattern.test(req.path));
 
 const getMemoryCsrfTokenData = (csrfToken) => {
   const cached = memoryStore.get(csrfToken);

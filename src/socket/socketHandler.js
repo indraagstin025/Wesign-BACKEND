@@ -270,6 +270,40 @@ export const initSocket = (io) => {
 
         // A. EVENT JOIN ROOM
         socket.on("join_room", async (documentId) => {
+            if (!documentId || typeof documentId !== "string") return;
+
+            try {
+                const doc = await getPrisma().document.findFirst({
+                    where: { id: documentId, deletedAt: null },
+                    select: { id: true, userId: true, groupId: true },
+                });
+                if (!doc) return;
+
+                const isOwner = String(doc.userId) === String(socket.user.id);
+                let hasAccess = isOwner;
+                if (!hasAccess && doc.groupId) {
+                    const member = await getPrisma().groupMember.findFirst({
+                        where: { groupId: doc.groupId, userId: socket.user.id },
+                        select: { id: true },
+                    });
+                    hasAccess = Boolean(member);
+                }
+                if (!hasAccess) {
+                    const signer = await getPrisma().groupDocumentSigner.findFirst({
+                        where: { documentId: doc.id, userId: socket.user.id },
+                        select: { id: true },
+                    });
+                    hasAccess = Boolean(signer);
+                }
+                if (!hasAccess) {
+                    logger.warn(`[Socket] Akses join_room ditolak untuk user=${socket.user.id} doc=${documentId}`);
+                    return;
+                }
+            } catch (error) {
+                logger.error(`[Socket] Error verifying join_room access: ${error.message}`);
+                return;
+            }
+
             socket.join(documentId);
 
             // 1. Beri tahu user LAIN (Kirim Full URL)
@@ -426,6 +460,7 @@ export const initSocket = (io) => {
             const gId = parseInt(data.groupId);
             const payload = {
                 action: 'finalized',
+                documentId: data.documentId || null,
                 title: data.title || '',
                 userId: socket.user.id,
                 userName: socket.user.name,
