@@ -64,7 +64,7 @@ export const corsOptions = {
     "Accept",
     "Cache-Control",
   ],
-  exposedHeaders: ["X-Total-Count", "X-Page-Count"],
+  exposedHeaders: ["X-Total-Count", "X-Page-Count", "Content-Disposition"],
   optionsSuccessStatus: 200,
   maxAge: 86400,
 };
