@@ -1,11 +1,24 @@
-import { PDFDocument, PDFName, PDFNumber } from "pdf-lib";
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFString,
+} from "pdf-lib";
 import logger from "../../utils/logger.js";
 import { assertSafeOutboundUrl, safeFetchBuffer } from "../../utils/urlValidator.js";
 import DocumentError from "../../errors/DocumentError.js";
 import CommonError from "../../errors/CommonError.js";
 import { plainAddPlaceholder } from "@signpdf/placeholder-plain";
+import {
+  DEFAULT_BYTE_RANGE_PLACEHOLDER,
+  SUBFILTER_ADOBE_PKCS7_DETACHED,
+} from "@signpdf/utils";
 
-const MAX_SIGNATURE_IMAGE_BYTES = 512 * 1024; 
+const MAX_SIGNATURE_IMAGE_BYTES = 512 * 1024;
+const DEFAULT_CRYPTO_SIGNATURE_HEX_LENGTH = 32768;
 
 const isPngBytes = (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
 const isJpegBytes = (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
@@ -30,14 +43,108 @@ export class PdfManipulationService {
     });
   }
 
+  /**
+   * Menyematkan cryptographic signature placeholder (/Type /Sig + Widget + AcroForm)
+   * langsung ke object graph pdf-lib sebelum serialize.
+   *
+   * Mengatasi keterbatasan `@signpdf/placeholder-plain` yang sering gagal
+   * ("Failed to locate object /Type /Catalog ...") pada PDF modern (Word, Canva,
+   * Google Docs, Chrome Print-to-PDF, PDF 1.5+ dengan XRef stream / object number tinggi).
+   */
+  addCryptographicPlaceholderToDoc(
+    pdfDoc,
+    {
+      reason = "Digitally Signed by WeSign",
+      contactInfo = "no-reply@wesign.my.id",
+      name = "WeSign System",
+      location = "Indonesia",
+      signatureHexLength = DEFAULT_CRYPTO_SIGNATURE_HEX_LENGTH,
+    } = {},
+  ) {
+    const pages = pdfDoc.getPages();
+    if (!pages.length) {
+      throw CommonError.InternalServerError("PDF tidak memiliki halaman untuk ditandatangani.");
+    }
+
+    const firstPage = pages[0];
+    const byteRange = PDFArray.withContext(pdfDoc.context);
+    byteRange.push(PDFNumber.of(0));
+    byteRange.push(PDFName.of(DEFAULT_BYTE_RANGE_PLACEHOLDER));
+    byteRange.push(PDFName.of(DEFAULT_BYTE_RANGE_PLACEHOLDER));
+    byteRange.push(PDFName.of(DEFAULT_BYTE_RANGE_PLACEHOLDER));
+
+    // Penting: ByteRange WAJIB mendahului Contents agar @signpdf/signpdf dapat
+    // menemukan `/Contents <...>` tepat setelah `/ByteRange [...]`.
+    const signatureDict = pdfDoc.context.obj({
+      Type: PDFName.of("Sig"),
+      Filter: PDFName.of("Adobe.PPKLite"),
+      SubFilter: PDFName.of(SUBFILTER_ADOBE_PKCS7_DETACHED),
+      ByteRange: byteRange,
+      Contents: PDFHexString.of("0".repeat(signatureHexLength)),
+      Reason: PDFString.of(reason),
+      M: PDFString.fromDate(new Date()),
+      ContactInfo: PDFString.of(contactInfo),
+      Name: PDFString.of(name),
+      Location: PDFString.of(location),
+    });
+    const signatureDictRef = pdfDoc.context.register(signatureDict);
+
+    const widgetDict = pdfDoc.context.obj({
+      Type: PDFName.of("Annot"),
+      Subtype: PDFName.of("Widget"),
+      FT: PDFName.of("Sig"),
+      Rect: [0, 0, 0, 0],
+      V: signatureDictRef,
+      T: PDFString.of(`WeSignSignature_${Date.now()}`),
+      F: PDFNumber.of(132), // Print (4) + Locked (128)
+      P: firstPage.ref,
+    });
+    const widgetDictRef = pdfDoc.context.register(widgetDict);
+
+    // Tambahkan widget ke Annots halaman pertama
+    const existingAnnots = firstPage.node.lookupMaybe(PDFName.of("Annots"), PDFArray);
+    if (existingAnnots) {
+      existingAnnots.push(widgetDictRef);
+    } else {
+      firstPage.node.set(PDFName.of("Annots"), pdfDoc.context.obj([widgetDictRef]));
+    }
+
+    // Daftarkan ke AcroForm (pertahankan fields eksisting bila dokumen sudah punya form)
+    let acroForm = pdfDoc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict);
+    if (!acroForm) {
+      acroForm = pdfDoc.context.obj({
+        SigFlags: PDFNumber.of(3), // SignaturesExist (1) | AppendOnly (2)
+        Fields: [widgetDictRef],
+      });
+      pdfDoc.catalog.set(PDFName.of("AcroForm"), pdfDoc.context.register(acroForm));
+    } else {
+      acroForm.set(PDFName.of("SigFlags"), PDFNumber.of(3));
+      const existingFields = acroForm.lookupMaybe(PDFName.of("Fields"), PDFArray);
+      if (existingFields) {
+        existingFields.push(widgetDictRef);
+      } else {
+        acroForm.set(PDFName.of("Fields"), pdfDoc.context.obj([widgetDictRef]));
+      }
+    }
+  }
+
+  /**
+   * Menyematkan placeholder kriptografis lalu serialize PDF sebagai Buffer siap sign.
+   */
+  async savePdfWithCryptographicPlaceholder(pdfDoc, options = {}) {
+    this.addCryptographicPlaceholderToDoc(pdfDoc, options);
+    const bytes = await this.savePdfVisualBytes(pdfDoc);
+    return Buffer.from(bytes);
+  }
+
   addCryptographicPlaceholder(pdfVisualBytes) {
     return plainAddPlaceholder({
       pdfBuffer: Buffer.from(pdfVisualBytes),
-      reason: "Digitally Signed by Signify System",
-      contactInfo: "admin@signify.com",
-      name: "Signify System",
-      location: "Bandung, Indonesia",
-      signatureLength: 32768,
+      reason: "Digitally Signed by WeSign",
+      contactInfo: "no-reply@wesign.my.id",
+      name: "WeSign System",
+      location: "Indonesia",
+      signatureLength: DEFAULT_CRYPTO_SIGNATURE_HEX_LENGTH,
     });
   }
 

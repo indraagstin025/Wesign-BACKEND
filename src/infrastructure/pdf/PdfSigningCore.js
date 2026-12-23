@@ -123,15 +123,12 @@ async function signPdfWithCertificate(pdfDoc, certPassword, memoryContext, pdfSt
   const manipulationService = new PdfManipulationService();
   const signer = new PdfCryptographicSigner();
 
-  let pdfVisualBytes = await manipulationService.savePdfVisualBytes(pdfDoc);
+  let pdfWithPlaceholder = await manipulationService.savePdfWithCryptographicPlaceholder(pdfDoc);
   logMemoryUsage(
     "pdf.sign.after-visual-save",
-    { ...memoryContext, visualBytes: pdfVisualBytes.length },
+    { ...memoryContext, visualBytes: pdfWithPlaceholder.length },
     pdfStartMemory,
   );
-
-  let pdfWithPlaceholder = manipulationService.addCryptographicPlaceholder(pdfVisualBytes);
-  pdfVisualBytes = null;
 
   let signedPdfBuffer;
   try {

@@ -201,17 +201,14 @@ export class PDFService {
    * Save visual PDF, tambah placeholder, lalu sign secara kriptografis.
    */
   async _signPdfBuffer(manipulationService, signer, pdfDoc, certPassword, documentVersionId, pdfStartMemory) {
-    let pdfVisualBytes = await manipulationService.savePdfVisualBytes(pdfDoc);
+    let pdfWithPlaceholder = await manipulationService.savePdfWithCryptographicPlaceholder(pdfDoc);
+    const placeholderBytes = pdfWithPlaceholder.length;
     logMemoryUsage("pdf.sign.after-visual-save", {
       documentVersionId,
-      visualBytes: pdfVisualBytes.length,
+      visualBytes: placeholderBytes,
     }, pdfStartMemory);
 
-    let pdfWithPlaceholder = manipulationService.addCryptographicPlaceholder(pdfVisualBytes);
-    pdfVisualBytes = null;
-
     let signedPdfBuffer;
-    const placeholderBytes = pdfWithPlaceholder.length;
     try {
       signedPdfBuffer = await signer.signPdf(pdfWithPlaceholder, certPassword);
       pdfWithPlaceholder = null;
