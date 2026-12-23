@@ -1,0 +1,142 @@
+# Stack Produksi All-in-One untuk AWS Lightsail (2 GB RAM, 2 vCPU, 60 GB SSD)
+# Menjalankan: Caddy (Auto-HTTPS + Static FE) + API + Signing Worker + Redis + PostgreSQL
+#
+# Jalankan lewat: ./scripts/deploy-lightsail.sh
+# atau manual:    docker compose -f docker-compose.prod.yml up -d --build
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: wesign-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wesign}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diisi di .env}
+      POSTGRES_DB: ${POSTGRES_DB:-wesign_prod}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=50
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wesign} -d ${POSTGRES_DB:-wesign_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    mem_limit: 320m
+    networks:
+      - wesign-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: wesign-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD wajib diisi di .env}
+      - --maxmemory
+      - 96mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - "60"
+      - "1000"
+      - --appendonly
+      - "no"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD wajib diisi di .env}
+    mem_limit: 140m
+    networks:
+      - wesign-net
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wesign-backend:prod
+    container_name: wesign-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=448"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - api_logs:/app/logs
+    mem_limit: 576m
+    networks:
+      - wesign-net
+
+  worker:
+    image: wesign-backend:prod
+    container_name: wesign-worker
+    restart: unless-stopped
+    command: ["node", "src/workers/signingJobRunner.js"]
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=512"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    volumes:
+      - api_logs:/app/logs
+    mem_limit: 640m
+    networks:
+      - wesign-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: wesign-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN wajib diisi di .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${FRONTEND_DIST_PATH:-../WeSign_Frontend-version2/dist}:/srv/frontend:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 128m
+    networks:
+      - wesign-net
+
+volumes:
+  postgres_data:
+  api_logs:
+  caddy_data:
+  caddy_config:
+
+networks:
+  wesign-net:
+    driver: bridge
